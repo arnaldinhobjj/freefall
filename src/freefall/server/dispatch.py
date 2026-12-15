@@ -67,6 +67,7 @@ class WireGate(SafetyGate):
             # are always risk-checked, whatever the config file says; they ask
             # first unless the user turned confirmations off in the app.
             mode=cfg.risk_check if not live else "mutating",
+            remote=getattr(cfg, "risk_remote", "flagged"),
             confirmations=getattr(session, "confirmations", True),
         )
 

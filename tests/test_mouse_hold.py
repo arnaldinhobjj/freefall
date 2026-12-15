@@ -34,7 +34,7 @@ def test_mouse_hold_drag_release_events():
 
 def test_mouse_hold_is_risk_checked():
     d = FakeDecider({"risk": 0})
-    asyncio.run(SafetyGate(d).check(parse_line("hold mouse")))
+    asyncio.run(SafetyGate(d, remote="always").check(parse_line("hold mouse")))
     assert d.calls and d.calls[0]["questions"] == ["risk"]
 
 

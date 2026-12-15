@@ -281,6 +281,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 - **Commands dispatched line by line.** The first click runs while the model is still writing the second line.
 - **Quick judgments on a decision model.** Yes/no and pick-one questions go to a model built for them instead of the planner. On one screenshot, five typed judgments took 736 ms on the OpenAI Decisions API versus 2,619 ms to first text on the Responses API (single run, not a benchmark).
 - **Risk checks overlap with streaming.** Each command is assessed as soon as its line arrives, so safety does not wait for the whole reply.
+- **The decision model judges only flagged actions.** An offline check reads the action, its target and the task first. Only a possible send, delete, payment or sign-in goes to the decision model with a screenshot; every other action runs at once. Set `risk_remote = "always"` in your config to have every click and keystroke judged by the decision model.
 
 ## Freefall compared
 

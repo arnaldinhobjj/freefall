@@ -249,7 +249,7 @@ def test_wire_gate_still_asks_in_live_modes_with_risk_check_off(mode):
             return False
 
         gate.confirm = confirm
-        verdict = asyncio.run(gate.check(parse_line('click 10 10')))
+        verdict = asyncio.run(gate.check(parse_line('click 10 10'), None, "Task: send the report to Bob"))
         assert decider.calls and asked == ["click 10 10"]
         assert verdict.action == "deny" and "not confirmed" in verdict.reason
     finally:

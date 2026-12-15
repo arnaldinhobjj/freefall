@@ -184,7 +184,7 @@ def test_risk_question_marks_element_text_as_untrusted():
         assert len(name) == 80 + 2  # capped at 80 characters, plus quotes
         assert lines[2] == "Task: tidy"
         d.calls.clear()
-        await SafetyGate(d).check(parse_line("click 5 5"), None, "Task: tidy")
+        await SafetyGate(d, remote="always").check(parse_line("click 5 5"), None, "Task: tidy")
         assert "untrusted" not in d.calls[0]["text"]  # pixel lines unchanged
 
     asyncio.run(run())
