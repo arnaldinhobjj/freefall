@@ -11,12 +11,12 @@ import ctypes
 import re
 from ctypes import wintypes
 
-from .._win32 import ensure_dpi_aware
+from .._win32 import ensure_dpi_aware, win_ctypes
 from ..types import DisplayGeometry
 
 MONITORINFOF_PRIMARY = 1
 
-user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32 = win_ctypes.WinDLL("user32", use_last_error=True)
 
 
 class _MONITORINFOEXW(ctypes.Structure):
@@ -29,7 +29,7 @@ class _MONITORINFOEXW(ctypes.Structure):
     ]
 
 
-_MONITORENUMPROC = ctypes.WINFUNCTYPE(
+_MONITORENUMPROC = win_ctypes.WINFUNCTYPE(
     wintypes.BOOL,
     wintypes.HMONITOR,
     wintypes.HDC,
@@ -76,7 +76,7 @@ def list_displays() -> list[DisplayGeometry]:
     # Keep a reference to the callback for the duration of the call.
     callback = _MONITORENUMPROC(collect)
     if not user32.EnumDisplayMonitors(None, None, callback, 0):
-        raise OSError(ctypes.get_last_error(), "EnumDisplayMonitors failed")
+        raise OSError(win_ctypes.get_last_error(), "EnumDisplayMonitors failed")
     found.sort(key=lambda d: (not d.is_main, d.x, d.y))
     return found
 
@@ -85,5 +85,5 @@ def cursor_position() -> tuple[float, float]:
     ensure_dpi_aware()
     point = wintypes.POINT()
     if not user32.GetCursorPos(ctypes.byref(point)):
-        raise OSError(ctypes.get_last_error(), "GetCursorPos failed")
+        raise OSError(win_ctypes.get_last_error(), "GetCursorPos failed")
     return float(point.x), float(point.y)

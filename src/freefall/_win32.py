@@ -7,10 +7,17 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from typing import Any
 
 # Marks our own injected events in dwExtraInfo so the input hook can tell
 # agent input from real user input, like Quartz's kCGEventSourceUserData tag.
 OUR_TAG = 0x05C7D1FE
+
+# ctypes' Windows-only names (WinDLL, WINFUNCTYPE, get_last_error, WinError,
+# windll). Typeshed hides them off Windows, so the Windows backends reach them
+# through this loosely typed alias and mypy, which CI runs on Linux, still
+# checks the rest of those modules.
+win_ctypes: Any = ctypes
 
 _DPI_AWARE = False
 

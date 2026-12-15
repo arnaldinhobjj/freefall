@@ -341,10 +341,10 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         return 0 <= x < width and 0 <= y < height
 
     if verb == "ink":
-        sub = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
-        if not sub or sub.group(1).lower() not in INK_VERBS:
+        ink = re.match(r"([A-Za-z_]+)\b(.*)$", rest)
+        if not ink or ink.group(1).lower() not in INK_VERBS:
             return None if m.group(1)[0].isupper() else bad("ink needs circle, arrow, highlight or clear")
-        verb, rest = sub.group(1).lower(), sub.group(2).strip()
+        verb, rest = ink.group(1).lower(), ink.group(2).strip()
 
     if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
         return _element_line(verb, verb_raw, m.group(1), rest, raw, index, elements)
@@ -353,7 +353,7 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         # Guide mode: show a place (the pointer overlay flies there with a label).
         pm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.S)
         xy = _nums([pm.group(1), pm.group(2)], 2) if pm else None
-        if xy is None:
+        if pm is None or xy is None:
             return bad('point needs X Y: point X Y "label"')
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
@@ -610,6 +610,7 @@ class LineParser:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
             if isinstance(p, Command):
+                assert self.width and self.height  # checked in __post_init__
                 p = grid_to_frame(p, self.width, self.height)
         else:
             p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements)

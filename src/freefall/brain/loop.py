@@ -184,6 +184,7 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        self.task = ""  # set by run()
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
@@ -213,7 +214,7 @@ class Brain:
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
         self.transcript.append(text)
-        if self.task_from_partial and getattr(self, "task", None):
+        if self.task_from_partial and self.task:
             self.task_from_partial = False
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
@@ -881,28 +882,30 @@ class Brain:
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
             turn += 1
             early = None
+            hold = None
+            threshold = self.cfg.early_done_threshold
             if (
                 self._turn_mutated
-                and self.cfg.early_done_threshold is not None
+                and threshold is not None
                 and self.decider is not None
                 and not self.cfg.dry_run
             ):
                 # Overlap: the planner starts on the same frame while step_done
                 # judges it; the planner's commands wait for the answer.
-                self._hold = asyncio.Event()
+                hold = self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_verbs = set()
             turn_task = asyncio.create_task(self._turn(turn))
-            if early is not None:
+            if early is not None and hold is not None and threshold is not None:
                 try:
                     p = await early
                 except BaseException:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if p is not None and p >= threshold:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -911,7 +914,7 @@ class Brain:
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
                     turn -= 1  # that planner turn was abandoned before it acted
                     break
-                self._hold.set()
+                hold.set()
                 self._hold = None
             try:
                 n, stopped = await turn_task

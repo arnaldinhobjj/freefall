@@ -24,8 +24,8 @@ class UserInputMonitor:
     def __init__(
         self,
         killswitch: KillSwitch,
-        on_user_input: Callable[[str], None] | None = None,
-        on_kill: Callable[[], None] | None = None,
+        on_user_input: Callable[[str], object] | None = None,
+        on_kill: Callable[[], object] | None = None,
     ):
         self.killswitch = killswitch
         self.on_user_input = on_user_input

@@ -110,22 +110,22 @@ def parse_table(data: dict) -> ElementTable:
     table, seq, frame, els = data.get("table"), data.get("frame_seq"), data.get("frame"), data.get("elements")
     if not (isinstance(table, str) and 0 < len(table) <= 64 and table.isprintable()):
         raise ValueError("invalid element table id")
-    if _int(seq) is None or seq < 0:
+    frame_seq = _int(seq)
+    if frame_seq is None or frame_seq < 0:
         raise ValueError("invalid element table frame_seq")
-    if not (isinstance(frame, list) and len(frame) == 2 and all(_int(v) is not None and v > 0 for v in frame)):
+    w, h = (_int(frame[0]), _int(frame[1])) if isinstance(frame, list) and len(frame) == 2 else (None, None)
+    if w is None or h is None or w <= 0 or h <= 0:
         raise ValueError("invalid element table frame size")
     if not isinstance(els, list) or len(els) > MAX_WIRE_ELEMENTS:
         raise ValueError("invalid or oversized element list")
-    w, h = frame
     out: dict[int, dict] = {}
     for e in els:
         if not isinstance(e, dict):
             raise ValueError("invalid element")
         n, role = _int(e.get("n")), _clean_text(e.get("role"))
-        box = [_int(e.get(k)) for k in ("x", "y", "w", "h")]
-        if n is None or n < 1 or role is None or None in box or n in out:
+        x, y, ew, eh = (_int(e.get(k)) for k in ("x", "y", "w", "h"))
+        if n is None or n < 1 or role is None or x is None or y is None or ew is None or eh is None or n in out:
             raise ValueError("invalid element")
-        x, y, ew, eh = box
         if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
             continue  # not on the frame: the model cannot see it, so it does not get it
         el: dict[str, Any] = {"role": role[:64], "x": x, "y": y, "w": ew, "h": eh}
@@ -139,7 +139,7 @@ def parse_table(data: dict) -> ElementTable:
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    return ElementTable(table, frame_seq, w, h, out, truncated=data.get("truncated") is True or capped)
 
 
 class ElementStore:
@@ -160,8 +160,8 @@ class ElementStore:
         """An `ax.elements` payload: a full table, or `unchanged: true` saying
         the table it names still holds for a newer frame."""
         if data.get("unchanged") is True:
-            t, seq, frame = self.latest, data.get("frame_seq"), data.get("frame")
-            if t is not None and data.get("table") == t.table and _int(seq) is not None and frame == [t.width, t.height]:
+            t, seq, frame = self.latest, _int(data.get("frame_seq")), data.get("frame")
+            if t is not None and data.get("table") == t.table and seq is not None and frame == [t.width, t.height]:
                 t.frame_seq = max(t.frame_seq, seq)
                 self.received += 1
                 self._changed.set()

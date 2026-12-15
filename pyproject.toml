@@ -103,33 +103,3 @@ python_version = "3.11"
 files = ["src/freefall"]
 ignore_missing_imports = true
 warn_unused_ignores = true
-
-# Modules with type errors when mypy was added (93 errors). Every other module
-# is checked in CI. Fix a module, delete it from this list, and CI keeps it clean.
-[[tool.mypy.overrides]]
-module = [
-  "freefall.act.events",
-  "freefall.act.executor",
-  "freefall.act.interrupt_win",
-  "freefall.act.quartz",
-  "freefall.act.windows",
-  "freefall.bench_live",
-  "freefall.brain.loop",
-  "freefall.capture.displays_win",
-  "freefall.cli",
-  "freefall.commands",
-  "freefall.decide.fake",
-  "freefall.decide.local",
-  "freefall.elements",
-  "freefall.instant",
-  "freefall.live.agent",
-  "freefall.live.gemini",
-  "freefall.live.openai",
-  "freefall.live.qwen",
-  "freefall.live.resolve",
-  "freefall.point.wire",
-  "freefall.providers.chatgpt",
-  "freefall.providers.gemini",
-  "freefall.tasks",
-]
-ignore_errors = true

@@ -174,9 +174,9 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         words = chord.replace("+", " ").split()
         if not words or len(words) > 5:
             return None
-        keys = parse_combo("+".join(words))
-        if keys is not None:
-            return Intent("press", keys=tuple(keys))
+        combo = parse_combo("+".join(words))
+        if combo is not None:
+            return Intent("press", keys=tuple(combo))
 
     m = _CLICK.match(low)
     if m:

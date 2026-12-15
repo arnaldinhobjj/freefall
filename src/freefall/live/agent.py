@@ -394,13 +394,13 @@ class LiveAgent:
         if p is None:
             return None, f"not a command: {line!r}"
         if p.verb in POINTER:
-            x, y = p.args.get("x", p.args.get("x1")), p.args.get("y", p.args.get("y1"))
+            x, y = (p.args["x"], p.args["y"]) if "x" in p.args else (p.args["x1"], p.args["y1"])
             near = any(abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
             if not near:
                 return None, f"{line!r}: use @\"description\" or a find ref, not raw coordinates"
         return line, None
 
-    async def tool_act(self, lines: list[str] | str = ()) -> dict:
+    async def tool_act(self, lines: list[str] | str = "") -> dict:
         if isinstance(lines, str):
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
