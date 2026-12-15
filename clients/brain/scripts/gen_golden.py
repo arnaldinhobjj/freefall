@@ -82,6 +82,8 @@ HAND_STREAMS = [
 ELEMENTS = {
     "table": "t1", "frame_seq": 7, "frame": [800, 600],
     "elements": [
+        {"n": 8, "role": "AXStaticText", "title": "Duplicate", "x": 5, "y": 5, "w": 4, "h": 4},
+        {"n": 9, "role": "AXButton", "title": "Duplicate", "x": 15, "y": 5, "w": 4, "h": 4},
         {"n": 1, "role": "AXButton", "title": "Send", "x": 10, "y": 10, "w": 40, "h": 20},
         {"n": 2, "role": "AXTextField", "placeholder": "Search", "value": "jev", "x": 100, "y": 50, "w": 200, "h": 30},
         {"n": 3, "role": "AXButton", "label": "Save", "x": 300, "y": 300, "w": 50, "h": 20, "enabled": False},
@@ -221,6 +223,9 @@ HAND_INSTANT = [
 ]
 
 
+TABLE = None
+
+
 def instant_cases(texts):
     out = []
     for t in texts:
@@ -230,7 +235,10 @@ def instant_cases(texts):
                 rec = {"text": t, "last": last, "now": now, "intent": None, "plans": []}
                 if it is not None:
                     rec["intent"] = {"kind": it.kind, "text": it.text, "keys": list(it.keys), "dx": it.dx, "dy": it.dy,
-                                     "button": it.button, "count": it.count, "scale": it.scale}
+                                     "button": it.button, "count": it.count, "scale": it.scale,
+                                     "role": it.role, "element": it.element}
+                    hit = I.resolve(it, TABLE)
+                    rec["resolved"] = None if hit is None else hit.element
                     for (w, h, ptr) in ((1280, 800, None), (1280, 800, (5, 6)), (1280, 800, (2000, 6)), (0, 0, None)):
                         try:
                             rec["plans"].append({"w": w, "h": h, "pointer": ptr, "lines": I.plan(it, w, h, ptr)})
@@ -308,7 +316,8 @@ def element_cases():
 
 def main() -> None:
     lits = literals()
-    table = parse_table(ELEMENTS)
+    global TABLE
+    table = TABLE = parse_table(ELEMENTS)
     lines = HAND_LINES + [s for s in lits if "\n" not in s and len(s) <= 200]
     # Commands for the gate: real lines, plus typed text from the test corpus.
     gate_lines = HAND_LINES + [C.quote(s).join(["type ", ""]) for s in lits if len(s) <= 200][:150] + [

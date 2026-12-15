@@ -142,6 +142,7 @@ fn redact_matches_python() {
 
 #[test]
 fn instant_matches_python() {
+    let tbl = table();
     let mut bad = Vec::new();
     for c in cases("instant") {
         let text = c["text"].as_str().unwrap();
@@ -149,8 +150,9 @@ fn instant_matches_python() {
         let it = instant::match_text(text, last, c["now"].as_f64());
         let intent = it.as_ref().map(|i| {
             json!({"kind": i.kind, "text": i.text, "keys": i.keys, "dx": i.dx, "dy": i.dy, "button": i.button,
-                   "count": i.count, "scale": i.scale})
+                   "count": i.count, "scale": i.scale, "role": i.role, "element": i.element})
         });
+        let resolved = it.as_ref().map(|i| json!(instant::resolve(i, Some(&tbl)).map(|r| r.element)));
         let mut plans = Vec::new();
         if let Some(i) = &it {
             for p in c["plans"].as_array().unwrap() {
@@ -162,8 +164,8 @@ fn instant_matches_python() {
                 });
             }
         }
-        let got = json!({"intent": intent, "plans": plans});
-        let want = json!({"intent": c["intent"], "plans": c["plans"]});
+        let got = json!({"intent": intent, "plans": plans, "resolved": resolved});
+        let want = json!({"intent": c["intent"], "plans": c["plans"], "resolved": c.get("resolved")});
         if !same(&got, &want) {
             bad.push(format!("{text:?} last={} now={}\n  python: {want}\n  rust:   {got}", c["last"], c["now"]));
         }

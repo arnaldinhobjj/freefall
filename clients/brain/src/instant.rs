@@ -8,6 +8,9 @@
 //! zoom in | zoom out         -> press cmd+= | press cmd+-
 //! press <key chord>          -> press <chord>
 //! click | double click | right click   -> at the pointer
+//! click|press|tap <name> [button]      -> press #N, when exactly one element
+//!                              of the app's accessibility table has that
+//!                              name; otherwise the model plans it
 //! type <text>                -> type "<text>"
 //! again | a little more      -> within 15 s of a scroll: the same scroll
 //! ```
@@ -20,7 +23,8 @@ use std::sync::LazyLock;
 use fancy_regex::Regex;
 use serde_json::{Map, Value};
 
-use crate::commands::{MAX_TYPE_CHARS, quote};
+use crate::commands::{MAX_TYPE_CHARS, element_name, quote};
+use crate::elements::{ACTIONABLE, ElementTable};
 use crate::keys::parse_combo;
 use crate::py::{clen, is_printable, py_round, split_ws, strip};
 
@@ -51,6 +55,26 @@ static TAB: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:(?:go|switch)\s+to\s
 static ZOOM: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^zoom\s+(in|out)$"));
 static CLICK: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$"));
+static NAMED: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:click|press|tap|hit)\s+(?:on\s+)?(.+)$"));
+/// A role word after the name: "click the Save button".
+static ROLE_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\s+(button|link|tab|checkbox|check\s+box|menu\s+item|menu|item|icon|field|switch|toggle)$")
+});
+static NAME_ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the|a|an)\s+"));
+static NAME_PUNCT: LazyLock<Regex> = LazyLock::new(|| re(r"[,;!?\n]"));
+pub const ROLE_HINTS: &[(&str, &[&str])] = &[
+    ("button", &["AXButton", "AXMenuButton", "AXPopUpButton"]),
+    ("link", &["AXLink"]),
+    ("tab", &["AXTab", "AXRadioButton"]),
+    ("checkbox", &["AXCheckBox"]),
+    ("check box", &["AXCheckBox"]),
+    ("switch", &["AXCheckBox"]),
+    ("toggle", &["AXCheckBox"]),
+    ("menu item", &["AXMenuItem"]),
+    ("menu", &["AXMenuButton", "AXPopUpButton", "AXMenuItem"]),
+    ("field", &["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]),
+];
+pub const MAX_NAME_WORDS: usize = 6;
 static REPEAT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$")
 });
@@ -74,10 +98,14 @@ pub struct InstantError(pub String);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Intent {
-    /// open | scroll | press | click | type | repeat
+    /// open | scroll | press | click | type | repeat | named | element
     pub kind: String,
-    /// open: the name; type: the text.
+    /// open: the name; type: the text; named: the element's name.
     pub text: String,
+    /// named: a role word the user said ("button"), or "".
+    pub role: String,
+    /// element: the table id it resolved to.
+    pub element: i64,
     pub keys: Vec<String>,
     pub dx: i64,
     pub dy: i64,
@@ -89,7 +117,7 @@ pub struct Intent {
 
 impl Intent {
     fn new(kind: &str) -> Self {
-        Intent { kind: kind.into(), text: String::new(), keys: Vec::new(), dx: 0, dy: 0, button: "left".into(), count: 1, scale: 1.0 }
+        Intent { kind: kind.into(), text: String::new(), role: String::new(), element: 0, keys: Vec::new(), dx: 0, dy: 0, button: "left".into(), count: 1, scale: 1.0 }
     }
 }
 
@@ -197,8 +225,9 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
         if words.is_empty() || words.len() > 5 {
             return None;
         }
-        let k = parse_combo(&words.join("+"))?;
-        return Some(Intent { keys: keys(&k), ..Intent::new("press") });
+        if let Some(k) = parse_combo(&words.join("+")) {
+            return Some(Intent { keys: keys(&k), ..Intent::new("press") });
+        }
     }
 
     if let Some(m) = CLICK.captures(low.as_str()).ok().flatten() {
@@ -210,6 +239,12 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
         });
     }
 
+    if let Some(m) = NAMED.captures(s.as_str()).ok().flatten() {
+        if let Some(named) = named(&m[1]) {
+            return Some(named);
+        }
+    }
+
     if let (Some(m), Some((t, dx, dy)), Some(now)) = (REPEAT.captures(low.as_str()).ok().flatten(), last_scroll, now) {
         if (0.0..=REPEAT_WINDOW_S).contains(&(now - t)) && (dx != 0 || dy != 0) {
             let scale = if m.get(2).is_some() { 0.5 } else { 1.0 };
@@ -217,6 +252,73 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
         }
     }
     None
+}
+
+/// "the Save button" -> `named` intent "Save" with role "button", or `None`
+/// when it does not look like an on-screen name.
+fn named(rest: &str) -> Option<Intent> {
+    let q = quoted(rest);
+    let mut role = String::new();
+    let name = match q {
+        Some(q) => q,
+        None => {
+            let mut name = strip(&sub(&NAME_ARTICLE, rest)).to_string();
+            if let Some(m) = ROLE_WORD.captures(name.as_str()).ok().flatten() {
+                let whole = m.get(0).unwrap();
+                if whole.start() > 0 {
+                    role = split_ws(&m[1].to_lowercase()).join(" ");
+                    let head = strip(&name[..whole.start()]).to_string();
+                    name = quoted(&head).unwrap_or(head);
+                }
+            }
+            name
+        }
+    };
+    if name.is_empty()
+        || clen(&name) > MAX_OPEN_CHARS
+        || split_ws(&name).len() > MAX_NAME_WORDS
+        || !is_printable(&name)
+        || found(&NAME_PUNCT, &name)
+        || ["it", "this", "that", "here", "there", "all", "enter", "return"].contains(&name.to_lowercase().as_str())
+    {
+        return None;
+    }
+    Some(Intent { text: name, role, ..Intent::new("named") })
+}
+
+fn norm(s: &str) -> String {
+    let s = s.to_lowercase().replace('…', " ").replace("...", " ");
+    split_ws(&s).join(" ").trim_matches([' ', '.', ':']).to_string()
+}
+
+/// A `named` intent -> an `element` intent when exactly one enabled element
+/// of `table` has that name, else `None`: missing, ambiguous or disabled
+/// names go to the model.
+pub fn resolve(intent: &Intent, table: Option<&ElementTable>) -> Option<Intent> {
+    let table = table?;
+    if intent.kind != "named" {
+        return None;
+    }
+    let want = norm(&intent.text);
+    let roles = ROLE_HINTS.iter().find(|(r, _)| *r == intent.role).map(|(_, v)| *v);
+    let role_of = |el: &Map<String, Value>| el.get("role").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut hits: Vec<i64> = table
+        .elements
+        .iter()
+        .filter(|(_, el)| {
+            norm(&element_name(el)) == want
+                && el.get("enabled") != Some(&Value::Bool(false))
+                && roles.is_none_or(|r| r.contains(&role_of(el).as_str()))
+        })
+        .map(|(n, _)| *n)
+        .collect();
+    if hits.len() > 1 {
+        hits.retain(|n| table.get(*n).is_some_and(|el| ACTIONABLE.contains(&role_of(el).as_str())));
+    }
+    if hits.len() != 1 {
+        return None;
+    }
+    Some(Intent { text: intent.text.clone(), element: hits[0], ..Intent::new("element") })
 }
 
 /// `v` times `k`, at least one 40 px line, same direction.
@@ -242,6 +344,7 @@ pub fn plan(intent: &Intent, width: i64, height: i64, pointer: Option<(i64, i64)
         "press" => vec![format!("press {}", intent.keys.join("+"))],
         "type" => vec![format!("type {}", quote(&intent.text))],
         "open" => vec![format!("open {}", quote(&intent.text))],
+        "element" => vec![format!("press #{}", intent.element)],
         "click" => {
             if pointer.is_none() {
                 return Err(InstantError(
