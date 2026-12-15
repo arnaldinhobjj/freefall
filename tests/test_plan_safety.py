@@ -27,7 +27,9 @@ def gate(**kw):
 
 
 def test_split_shell_text_is_denied():
-    verdicts = run_lines(gate(), ['type "rm -r"', 'type "f ~"'])
+    # Neither half matches a deny rule on its own (Windows denies a bare
+    # "rm" too), but together they type "rm -rf ~".
+    verdicts = run_lines(gate(), ['type "r"', 'type "m -rf ~"'])
     assert verdicts[0].action == "allow"
     assert verdicts[1].action == "deny"
     assert "plan" in verdicts[1].reason
