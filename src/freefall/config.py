@@ -125,6 +125,16 @@ class Config:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # First planner turn: cap the screenshot's long edge here when the model
+    # writes on the 0-1000 grid and has an element table (0 = off).
+    first_turn_max_edge: int = 768
+    # Push to talk: send the planner the start of its next request (system
+    # prompt and screenshot) while the user speaks, so the provider can cache
+    # it. Costs one extra small request per push to talk.
+    prewarm_planner: bool = True
+    # OpenRouter: try the model's hosts fastest first ("latency"), or
+    # "throughput", "price"; "" = OpenRouter's default routing.
+    openrouter_sort: str = "latency"
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 

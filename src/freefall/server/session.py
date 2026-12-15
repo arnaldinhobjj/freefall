@@ -143,6 +143,7 @@ class Session:
         self.warming = None  # task opening model connections at push to talk
         self.warmed_at = None  # brain clock of the last warm-up
         self.stt_stream = None  # realtime transcription of the current push to talk
+        self.prewarming = None  # planner cache warm-up for the current push to talk
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
@@ -327,6 +328,8 @@ class Session:
             except Exception as exc:
                 self.last_error = f"stt stream: {type(exc).__name__}: {exc}"[:300]
                 self.stt_stream = None
+        if getattr(self.cfg, "prewarm_planner", False) and (self.prewarming is None or self.prewarming.done()):
+            self.prewarming = loop.create_task(self.prewarm())
         now = self.clock.now()
         if self.warming is not None and not self.warming.done():
             return
@@ -334,6 +337,38 @@ class Session:
             return
         self.warmed_at = now
         self.warming = loop.create_task(self.warm())
+
+    async def prewarm(self):
+        """Send the planner the start of the request it will get when the user
+        lets go (system prompt, then the screenshot), with a 1-token answer.
+        Providers that cache repeated prefixes (Gemini, OpenAI, OpenRouter's
+        hosts; Anthropic through cache_control) then read only the task text
+        when the real request comes."""
+        spec = self.cfg.provider or ""
+        vendor, _ = split_spec(spec)
+        if scripted(spec) or self.live is not None or not self.cfg.api_key(vendor):
+            return
+        frame = self.ring.newest()
+        if frame is None:
+            return
+        stream = None
+        try:
+            b = self.brain(planning=True)
+            table = b.elements.for_frame(frame.width, frame.height) if b.elements else None
+            messages, images = b.request_prefix(frame, table)
+            stream = b.provider.stream(messages, images=images, max_tokens=1)
+            async with asyncio.timeout(10):
+                async for _ in stream:
+                    pass
+        except Exception as exc:
+            self.last_error = f"prewarm: {type(exc).__name__}: {exc}"[:300]
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                try:
+                    await aclose()
+                except Exception:
+                    pass
 
     def warm_urls(self):
         """Base URLs of the planner, decider and speech-to-text that have an
@@ -527,8 +562,11 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        planner = model or get_provider(provider or cfg.provider, cfg)
+        if hasattr(planner, "session_id"):
+            planner.session_id = self.id  # OpenRouter: keep this session on its warm host
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=planner,
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -545,6 +583,7 @@ class Session:
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
+                first_turn_max_edge=getattr(cfg, "first_turn_max_edge", 768),
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
@@ -862,8 +901,9 @@ class Session:
         if self.live is not None:
             self.live.cancel_tools()
         self.fresh_after = self.clock.now()
-        if self.warming is not None and not self.warming.done():
-            self.warming.cancel()
+        for task in (self.warming, self.prewarming):
+            if task is not None and not task.done():
+                task.cancel()
         self.drop_stt_stream()
         for job in (self.transcription, self.job):
             if job and not job.done() and job != asyncio.current_task():

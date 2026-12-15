@@ -60,8 +60,10 @@ def test_anthropic_stream(mock, monkeypatch):
     assert "".join(collect(p)) == "click 1 2\n"
     body = json.loads(seen[0].content)
     assert seen[0].headers["x-api-key"] == "k"
-    assert body["system"] == "sys" and body["stream"] is True
-    assert body["messages"][0]["content"][0]["type"] == "image"
+    assert body["system"] == [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]
+    assert body["stream"] is True
+    image = body["messages"][0]["content"][0]
+    assert image["type"] == "image" and image["cache_control"] == {"type": "ephemeral"}  # cache through the image
     assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
 
 
@@ -93,6 +95,7 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert seen[0].url.host == "openrouter.ai" and seen[0].headers["authorization"] == "Bearer o"
     assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert body["reasoning"] == {"enabled": False}
+    assert body["provider"] == {"sort": "latency"} and "session_id" not in body
     local = get_provider("ollama:llava", cfg)
     collect(local, images=())
     assert seen[1].url.host == "localhost" and seen[1].url.port == 11434
@@ -210,3 +213,14 @@ def test_anthropic_rejects_stream_without_message_stop(mock, monkeypatch):
     with pytest.raises(ProviderError, match="ended before message_stop"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_openrouter_sort_setting_and_session_id(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 5\n"}}]}]))
+    cfg = cfg_with(monkeypatch, OPENROUTER_API_KEY="o")
+    cfg.openrouter_sort = ""
+    p = get_provider("openrouter:any/model", cfg)
+    p.session_id = "s_abc"
+    collect(p)
+    body = json.loads(seen[0].content)
+    assert "provider" not in body and body["session_id"] == "s_abc"

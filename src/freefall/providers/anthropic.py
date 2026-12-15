@@ -19,14 +19,18 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     if images:
         if not convo or convo[-1]["role"] != "user":
             convo.append({"role": "user", "content": []})
-        blocks = [
+        blocks: list[dict] = [
             {"type": "image", "source": {"type": "base64", "media_type": f.mime, "data": f.b64()}} for f in images
         ]
+        # Cache breakpoint after the screenshot: the system prompt and the
+        # image are the same in a push-to-talk warm-up and the request that
+        # follows it, so the second one reads them from Anthropic's cache.
+        blocks[-1]["cache_control"] = {"type": "ephemeral"}
         # Images before the text of the last user turn, as Anthropic recommends.
         convo[-1]["content"] = blocks + convo[-1]["content"]
     payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
     if system:
-        payload["system"] = system
+        payload["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     return payload
 
 
