@@ -112,6 +112,13 @@ import Testing
         #expect(near.executable == "/src/freefall/.venv/bin/python")
     }
 
+    @Test func bundledBrainComesFirstAndRunsIsolated() throws {
+        let py = BrainLaunch.bundledPython(bundlePath: app)
+        let cmd = try command(.init(python: "/x/.venv/bin/python", root: "/x"), files: [py, "/x/.venv/bin/python", "/x/pyproject.toml"])
+        #expect(cmd.executable == py)
+        #expect(cmd.arguments.first == "-I" && Array(cmd.arguments.dropFirst().prefix(2)) == ["-m", "freefall.cli"])
+    }
+
     @Test func fallsBackToUvThenExplains() throws {
         let uv = try command(nil, files: ["/src/freefall/pyproject.toml", "/opt/homebrew/bin/uv"])
         #expect(uv.executable == "/opt/homebrew/bin/uv")
