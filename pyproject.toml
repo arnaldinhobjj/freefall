@@ -107,3 +107,4 @@ python_version = "3.11"
 files = ["src/freefall"]
 ignore_missing_imports = true
 warn_unused_ignores = true
+check_untyped_defs = true

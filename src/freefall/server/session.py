@@ -83,7 +83,10 @@ def _point(value):
     if not isinstance(value, dict):
         return None
     x, y = value.get("x"), value.get("y")
-    if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
+    # int or float, not bool (a bool is an int to isinstance)
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or not isinstance(y, (int, float)) or isinstance(y, bool):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
         return None
     return {"x": float(x), "y": float(y)}
 
@@ -506,7 +509,8 @@ class Session:
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
-                if not self.tasks.get(key):
+                task = self.tasks.get(key)
+                if not task:
                     raise ValueError("unknown task")
                 if self.current == key or (
                     event["type"] == "task.activate"
@@ -515,7 +519,7 @@ class Session:
                 ):
                     await self.stop()
                 if event["type"] == "task.activate":
-                    await self.start(self.tasks.get(key).title, key=key, ask=True)
+                    await self.start(task.title, key=key, ask=True)
                 else:
                     self.tasks.done(key)
                     if event["type"] == "task.dismiss":
@@ -686,6 +690,9 @@ class Session:
             self.mode = previous
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        if t is None:
+            self.mode = previous
+            raise ValueError("unknown task")
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         self.stopped.discard(t.id)
@@ -888,7 +895,8 @@ class Session:
     async def stop_for_guard(self):
         """The frame guard tripped: end Live and any running task now, so no
         further model call happens in this session."""
-        self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
+        tripped = self.frame_guard.tripped if self.frame_guard else None
+        self.last_error = f"frame guard tripped: {tripped}"
         await self.live_stop()
         await self.stop(False)
 
@@ -968,6 +976,8 @@ class Session:
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
                 f = self.ring.newest()
+                if f is None:
+                    raise ValueError("no screen frame")
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
@@ -1001,7 +1011,8 @@ class Session:
                 try:
                     return await self.job
                 except asyncio.CancelledError:
-                    if asyncio.current_task().cancelling():
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
                         raise
                     raise ValueError("interrupted") from None
                 finally:
