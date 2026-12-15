@@ -1,0 +1,51 @@
+//! Rust port of the Freefall brain's platform-free logic.
+//!
+//! Each module mirrors one Python module under `src/freefall/` and keeps its
+//! behaviour, messages and limits, so the two can be swapped piece by piece:
+//!
+//! | Rust            | Python                      |
+//! |-----------------|-----------------------------|
+//! | [`keys`]        | `act/keys.py`               |
+//! | [`commands`]    | `commands.py`               |
+//! | [`elements`]    | `elements.py`               |
+//! | [`decide`]      | `decide/base.py`, `decide/local.py` |
+//! | [`safety`]      | `safety/gate.py`, `safety/killswitch.py` |
+//! | [`redact`]      | `redact.py`                 |
+//! | [`instant`]     | `instant.py`                |
+//! | [`mapping`]     | `act/mapping.py`, `types.py` (geometry) |
+//! | [`clock`]       | `clock.py`                  |
+//!
+//! `tests/golden.rs` checks every module against outputs recorded from the
+//! Python code (`fixtures/golden.json`, made by `scripts/gen_golden.py`).
+
+pub mod clock;
+pub mod commands;
+pub mod decide;
+pub mod elements;
+pub mod instant;
+pub mod keys;
+pub mod mapping;
+pub mod py;
+pub mod redact;
+pub mod safety;
+
+/// Which platform's rules apply. Python reads `sys.platform`; here it is a
+/// value so both rule sets can be tested anywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    MacOs,
+    Windows,
+    Linux,
+}
+
+impl Platform {
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Platform::Windows
+        } else if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else {
+            Platform::Linux
+        }
+    }
+}

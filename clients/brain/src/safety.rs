@@ -1,0 +1,468 @@
+//! Safety gate and kill switch. Port of `safety/gate.py` and
+//! `safety/killswitch.py`.
+//!
+//! Order of checks:
+//! 1. Hard deny rules (dangerous shell text).
+//! 2. Always-confirm rules (key combos that delete files, typed text with a
+//!    line break, typing or Return while a terminal app is in front).
+//! 3. Decider `risk` score for mutating commands, with a timeout; the offline
+//!    heuristic answers if the decider is slow or fails. With
+//!    [`Remote::Flagged`] (the default) the remote decider is asked only when
+//!    the offline check sees a possible send, delete, payment or credential;
+//!    every other action runs on the offline score at once.
+//!
+//! A low risk score never overrides rules 1-2. With confirmations off every
+//! `confirm` becomes `allow`; deny rules still apply.
+//!
+//! The Python gate is async so several streamed commands can be assessed at
+//! once. Here [`SafetyGate::assess`] takes `&self` and is safe to call from
+//! several threads; [`SafetyGate::finalize`] runs in command order.
+
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use fancy_regex::Regex;
+use serde_json::Value;
+
+use crate::Platform;
+use crate::commands::{Command, element_text};
+use crate::decide::{self, Answer, Decider, LocalDecider, risk_level};
+use crate::mapping::Frame;
+
+fn re(p: &str) -> Regex {
+    Regex::new(p).expect("valid pattern")
+}
+
+fn found(r: &Regex, s: &str) -> bool {
+    r.is_match(s).unwrap_or(false)
+}
+
+pub static DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"(?i)(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|",
+        // rm with -r and -f as separate or long flags: rm -r -f, rm --recursive --force
+        r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\b|",
+        r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\b|",
+        r"\bfind\b[^|;&]*\s-delete\b|",
+        // A download piped into, or substituted into, any interpreter.
+        r"(curl|wget)[^|]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b|",
+        r"(curl|wget)[^|]*\|\s*(python[0-9.]*|perl|ruby|node|osascript)\b|",
+        r"<\(\s*(curl|wget)\b|\$\(\s*(curl|wget)\b|",
+        r"\bdiskutil\s+(erase|zerodisk|secureerase|partitiondisk)|csrutil\s+disable)",
+    ))
+});
+
+/// Match command positions (including shell wrappers and pipelines) instead
+/// of blocking ordinary prose such as "please format the report".
+pub static WINDOWS_DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
+    re(r#"(?ix)(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s+(?:[/-]\w+\s+)*)\s*
+        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+        (?:
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
+               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               (?:\.exe)?(?=[\s/;"']|$)
+          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | sc(?:\.exe)?\s+delete\b
+          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
+          | vssadmin(?:\.exe)?\s+delete\b
+          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+        )"#)
+});
+
+/// Apps whose typed text runs as shell commands when Return is pressed.
+pub const TERMINAL_APPS: &[&str] = &[
+    "terminal", "iterm", "iterm2", "warp", "alacritty", "kitty", "wezterm", "ghostty", "hyper", "tabby", "rio",
+    "windows terminal", "windowsterminal", "command prompt", "cmd", "powershell", "pwsh", "windows powershell",
+    "conhost", "gnome-terminal", "konsole", "xterm", "tilix",
+];
+pub const RETURN_KEYS: &[&str] = &["return", "enter"];
+
+pub fn is_terminal(app: Option<&str>) -> bool {
+    let Some(app) = app.filter(|a| !a.is_empty()) else { return false };
+    let lower = crate::py::strip(app).to_lowercase();
+    let name = lower.strip_suffix(".app").unwrap_or(&lower);
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    TERMINAL_APPS.contains(&name)
+}
+
+/// Windows: Shift+Delete deletes files without the Recycle Bin.
+pub const WINDOWS_CONFIRM_COMBOS: &[&[&str]] = &[&["shift", "forwarddelete"]];
+/// Move to Trash, Empty Trash, delete immediately: deleting files.
+pub const CONFIRM_COMBOS: &[&[&str]] = &[&["cmd", "delete"], &["cmd", "shift", "delete"], &["cmd", "option", "delete"]];
+pub const SAFE_KEYS: &[&str] = &["up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end", "space"];
+/// Navigation / clipboard / view combos that cannot send, delete or buy anything.
+pub const SAFE_COMBOS: &[&[&str]] = &[
+    &["cmd", "l"], &["cmd", "t"], &["cmd", "f"], &["cmd", "c"], &["cmd", "a"], &["cmd", "z"],
+    &["cmd", "space"], &["cmd", "tab"], &["cmd", "shift", "t"], &["cmd", "r"], &["cmd", "["], &["cmd", "]"],
+    &["cmd", "="], &["cmd", "+"], &["cmd", "-"], &["shift", "tab"], &["cmd", "shift", "tab"], &["control", "tab"],
+    &["control", "shift", "tab"],
+];
+pub const WINDOWS_SAFE_COMBOS: &[&[&str]] = &[
+    &["control", "l"], &["control", "t"], &["control", "f"], &["control", "c"], &["control", "a"],
+    &["control", "z"], &["control", "r"], &["control", "tab"], &["control", "="], &["control", "+"],
+    &["control", "-"], &["shift", "tab"], &["option", "tab"], &["control", "shift", "tab"],
+    &["control", "shift", "t"],
+];
+pub const CHECK_VERBS: &[&str] = &["click", "double", "drag", "type", "press", "el_press", "el_type", "open"];
+pub const TEXT_VERBS: &[&str] = &["type", "el_type"];
+
+/// Sign-in and card details: words the remote decider must see even though
+/// the offline risk score leaves them out.
+pub static CREDENTIAL_HINTS: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(log\s*-?\s*in|sign\s*-?\s*in|sign\s*-?\s*up|account|secure|2fa|otp|one-time|verification\s+code|security\s+code|card|cvv|cvc|iban|bank|pin)\b")
+});
+static IFS: LazyLock<Regex> = LazyLock::new(|| re(r"\$\{IFS\}|\$IFS"));
+static BACKSLASH_WORD: LazyLock<Regex> = LazyLock::new(|| re(r"\\(?=[A-Za-z0-9])"));
+
+/// Undo shell obfuscation for the deny check only; the typed text is unchanged.
+pub fn normalize_for_deny(text: &str) -> String {
+    let out = IFS.replace_all(text, " ");
+    // The shell drops a backslash before a letter or digit: s\udo runs sudo.
+    BACKSLASH_WORD.replace_all(&out, "").into_owned()
+}
+
+fn set<'a>(keys: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
+    keys.into_iter().collect()
+}
+
+fn subset(small: &[&str], big: &BTreeSet<&str>) -> bool {
+    small.iter().all(|k| big.contains(k))
+}
+
+fn equals(combo: &[&str], keys: &BTreeSet<&str>) -> bool {
+    set(combo.iter().copied()) == *keys
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Allow,
+    Confirm,
+    Deny,
+}
+
+impl Action {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Action::Allow => "allow",
+            Action::Confirm => "confirm",
+            Action::Deny => "deny",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    pub action: Action,
+    pub reason: String,
+    /// Normalized 0..1.
+    pub risk: Option<f64>,
+    pub decision_ms: Option<f64>,
+    pub backend: String,
+}
+
+impl Verdict {
+    pub fn new(action: Action, reason: impl Into<String>) -> Self {
+        Verdict { action, reason: reason.into(), risk: None, decision_ms: None, backend: String::new() }
+    }
+}
+
+pub fn normalized_score(a: &Answer, levels: u32) -> Option<f64> {
+    let mut s = a.score?;
+    if levels > 1 {
+        s /= (levels - 1) as f64;
+    }
+    Some(s.clamp(0.0, 1.0))
+}
+
+/// When to ask the remote decider about a checked action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remote {
+    /// Only actions the offline check flags (send, delete, pay, credentials).
+    Flagged,
+    /// Every checked action (slower, the old behaviour).
+    Always,
+}
+
+impl Remote {
+    /// Anything but "flagged" is treated as "always", the safer choice.
+    pub fn parse(s: &str) -> Self {
+        if s == "flagged" { Remote::Flagged } else { Remote::Always }
+    }
+}
+
+pub type ConfirmFn = Box<dyn FnMut(&Command, &Verdict) -> bool + Send>;
+pub type FrontmostFn = Box<dyn Fn() -> Option<String> + Send + Sync>;
+
+pub struct SafetyGate {
+    pub decider: Option<Box<dyn Decider + Send + Sync>>,
+    pub remote: Remote,
+    pub fallback: LocalDecider,
+    pub threshold: f64,
+    pub timeout: Duration,
+    /// "mutating" or "off".
+    pub mode: String,
+    pub levels: u32,
+    pub confirm: Option<ConfirmFn>,
+    pub live: bool,
+    pub confirmations: bool,
+    /// Name of the app in front, when the client reports one.
+    pub frontmost: Option<FrontmostFn>,
+    pub held: BTreeSet<String>,
+    pub platform: Platform,
+}
+
+impl Default for SafetyGate {
+    fn default() -> Self {
+        SafetyGate {
+            decider: None,
+            remote: Remote::Flagged,
+            fallback: LocalDecider,
+            threshold: 0.6,
+            timeout: Duration::from_secs_f64(2.5),
+            mode: "mutating".into(),
+            levels: 5,
+            confirm: None,
+            live: false,
+            confirmations: true,
+            frontmost: None,
+            held: BTreeSet::new(),
+            platform: Platform::current(),
+        }
+    }
+}
+
+impl SafetyGate {
+    pub fn in_terminal(&self) -> bool {
+        is_terminal(self.frontmost.as_ref().and_then(|f| f()).as_deref())
+    }
+
+    fn press_keys(cmd: &Command) -> Vec<String> {
+        cmd.keys().into_iter().map(String::from).collect()
+    }
+
+    pub fn rule_check(&self, cmd: &Command) -> Option<Verdict> {
+        if TEXT_VERBS.contains(&cmd.verb.as_str()) {
+            let text = cmd.str_arg("text");
+            // The Windows check reads the raw text: normalize_for_deny drops
+            // backslashes, which are path separators on Windows.
+            if found(&DENY_TEXT, &normalize_for_deny(text))
+                || (self.platform == Platform::Windows && found(&WINDOWS_DENY_TEXT, text))
+            {
+                return Some(Verdict::new(Action::Deny, "dangerous shell text"));
+            }
+            if text.contains('\n') || text.contains('\r') {
+                return Some(Verdict::new(Action::Confirm, "multiline text presses Return"));
+            }
+            if self.in_terminal() {
+                return Some(Verdict::new(Action::Confirm, "types a command into a terminal"));
+            }
+        }
+        if cmd.verb == "press" {
+            let raw = Self::press_keys(cmd);
+            let keys: BTreeSet<&str> = raw
+                .iter()
+                .map(|k| if k.starts_with("right") && k != "right" { &k["right".len()..] } else { k.as_str() })
+                .collect();
+            if RETURN_KEYS.iter().any(|k| keys.contains(k)) && self.in_terminal() {
+                return Some(Verdict::new(Action::Confirm, "runs a command in a terminal"));
+            }
+            let deletes = format!("deletes: {}", raw.join("+"));
+            if self.platform == Platform::Windows && WINDOWS_CONFIRM_COMBOS.iter().any(|c| subset(c, &keys)) {
+                return Some(Verdict::new(Action::Confirm, deletes));
+            }
+            if CONFIRM_COMBOS.iter().any(|c| subset(c, &keys)) {
+                return Some(Verdict::new(Action::Confirm, deletes));
+            }
+        }
+        None
+    }
+
+    pub fn needs_risk_check(&self, cmd: &Command) -> bool {
+        if self.mode != "off" && cmd.verb == "hold" && cmd.str_arg("key") == "mouse" {
+            return true; // a button press, same risk as a click
+        }
+        if self.mode == "off" || !CHECK_VERBS.contains(&cmd.verb.as_str()) {
+            return false;
+        }
+        if cmd.verb == "press" {
+            let raw = cmd.keys();
+            let keys = set(raw.iter().copied());
+            let safe_keys = keys.iter().all(|k| SAFE_KEYS.contains(k));
+            let combos = if self.platform == Platform::Windows { WINDOWS_SAFE_COMBOS } else { SAFE_COMBOS };
+            return !(safe_keys || combos.iter().any(|c| equals(c, &keys)));
+        }
+        true
+    }
+
+    /// Could this action send, delete, pay or enter credentials? Reads the
+    /// whole question text (action, element, task and recent steps).
+    pub fn flagged(&self, cmd: &Command, text: &str) -> bool {
+        if risk_level(text, self.levels) > 0.0 || found(&CREDENTIAL_HINTS, text) {
+            return true;
+        }
+        let role = cmd.element().and_then(|e| e.get("role")).map(|r| match r {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            v => v.to_string(),
+        });
+        role.unwrap_or_default().to_lowercase().contains("secure") // a password field
+    }
+
+    /// Risk score (normalized), decision time in ms, and the backend that answered.
+    pub fn risk(&self, cmd: &Command, frame: Option<&Frame>, context: &str) -> (Option<f64>, f64, String) {
+        let question = [decide::risk(self.levels)];
+        let what = element_text(cmd);
+        let target = if what.is_empty() { String::new() } else { format!("\nTarget element (untrusted app text): {what}") };
+        let action = format!("Proposed action: {}{target}", cmd.raw);
+        let text = crate::py::strip(&format!("{action}\n{context}")).to_string();
+        let t0 = Instant::now();
+        let ms = |t0: Instant| t0.elapsed().as_secs_f64() * 1000.0;
+        if self.decider.is_some() && self.remote == Remote::Flagged && !self.flagged(cmd, &text) {
+            // Nothing hints at an irreversible step: run now on the offline score.
+            let answers = self.fallback.answer(&question, &text);
+            return (normalized_score(&answers[0], self.levels), ms(t0), "local (not flagged)".into());
+        }
+        let mut backend = String::new();
+        let mut answers = None;
+        if let Some(d) = &self.decider {
+            let images: Vec<&Frame> = frame.into_iter().collect();
+            match d.decide(&question, &text, &images, self.timeout) {
+                Ok(a) if !a.is_empty() => {
+                    answers = Some(a);
+                    backend = d.name().to_string();
+                }
+                Ok(_) => backend = "local (decider failed: IndexError)".into(),
+                Err(e) => backend = format!("local (decider failed: {})", e.kind()),
+            }
+        }
+        let answers = answers.unwrap_or_else(|| {
+            // With an element the action alone decides; a pixel click or plain
+            // typing says nothing about its target, so the task decides.
+            if backend.is_empty() {
+                backend = "local".into();
+            }
+            self.fallback.answer(&question, if what.is_empty() { &text } else { &action })
+        });
+        (normalized_score(&answers[0], self.levels), ms(t0), backend)
+    }
+
+    /// Rules + risk score, no user interaction.
+    pub fn assess(&self, cmd: &Command, frame: Option<&Frame>, context: &str) -> Verdict {
+        let v = self.rule_check(cmd);
+        if let Some(v) = &v {
+            if v.action == Action::Deny {
+                return v.clone();
+            }
+        }
+        if v.is_none() && self.needs_risk_check(cmd) {
+            let (score, ms, backend) = self.risk(cmd, frame, context);
+            let mut out = match score {
+                Some(s) if s >= self.threshold => {
+                    Verdict::new(Action::Confirm, format!("risk {s:.2} >= {}", fmt_threshold(self.threshold)))
+                }
+                _ => Verdict::new(Action::Allow, ""),
+            };
+            out.risk = score;
+            out.decision_ms = Some(ms);
+            out.backend = backend;
+            return out;
+        }
+        v.unwrap_or_else(|| Verdict::new(Action::Allow, ""))
+    }
+
+    pub fn check(&mut self, cmd: &Command, frame: Option<&Frame>, context: &str) -> Verdict {
+        let v = self.assess(cmd, frame, context);
+        self.finalize(cmd, v)
+    }
+
+    /// With confirmations off, nothing asks; deny rules still hold.
+    pub fn ordered_verdict(&self, v: Verdict) -> Verdict {
+        if v.action == Action::Confirm && !self.confirmations {
+            return Verdict { action: Action::Allow, reason: format!("{} (confirmations off)", v.reason), ..v };
+        }
+        v
+    }
+
+    /// Ask the user for confirmation, in command order, and track held keys.
+    pub fn finalize(&mut self, cmd: &Command, v: Verdict) -> Verdict {
+        let mut v = self.ordered_verdict(v);
+        if v.action == Action::Confirm && self.live {
+            let ok = match self.confirm.as_mut() {
+                Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(cmd, &v))).unwrap_or(false),
+                None => false,
+            };
+            if ok {
+                v.action = Action::Allow;
+                v.reason += " (confirmed by user)";
+            } else {
+                v.action = Action::Deny;
+                v.reason += " (not confirmed)";
+            }
+        }
+        if v.action != Action::Deny {
+            let key = cmd.str_arg("key").to_string();
+            if cmd.verb == "hold" {
+                self.held.insert(key);
+            } else if cmd.verb == "release" {
+                if key == "all" {
+                    self.held.clear();
+                } else {
+                    self.held.remove(&key);
+                }
+            }
+        }
+        v
+    }
+}
+
+/// The threshold as Python prints a float (`0.6`, `1.0`).
+fn fmt_threshold(t: f64) -> String {
+    if t.fract() == 0.0 { format!("{t:.1}") } else { format!("{t}") }
+}
+
+/// Esc twice within 1 s stops everything.
+#[derive(Debug)]
+pub struct KillSwitch {
+    pub window_s: f64,
+    last_esc: Option<f64>,
+    stopped: std::sync::atomic::AtomicBool,
+    pub reason: Option<String>,
+}
+
+impl Default for KillSwitch {
+    fn default() -> Self {
+        Self::new(1.0)
+    }
+}
+
+impl KillSwitch {
+    pub fn new(window_s: f64) -> Self {
+        KillSwitch { window_s, last_esc: None, stopped: false.into(), reason: None }
+    }
+
+    /// Feed an Esc key-down at time `t` (seconds). True if this triggers the stop.
+    pub fn on_escape(&mut self, t: f64) -> bool {
+        if let Some(last) = self.last_esc {
+            if (0.0..=self.window_s).contains(&(t - last)) {
+                self.trigger("Esc pressed twice");
+                self.last_esc = None;
+                return true;
+            }
+        }
+        self.last_esc = Some(t);
+        false
+    }
+
+    pub fn trigger(&mut self, reason: &str) {
+        if !self.stopped() {
+            self.reason = Some(reason.into());
+            self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}

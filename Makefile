@@ -75,7 +75,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-clients test-windows test-linux test-macos build-clients
+.PHONY: brain-golden venv test-all test-brain test-protocol test-clients test-windows test-linux test-macos build-clients
 
 venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
@@ -90,6 +90,11 @@ test-protocol: venv
 	$(PY) -m pytest -p no:cacheprovider tests/test_protocol_spec.py
 	app/scripts/test.sh --filter ProtocolSpecTests
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-client-core --test spec
+
+# Re-record the Python outputs the Rust brain port is checked against
+# (clients/brain/fixtures/golden.json). Run after changing a ported module.
+brain-golden: venv
+	$(PY) clients/brain/scripts/gen_golden.py
 
 test-clients: venv
 	FREEFALL_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)

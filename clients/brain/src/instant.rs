@@ -1,0 +1,399 @@
+//! Instant commands: a small English grammar matched before any model call.
+//! Port of `instant.py`.
+//!
+//! ```text
+//! open <app or folder>       -> open "<name>"
+//! scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
+//! next tab | previous tab    -> press control+tab | press control+shift+tab
+//! zoom in | zoom out         -> press cmd+= | press cmd+-
+//! press <key chord>          -> press <chord>
+//! click | double click | right click   -> at the pointer
+//! click|press|tap <name> [button]      -> press #N, when exactly one element
+//!                              of the app's accessibility table has that
+//!                              name; otherwise the model plans it
+//! type <text>                -> type "<text>"
+//! again | a little more      -> within 15 s of a scroll: the same scroll
+//! ```
+//!
+//! A match becomes ordinary command lines that go through the safety gate
+//! like lines a model wrote. Anything else returns `None` and goes to the model.
+
+use std::sync::LazyLock;
+
+use fancy_regex::Regex;
+use serde_json::{Map, Value};
+
+use crate::commands::{MAX_TYPE_CHARS, element_name, quote};
+use crate::elements::{ACTIONABLE, ElementTable};
+use crate::keys::parse_combo;
+use crate::py::{clen, is_printable, py_round, split_ws, strip};
+
+pub const REPEAT_WINDOW_S: f64 = 15.0;
+/// One scroll notch: 3 lines of 40 px in screenshot space.
+pub const NOTCH_PX: i64 = 120;
+pub const DEFAULT_NOTCHES: i64 = 3;
+pub const MAX_NOTCHES: i64 = 30;
+pub const MAX_OPEN_CHARS: usize = 60;
+
+fn re(p: &str) -> Regex {
+    Regex::new(p).expect("valid pattern")
+}
+
+/// Words that make a phrase a task for the model rather than an instant command.
+static TASKY: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]")
+});
+static ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(a|an|the|my|some|this|that|new)\b"));
+static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\w .'&+~/-]+$"));
+static POLITE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+"));
+static PLEASE_END: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+please$"));
+static SCROLL: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$")
+});
+static TAB: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$"));
+static ZOOM: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^zoom\s+(in|out)$"));
+static CLICK: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$"));
+static NAMED: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:click|press|tap|hit)\s+(?:on\s+)?(.+)$"));
+/// A role word after the name: "click the Save button".
+static ROLE_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)\s+(button|link|tab|checkbox|check\s+box|menu\s+item|menu|item|icon|field|switch|toggle)$")
+});
+static NAME_ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the|a|an)\s+"));
+static NAME_PUNCT: LazyLock<Regex> = LazyLock::new(|| re(r"[,;!?\n]"));
+pub const ROLE_HINTS: &[(&str, &[&str])] = &[
+    ("button", &["AXButton", "AXMenuButton", "AXPopUpButton"]),
+    ("link", &["AXLink"]),
+    ("tab", &["AXTab", "AXRadioButton"]),
+    ("checkbox", &["AXCheckBox"]),
+    ("check box", &["AXCheckBox"]),
+    ("switch", &["AXCheckBox"]),
+    ("toggle", &["AXCheckBox"]),
+    ("menu item", &["AXMenuItem"]),
+    ("menu", &["AXMenuButton", "AXPopUpButton", "AXMenuItem"]),
+    ("field", &["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]),
+];
+pub const MAX_NAME_WORDS: usize = 6;
+static REPEAT: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$")
+});
+static OPEN_THE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the|my)\s+"));
+static OPEN_APP: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+(app|application)$"));
+static OPEN_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+folder$"));
+static PRESS_THE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the\s+)"));
+static PRESS_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+(key|keys)$"));
+
+fn found(r: &Regex, s: &str) -> bool {
+    r.is_match(s).unwrap_or(false)
+}
+
+fn sub(r: &Regex, s: &str) -> String {
+    r.replace(s, "").into_owned()
+}
+
+/// A matched command that cannot run here; the message is for the user.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstantError(pub String);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Intent {
+    /// open | scroll | press | click | type | repeat | named | element
+    pub kind: String,
+    /// open: the name; type: the text; named: the element's name.
+    pub text: String,
+    /// named: a role word the user said ("button"), or "".
+    pub role: String,
+    /// element: the table id it resolved to.
+    pub element: i64,
+    pub keys: Vec<String>,
+    pub dx: i64,
+    pub dy: i64,
+    pub button: String,
+    pub count: i64,
+    /// repeat: 1 = again, 0.5 = a little more.
+    pub scale: f64,
+}
+
+impl Intent {
+    fn new(kind: &str) -> Self {
+        Intent { kind: kind.into(), text: String::new(), role: String::new(), element: 0, keys: Vec::new(), dx: 0, dy: 0, button: "left".into(), count: 1, scale: 1.0 }
+    }
+}
+
+fn clean(text: &str) -> String {
+    let s = strip(text).replace('’', "'");
+    let s = sub(&POLITE, &s);
+    let s = sub(&PLEASE_END, &s);
+    strip(s.trim_end_matches([' ', '.', '!'])).to_string()
+}
+
+fn quoted(s: &str) -> Option<String> {
+    let s = strip(s);
+    let c: Vec<char> = s.chars().collect();
+    if c.len() >= 2 && c[0] == c[c.len() - 1] && ['"', '\'', '“'].contains(&c[0]) {
+        return Some(c[1..c.len() - 1].iter().collect());
+    }
+    if c.len() >= 2 && c[0] == '“' && c[c.len() - 1] == '”' {
+        return Some(c[1..c.len() - 1].iter().collect());
+    }
+    None
+}
+
+/// The instant command `text` asks for, or `None` (send it to the model).
+///
+/// `last_scroll` is (time, dx, dy) of the last scroll that ran in this
+/// session; "again" and "a little more" match only within 15 s of it.
+pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<f64>) -> Option<Intent> {
+    if strip(text).contains('\n') || clen(text) > MAX_TYPE_CHARS + 16 {
+        return None;
+    }
+    let s = clean(text);
+    if s.is_empty() {
+        return None;
+    }
+    let low = s.to_lowercase();
+    let (verb, rest) = s.split_once(' ').unwrap_or((&s, ""));
+    let verb = verb.to_lowercase();
+    let rest = strip(rest);
+
+    if verb == "type" && !rest.is_empty() {
+        let body = match quoted(rest) {
+            Some(q) => q,
+            None => {
+                // Unquoted: literal text only when it does not read like a task.
+                if found(&ARTICLE, rest) || found(&TASKY, rest) {
+                    return None;
+                }
+                rest.to_string()
+            }
+        };
+        if body.is_empty() || clen(&body) > MAX_TYPE_CHARS || body.contains('\n') || !is_printable(&body) {
+            return None;
+        }
+        return Some(Intent { text: body, ..Intent::new("type") });
+    }
+
+    if verb == "open" && !rest.is_empty() {
+        let name = strip(&sub(&OPEN_THE, rest)).to_string();
+        let name = strip(&sub(&OPEN_APP, &name)).to_string();
+        let name = strip(&sub(&OPEN_FOLDER, &name)).to_string();
+        if name.is_empty()
+            || clen(&name) > MAX_OPEN_CHARS
+            || split_ws(&name).len() > 4
+            || !found(&OPEN_NAME, &name)
+            || found(&ARTICLE, &name)
+            || found(&TASKY, &name)
+            || ["tab", "window", "it", "this", "that", "up", "a new tab", "new tab"].contains(&name.to_lowercase().as_str())
+        {
+            return None;
+        }
+        return Some(Intent { text: name, ..Intent::new("open") });
+    }
+
+    if let Some(m) = SCROLL.captures(low.as_str()).ok().flatten() {
+        let sign = if &m[1] == "down" { 1 } else { -1 };
+        let mut notches = DEFAULT_NOTCHES;
+        if let Some(n) = m.get(2) {
+            notches = crate::py::ascii_digits(n.as_str()).parse().unwrap_or(0);
+            if !(1..=MAX_NOTCHES).contains(&notches) {
+                return None;
+            }
+        } else if let Some(w) = m.get(3) {
+            let w = w.as_str();
+            notches = if w.contains("lot") { 8 } else if w == "more" { DEFAULT_NOTCHES } else { 1 };
+        }
+        return Some(Intent { dy: sign * notches * NOTCH_PX, ..Intent::new("scroll") });
+    }
+
+    let keys = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    if let Some(m) = TAB.captures(low.as_str()).ok().flatten() {
+        let k = if &m[1] == "next" { keys(&["control", "tab"]) } else { keys(&["control", "shift", "tab"]) };
+        return Some(Intent { keys: k, ..Intent::new("press") });
+    }
+
+    if let Some(m) = ZOOM.captures(low.as_str()).ok().flatten() {
+        let k = if &m[1] == "in" { keys(&["cmd", "="]) } else { keys(&["cmd", "-"]) };
+        return Some(Intent { keys: k, ..Intent::new("press") });
+    }
+
+    if verb == "press" && !rest.is_empty() {
+        let chord = sub(&PRESS_THE, rest);
+        let chord = strip(&sub(&PRESS_KEY, &chord)).to_string();
+        let replaced = chord.replace('+', " ");
+        let words = split_ws(&replaced);
+        if words.is_empty() || words.len() > 5 {
+            return None;
+        }
+        if let Some(k) = parse_combo(&words.join("+")) {
+            return Some(Intent { keys: keys(&k), ..Intent::new("press") });
+        }
+    }
+
+    if let Some(m) = CLICK.captures(low.as_str()).ok().flatten() {
+        let word: String = m[1].chars().filter(|c| *c != '-' && *c != ' ').collect();
+        return Some(match word.as_str() {
+            "doubleclick" => Intent { count: 2, ..Intent::new("click") },
+            "rightclick" => Intent { button: "right".into(), ..Intent::new("click") },
+            _ => Intent::new("click"),
+        });
+    }
+
+    if let Some(m) = NAMED.captures(s.as_str()).ok().flatten() {
+        if let Some(named) = named(&m[1]) {
+            return Some(named);
+        }
+    }
+
+    if let (Some(m), Some((t, dx, dy)), Some(now)) = (REPEAT.captures(low.as_str()).ok().flatten(), last_scroll, now) {
+        if (0.0..=REPEAT_WINDOW_S).contains(&(now - t)) && (dx != 0 || dy != 0) {
+            let scale = if m.get(2).is_some() { 0.5 } else { 1.0 };
+            return Some(Intent { dx, dy, scale, ..Intent::new("repeat") });
+        }
+    }
+    None
+}
+
+/// "the Save button" -> `named` intent "Save" with role "button", or `None`
+/// when it does not look like an on-screen name.
+fn named(rest: &str) -> Option<Intent> {
+    let q = quoted(rest);
+    let mut role = String::new();
+    let name = match q {
+        Some(q) => q,
+        None => {
+            let mut name = strip(&sub(&NAME_ARTICLE, rest)).to_string();
+            if let Some(m) = ROLE_WORD.captures(name.as_str()).ok().flatten() {
+                let whole = m.get(0).unwrap();
+                if whole.start() > 0 {
+                    role = split_ws(&m[1].to_lowercase()).join(" ");
+                    let head = strip(&name[..whole.start()]).to_string();
+                    name = quoted(&head).unwrap_or(head);
+                }
+            }
+            name
+        }
+    };
+    if name.is_empty()
+        || clen(&name) > MAX_OPEN_CHARS
+        || split_ws(&name).len() > MAX_NAME_WORDS
+        || !is_printable(&name)
+        || found(&NAME_PUNCT, &name)
+        || ["it", "this", "that", "here", "there", "all", "enter", "return"].contains(&name.to_lowercase().as_str())
+    {
+        return None;
+    }
+    Some(Intent { text: name, role, ..Intent::new("named") })
+}
+
+fn norm(s: &str) -> String {
+    let s = s.to_lowercase().replace('…', " ").replace("...", " ");
+    split_ws(&s).join(" ").trim_matches([' ', '.', ':']).to_string()
+}
+
+/// A `named` intent -> an `element` intent when exactly one enabled element
+/// of `table` has that name, else `None`: missing, ambiguous or disabled
+/// names go to the model.
+pub fn resolve(intent: &Intent, table: Option<&ElementTable>) -> Option<Intent> {
+    let table = table?;
+    if intent.kind != "named" {
+        return None;
+    }
+    let want = norm(&intent.text);
+    let roles = ROLE_HINTS.iter().find(|(r, _)| *r == intent.role).map(|(_, v)| *v);
+    let role_of = |el: &Map<String, Value>| el.get("role").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut hits: Vec<i64> = table
+        .elements
+        .iter()
+        .filter(|(_, el)| {
+            norm(&element_name(el)) == want
+                && el.get("enabled") != Some(&Value::Bool(false))
+                && roles.is_none_or(|r| r.contains(&role_of(el).as_str()))
+        })
+        .map(|(n, _)| *n)
+        .collect();
+    if hits.len() > 1 {
+        hits.retain(|n| table.get(*n).is_some_and(|el| ACTIONABLE.contains(&role_of(el).as_str())));
+    }
+    if hits.len() != 1 {
+        return None;
+    }
+    Some(Intent { text: intent.text.clone(), element: hits[0], ..Intent::new("element") })
+}
+
+/// `v` times `k`, at least one 40 px line, same direction.
+fn scaled(v: i64, k: f64) -> i64 {
+    if v == 0 {
+        return 0;
+    }
+    40.max(py_round(v.abs() as f64 * k)) * v.signum()
+}
+
+/// Command lines for `intent` on a frame of `width` x `height` pixels.
+/// Scrolls land at the pointer when known, else at the frame centre. A click
+/// needs the pointer.
+pub fn plan(intent: &Intent, width: i64, height: i64, pointer: Option<(i64, i64)>) -> Result<Vec<String>, InstantError> {
+    if width <= 0 || height <= 0 {
+        return Err(InstantError("no screen frame yet".into()));
+    }
+    let pointer = pointer.filter(|(x, y)| (0..width).contains(x) && (0..height).contains(y));
+    let (x, y) = pointer.unwrap_or((width / 2, height / 2));
+    Ok(match intent.kind.as_str() {
+        "scroll" => vec![format!("scroll {x} {y} {} {}", intent.dx, intent.dy)],
+        "repeat" => vec![format!("scroll {x} {y} {} {}", scaled(intent.dx, intent.scale), scaled(intent.dy, intent.scale))],
+        "press" => vec![format!("press {}", intent.keys.join("+"))],
+        "type" => vec![format!("type {}", quote(&intent.text))],
+        "open" => vec![format!("open {}", quote(&intent.text))],
+        "element" => vec![format!("press #{}", intent.element)],
+        "click" => {
+            if pointer.is_none() {
+                return Err(InstantError(
+                    "Point at what to click, then hold the talk keys and say “click”: the pointer is not over the screen Freefall sees."
+                        .into(),
+                ));
+            }
+            if intent.count == 2 {
+                vec![format!("double {x} {y}")]
+            } else {
+                vec![format!("click {x} {y}{}", if intent.button == "right" { " right" } else { "" })]
+            }
+        }
+        k => return Err(InstantError(format!("unknown instant command {}", crate::py::repr(k)))),
+    })
+}
+
+/// Global point -> pixels of `frame`, or `None` when outside it.
+///
+/// A cropped frame carries `region` [x, y, w, h] in global points in its
+/// meta; a whole-display frame maps through its display (from
+/// `session.create`: `origin`, `width_pt`, `height_pt`) found by `meta.display`.
+pub fn pointer_in_frame(
+    gx: f64, gy: f64, width: i64, height: i64, meta: &Map<String, Value>, displays: &Map<String, Value>,
+) -> Option<(i64, i64)> {
+    if !(gx.is_finite() && gy.is_finite()) {
+        return None;
+    }
+    let num = |v: &Value| if v.is_boolean() { None } else { v.as_f64() };
+    let region = meta.get("region").and_then(Value::as_array).filter(|r| r.len() == 4);
+    let region: Option<Vec<f64>> = region.and_then(|r| r.iter().map(num).collect());
+    let (ox, oy, w_pt, h_pt) = match region {
+        Some(r) => (r[0], r[1], r[2], r[3]),
+        None => {
+            let key = match meta.get("display")? {
+                Value::String(s) => s.clone(),
+                v => v.to_string(),
+            };
+            let d = displays.get(&key)?.as_object().filter(|d| !d.is_empty())?;
+            let origin = d.get("origin")?.as_array()?;
+            (num(origin.first()?)?, num(origin.get(1)?)?, num(d.get("width_pt")?)?, num(d.get("height_pt")?)?)
+        }
+    };
+    if !(w_pt > 0.0 && h_pt > 0.0) {
+        return None;
+    }
+    let (lx, ly) = (gx - ox, gy - oy);
+    if !(0.0 <= lx && lx < w_pt && 0.0 <= ly && ly < h_pt) {
+        return None;
+    }
+    Some(((lx * width as f64 / w_pt) as i64, (ly * height as f64 / h_pt) as i64))
+}
