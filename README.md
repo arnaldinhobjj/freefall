@@ -126,7 +126,11 @@ freefall replay                                                        # timing 
 
 ## Live mode (preview)
 
-Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
+Live mode keeps one realtime multimodal model connected: it hears your raw microphone audio (no transcription step in between), sees the screen as a continuous low-frame-rate video (about one frame per second while you talk or it acts, one every 3 s when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
+
+- **Video.** `live_video = "continuous"` (default) sends the whole screen at that steady rate, changed or not, so the model sees animations and slow page loads as they happen. `"changes"` sends only frames that changed, and small changes as crops, for fewer tokens.
+- **Moving targets.** Just before each click on a target `find` returned, Freefall looks for it again if the screen changed since, so a button that moved or animated is hit where it is now. If it is gone, the click is refused and the model is told to find it again.
+- **On by default.** The app starts in Live mode when the live model's key is saved and you already agreed to send it your screen and voice. Turning Live off in the popover (or Settings > Voice > Start in Live mode) keeps it off.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
@@ -303,6 +307,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 
 - **Continuous screen, not screenshot turns.** Frames stream in as the screen changes, so the planner always sees a recent picture without waiting for a capture step.
 - **Commands dispatched line by line.** The first click runs while the model is still writing the second line.
+- **Planning starts before you stop talking.** In Full access, Guide and Dry-run, the audio so far is transcribed every second while you hold ⌃Space; once the decision model judges it a complete request, planning and acting start, and the full transcript updates the task when you let go (`start_on_partial`). Default mode waits for the whole request, because it reads it back first.
 - **Quick judgments on a decision model.** Yes/no and pick-one questions go to a model built for them instead of the planner. On one screenshot, five typed judgments took 736 ms on the OpenAI Decisions API versus 2,619 ms to first text on the Responses API (single run, not a benchmark).
 - **Risk checks overlap with streaming.** Each command is assessed as soon as its line arrives, so safety does not wait for the whole reply.
 - **The decision model judges only flagged actions.** An offline check reads the action, its target and the task first. Only a possible send, delete, payment or sign-in goes to the decision model with a screenshot; every other action runs at once. Set `risk_remote = "always"` in your config to have every click and keystroke judged by the decision model.

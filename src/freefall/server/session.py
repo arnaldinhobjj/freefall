@@ -15,6 +15,7 @@ from PIL import Image
 
 from .. import instant
 from ..audio.stt import make_stt, make_stt_stream
+from ..audio.voice import intent_ready
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -149,6 +150,9 @@ class Session:
         self.warming = None  # task opening model connections at push to talk
         self.warmed_at = None  # brain clock of the last warm-up
         self.stt_stream = None  # realtime transcription of the current push to talk
+        self.talking = False  # push to talk: audio is arriving
+        self.partial_watch = None  # task transcribing the audio so far (start_on_partial)
+        self.early_brain = None  # the brain started from a partial transcript
         self.prewarming = None  # planner cache warm-up for the current push to talk
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
@@ -334,6 +338,9 @@ class Session:
             except Exception as exc:
                 self.last_error = f"stt stream: {type(exc).__name__}: {exc}"[:300]
                 self.stt_stream = None
+        self.talking = True
+        if self.early_start_allowed() and (self.partial_watch is None or self.partial_watch.done()):
+            self.partial_watch = loop.create_task(self.watch_partial())
         if getattr(self.cfg, "prewarm_planner", False) and (self.prewarming is None or self.prewarming.done()):
             self.prewarming = loop.create_task(self.prewarm())
         now = self.clock.now()
@@ -393,6 +400,48 @@ class Session:
     async def warm(self):
         await asyncio.gather(*(http_warm(u) for u in self.warm_urls()), return_exceptions=True)
 
+    def early_start_allowed(self):
+        """Start on a partial transcript only where nothing is read back
+        first (Full access, Guide, Dry-run): a read-back needs the whole
+        request. Off with start_on_partial = false or without a decider key."""
+        if not getattr(self.cfg, "start_on_partial", True) or self.live is not None:
+            return False
+        if not (self.permissions == "full_access" or self.mode in ("dry-run", "guide")):
+            return False
+        vendor, _ = split_spec(self.cfg.decider or "")
+        return vendor not in ("", "local") and bool(self.cfg.api_key(vendor) or vendor == "fake")
+
+    async def watch_partial(self):
+        """While the talk keys are held: transcribe the audio so far every
+        `partial_every_s`. Once it is a complete request addressed to
+        Freefall (the decider says p >= `partial_threshold`), start planning
+        and acting on it; the final transcript then upgrades the task
+        (Brain.add_utterance) instead of starting a new one."""
+        cfg = self.cfg
+        every = max(0.3, float(getattr(cfg, "partial_every_s", 1.0)))
+        try:
+            decider = get_decider(cfg.decider, cfg)
+            stt = make_stt(cfg.stt, cfg)
+            while self.talking:
+                await asyncio.sleep(every)
+                pcm = bytes(self.audio)
+                if not self.talking or len(pcm) < 24000 * 2 * 0.8 or (self.job and not self.job.done()):
+                    continue
+                text = (await stt.transcribe(pcm, 24000)).strip()
+                if len(text.split()) < 4 or not self.talking:
+                    continue
+                if instant.match(text, last_scroll=self.last_scroll, now=self.clock.now()) is not None:
+                    continue  # instant commands run in milliseconds after release anyway
+                p = await intent_ready(decider, text)
+                if p is None or p < getattr(cfg, "partial_threshold", 0.7) or not self.talking:
+                    continue
+                if self.answer_readback(text) or self.guard_tripped() or (self.job and not self.job.done()):
+                    return
+                await self.start(text, ask=True, partial=True)
+                return
+        except Exception as exc:
+            self.last_error = f"partial: {type(exc).__name__}: {exc}"[:300]
+
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
@@ -419,6 +468,13 @@ class Session:
     async def listen(self, pcm, stream=None):
         try:
             text = await self.transcribe(pcm, stream)
+            early, self.early_brain = self.early_brain, None
+            if early is not None:
+                # Already started on the partial: hand the running task the
+                # whole request. A task that already ended is not run again.
+                if text.strip() and self.job and not self.job.done():
+                    early.add_utterance(text)
+                return
             if self.answer_readback(text):
                 return
             if text.strip() and not self.guard_tripped():
@@ -463,6 +519,10 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 stream, self.stt_stream = self.stt_stream, None
+                self.talking = False
+                watch, self.partial_watch = self.partial_watch, None
+                if watch is not None and not watch.done():
+                    watch.cancel()
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), stream))
                 self.audio.clear()
             case "input.text.append":
@@ -657,9 +717,11 @@ class Session:
         await self.label("Thinking")
         return True
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, ask=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, ask=False, partial=False):
         """ask=True: a request from the user (voice, typed, a task picked
-        from the list), read back or announced per `permissions` first."""
+        from the list), read back or announced per `permissions` first.
+        partial=True: `text` is a partial transcript; the final one is handed
+        to the same brain (listen)."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -684,9 +746,12 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if partial:
+            b.task_from_partial = True
+            self.early_brain = b
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, partial=partial)
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.plan(b, t, ask=ask))
@@ -838,7 +903,7 @@ class Session:
         ax = self.ax_query if "ax.query" in self.capabilities else None
         decider = get_decider(cfg.decider, cfg)
         resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
-        agent = LiveAgent(self, backend, resolver, decider)
+        agent = LiveAgent(self, backend, resolver, decider, video=getattr(cfg, "live_video", "continuous"))
         try:
             await agent.start()
         except Exception as exc:

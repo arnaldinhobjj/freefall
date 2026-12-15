@@ -30,6 +30,8 @@ from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
+VIDEO_MODES = ("continuous", "changes")
+
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
@@ -113,6 +115,7 @@ class LiveMetrics:
     started_t: float = 0.0
     frames_sent: int = 0
     frames_skipped: int = 0
+    relocated: int = 0  # targets found again at a new place just before acting
     crops_sent: int = 0
     audio_s: float = 0.0
     tool_calls: list[dict] = field(default_factory=list)
@@ -166,6 +169,7 @@ class LiveAgent:
         keepalive_s: float = 60.0,
         idle_gap_s: float = 3.0,
         busy_hold_s: float = 4.0,
+        video: str = "continuous",
     ):
         self.s = session
         self.backend = backend
@@ -177,6 +181,11 @@ class LiveAgent:
         # speaks or the agent acts, one frame per `idle_gap_s` otherwise.
         self.idle_gap_s = idle_gap_s
         self.busy_hold_s = busy_hold_s
+        # "continuous": a steady low-frame-rate video of the whole screen,
+        # sent whether or not it changed (the model sees time pass, and an
+        # animation or a slow page load as it happens). "changes": only
+        # frames that changed, small changes as crops (cheaper per minute).
+        self.video = video if video in VIDEO_MODES else "continuous"
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
@@ -241,6 +250,31 @@ class LiveAgent:
         return fast if busy else max(fast, self.idle_gap_s)
 
     async def _frames(self) -> None:
+        if self.video == "continuous":
+            await self._video()
+        else:
+            await self._changes()
+
+    async def _video(self) -> None:
+        """Continuous video: the newest whole frame every `frame_gap()`
+        seconds (the backend's fps while the user talks or the agent acts,
+        one frame per `idle_gap_s` otherwise), changed or not."""
+        ring = self.s.ring
+        if await ring.wait_first(timeout=30) is None:
+            return
+        last_sent = -1e9
+        while True:
+            while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
+                await asyncio.sleep(min(wait, 0.1))
+            f = ring.newest()
+            if f is None:
+                await asyncio.sleep(0.1)
+                continue
+            last_sent = time.monotonic()
+            if await self.backend.send_frame(f):
+                self.metrics.frames_sent += 1
+
+    async def _changes(self) -> None:
         """Change-gated frames at <= the backend's fps (paced by activity);
         crops of small changes for backends that bill each image separately."""
         ring = self.s.ring
@@ -386,6 +420,14 @@ class LiveAgent:
                 f = self.refs.get(m.group(3))
                 if f is None:
                     return None, f"unknown ref {m.group(3)}"
+            # Re-locate just before acting: UI that moved or animated since
+            # it was found is hit where it is now, not where it was.
+            again = await self.resolver.relocate(f)
+            if again is None:
+                return None, f"{f.target or m.group(3)!r} moved or disappeared; find it again"
+            if (again.x, again.y) != (f.x, f.y):
+                self.metrics.relocated += 1
+            f = again
             return line[: m.start()] + f"{f.x} {f.y}" + line[m.end():], None
         frame = self.s.ring.newest()
         p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)

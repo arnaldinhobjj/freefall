@@ -61,6 +61,8 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    target: str = ""  # what was asked for, to find it again (Resolver.relocate)
+    seq: int = 0  # the newest frame when it was found
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -234,9 +236,29 @@ class Resolver:
             return None
         return usable[options.index(a.choice)] if a.choice in options else None
 
+    def moved_since(self, found: Found) -> bool:
+        """Has a changed frame arrived since `found` was located?"""
+        f = self.frame()
+        return f is not None and f.seq > found.seq and bool(getattr(f, "changed", True))
+
+    async def relocate(self, found: Found) -> Found | None:
+        """Just before acting: find the target again when the screen changed
+        since it was located (moving or animating UI). The same position when
+        nothing changed; None when it is gone."""
+        if not found.target or not self.moved_since(found):
+            return found
+        return await self.find(found.target, wait_s=0.3)
+
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
+        frame = self.frame()
+        found = await self._find(target, wait_s=wait_s)
+        if found is not None:
+            found.target, found.seq = target, frame.seq if frame is not None else 0
+        return found
+
+    async def _find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
