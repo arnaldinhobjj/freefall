@@ -32,6 +32,21 @@ import Testing
         #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["FREEFALL_APP_KEYS"] == "")
     }
 
+    @Test func childEnvironmentCarriesOnlyTheAppsOwnToken() {
+        let inherited = BrainLaunch.childEnvironment(base: [BrainLaunch.tokenEnv: "inherited"], keys: [:])
+        #expect(inherited[BrainLaunch.tokenEnv] == nil)
+        let env = BrainLaunch.childEnvironment(base: [BrainLaunch.tokenEnv: "inherited"], keys: [:], token: "mine")
+        #expect(env[BrainLaunch.tokenEnv] == "mine")
+    }
+
+    @Test func tokensAreFreshAndProofMatchesTheBrain() {
+        let a = BrainLaunch.newToken()
+        #expect(a.count == 64 && a != BrainLaunch.newToken())
+        // Same vector as tests/test_server.py::test_brain_proof_matches_the_app.
+        #expect(BrainLaunch.proof(token: "key", nonce: "The quick brown fox jumps over the lazy dog")
+            == "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+    }
+
     @Test func keyFingerprintChangesWithTheKey() {
         let a = BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one"])
         #expect(a == BrainLaunch.fingerprint(["OPENROUTER_API_KEY": "one", "OPENAI_API_KEY": ""]))

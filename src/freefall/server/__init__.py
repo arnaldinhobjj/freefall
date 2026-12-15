@@ -4,10 +4,19 @@ POSIX uses a unix socket in ~/.freefall (0700). Windows has no asyncio unix
 server, so there the control channel is a loopback TCP port; its port and a
 random per-run token go to ~/.freefall/control-<port>.json, protected by the
 user profile's ACLs, and every request must carry that token.
+
+The WebSocket can be locked to one client: when FREEFALL_BRAIN_TOKEN is set
+(the macOS app sets it for the brain it starts), every handshake must carry
+`Authorization: Bearer <token>`, and the brain proves it knows the token by
+answering the client's `X-Freefall-Nonce` with `X-Freefall-Proof`, the
+HMAC-SHA256 of the nonce keyed by the token. So another local program can
+neither use this brain nor pose as it.
 """
 
 import asyncio
+import hashlib
 import hmac
+import http
 import json
 import logging
 import os
@@ -177,10 +186,52 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+TOKEN_ENV = "FREEFALL_BRAIN_TOKEN"
+NONCE_HEADER = "X-Freefall-Nonce"
+PROOF_HEADER = "X-Freefall-Proof"
+
+
+def brain_proof(token: str, nonce: str) -> str:
+    """Hex HMAC-SHA256 of the client's nonce, keyed by the shared token."""
+    return hmac.new(token.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+
+
+def take_token(env=os.environ) -> str | None:
+    """Read the client token once and drop it from the environment, so
+    processes the brain starts (model CLIs, helpers) never inherit it."""
+    token = env.pop(TOKEN_ENV, None)
+    return token or None
+
+
+def handshake_hooks(token: str | None):
+    """process_request / process_response for `listen`: no-ops without a token."""
+    if not token:
+        return None, None
+
+    def process_request(connection, request):
+        auth = request.headers.get("Authorization", "")
+        scheme, _, presented = auth.partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(presented.strip().encode(), token.encode()):
+            return connection.respond(http.HTTPStatus.UNAUTHORIZED, "This brain only accepts the app that started it.\n")
+        return None
+
+    def process_response(connection, request, response):
+        nonce = request.headers.get(NONCE_HEADER)
+        if nonce and len(nonce) <= 256 and response.status_code == http.HTTPStatus.SWITCHING_PROTOCOLS:
+            response.headers[PROOF_HEADER] = brain_proof(token, nonce)
+        return None
+
+    return process_request, process_response
+
+
+async def serve(host, port, cfg, token=None):
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    if token is None:
+        token = take_token()
+    process_request, process_response = handshake_hooks(token)
+    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger(),
+                      process_request=process_request, process_response=process_response):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

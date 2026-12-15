@@ -4,6 +4,8 @@ import FreefallCore
 
 public struct SessionConfig {
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
+    /// Token of the brain the app started (BrainProcess.token); nil for any other brain.
+    public var brainToken: String?
     /// Background (acting, pointer untouched) by default; Dry-run on request.
     public var mode: InputMode = .background
     public var driveConsent = false
@@ -124,7 +126,7 @@ public final class ClientSession {
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
-        connection = BrainConnection(url: config.brainURL)
+        connection = BrainConnection(url: config.brainURL, token: config.brainToken)
         history = FrameHistory(staleMs: config.staleMs)
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }

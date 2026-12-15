@@ -7,7 +7,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/arnaldinhobjj/freefall/actions/workflows/ci.yml"><img src="https://github.com/arnaldinhobjj/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
 </p>
@@ -25,7 +25,7 @@ Freefall is a voice and screen agent for macOS that works with any model: OpenAI
 You need macOS 14 or later, the Command Line Tools (`xcode-select --install`, no Xcode) and Python 3.11+ or [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/walidboulanouar/freefall && cd freefall
+git clone https://github.com/arnaldinhobjj/freefall && cd freefall
 make app                      # Python brain in .venv + Freefall.app, one command
 open app/build/Freefall.app
 ```
@@ -90,7 +90,9 @@ flowchart LR
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"            # add ,voice for the microphone: ".[dev,voice]"
+pip install --require-hashes -r requirements-dev.lock   # pinned and hash-checked
+pip install --no-deps -e .                              # the brain itself
+pip install sounddevice==0.5.6                          # optional: the microphone
 ```
 
 Grant Screen Recording, Accessibility and Input Monitoring to the terminal you run it from, then check your setup. `doctor` shows permissions, which API keys it can see (names only, never values), the selected model and whether its key is available (here, and in the app), and which models answer, then lists what to fix in plain words, with the exact System Settings page to open:
@@ -119,7 +121,7 @@ Talk instead of typing:
 ```bash
 freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microphone
 freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
-freefall replay runs/                                                  # timing table of the last run
+freefall replay                                                        # timing table of the last run
 ```
 
 ## Live mode (preview)
@@ -157,7 +159,7 @@ Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessi
 
 When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
 
-To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
+To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and turn off "Start the brain automatically" in Settings > Brain. With that setting on, the app connects only to the brain it started itself, so a program already listening on the brain port is refused rather than trusted. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
 
 ```bash
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
@@ -349,11 +351,12 @@ A local model keeps it all on your Mac. Settings > Privacy switches between the 
 Freefall acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
-- **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first. Everything else runs without a prompt. Settings > Safety turns confirmations off entirely.
+- **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first. Typing into a terminal app (Terminal, iTerm2, Warp, Ghostty and others) and pressing Return there also ask, because a typed command can do anything. Everything else runs without a prompt. Settings > Safety turns confirmations off entirely.
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.
-- **No telemetry.** Timing logs stay on your machine under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
+- **No telemetry.** Timing logs stay on your machine under `~/.freefall/runs`, owner-only, and are deleted after 30 days (`runs_keep_days`, `runs_keep_files`). Frames go only to the model providers you choose; use a local model if that is not acceptable.
+- **The brain answers only its app.** The brain the app starts accepts only that app's connection, and proves to the app that it is that brain. With Settings > Brain > Start the brain automatically on, the app never streams to a brain it did not start.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 
 Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).

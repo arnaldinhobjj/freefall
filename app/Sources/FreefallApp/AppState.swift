@@ -382,8 +382,13 @@ final class AppState: ObservableObject {
                 self.brainNote = nil
                 self.openSession(at: url)
             case .alreadyRunning:
-                self.brainNote = self.brain.running ? nil : self.externalBrainNote
-                self.openSession(at: url)
+                // Something we did not start holds the local brain port. With
+                // auto-start on, the user expects our own brain: never stream
+                // the screen to, or take commands from, an unknown program.
+                let why = BrainLaunch.foreignBrainMessage(brainURL: url.absoluteString)
+                self.brainNote = why
+                self.status = .unreachable(why)
+                self.failPending(why)
             case .failed(let why):
                 self.brainNote = why
                 self.status = .unreachable(why)
@@ -416,6 +421,7 @@ final class AppState: ObservableObject {
         session?.close()
         var cfg = SessionConfig()
         cfg.brainURL = url
+        cfg.brainToken = brain.running ? brain.token : nil
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode

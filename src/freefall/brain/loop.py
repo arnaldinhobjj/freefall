@@ -166,6 +166,8 @@ class Brain:
         self.space = coordinate_space(provider, (config or BrainConfig()).coordinate_space)
         self.executor = executor
         self.gate = gate
+        if gate is not None and getattr(gate, "frontmost", None) is None:
+            gate.frontmost = self.frontmost_app  # terminal rule (safety/gate.py)
         self.clock = clock
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
@@ -528,10 +530,30 @@ class Brain:
         table = self.table
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
-        # feedback clock: this request includes the frames that showed earlier effects
+        self._stamp_feedback(frame, request_t)
+        context, messages, images = self._turn_request(turn, frames, frame, table)
+        self.print(
+            f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
+            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
+        )
+        self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context,
+                  elements=len(table) if table else 0)
+        n_cmds, stopped, text_parts, parser = await self._stream_turn(turn, frame, table, messages, images,
+                                                                       request_t, obs_t)
+        self._turn_done(turn, n_cmds, text_parts, parser)
+        # App-response watchers keep running into the next turn: they only
+        # fill in clocks, and the loop waits for the screen to react itself.
+        return n_cmds, stopped
+
+    def _stamp_feedback(self, frame: Frame, request_t: float) -> None:
+        """Feedback clock: this request includes the frames that showed earlier effects."""
         for t in self.timings:
             if t.app_response_t is not None and t.feedback_t is None and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq:
                 t.feedback_t = request_t
+
+    def _turn_request(self, turn: int, frames: list, frame: Frame, table) -> tuple[str, list, list]:
+        """The planner request for this turn: (context text, messages, images).
+        Consumes the pending feedback and extra images."""
         cursor_px = self._cursor_px(frame)
         a = self.tasks.active()
         context = build_context(
@@ -560,13 +582,13 @@ class Brain:
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
                                guide=self.cfg.guide)
         messages = [Message("system", prompt), Message("user", context)]
-        self.print(
-            f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
-            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
-        )
-        self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context,
-                  elements=len(table) if table else 0)
+        return context, messages, images
 
+    async def _stream_turn(self, turn: int, frame: Frame, table, messages: list, images: list,
+                           request_t: float, obs_t: float) -> tuple[int, bool, list[str], LineParser]:
+        """Stream the planner's reply and run each command line as soon as it
+        is complete (gate assessments overlap the stream; dispatch stays in
+        order). Returns (#commands, stopped early, raw text chunks, parser)."""
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
@@ -598,7 +620,6 @@ class Brain:
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
-        timing_obj = None
 
         done_queued = False
 
@@ -674,6 +695,10 @@ class Brain:
                     await aclose()
                 except Exception:
                     pass
+        return n_cmds, stopped, text_parts, parser
+
+    def _turn_done(self, turn: int, n_cmds: int, text_parts: list[str], parser: LineParser) -> None:
+        """Log the finished turn and tell the model when it wrote no command."""
         pt = getattr(self.provider, "timing", None)
         ttft = None
         if pt is not None and pt.first_token_at is not None:
@@ -692,9 +717,6 @@ class Brain:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
-        # App-response watchers keep running into the next turn: they only
-        # fill in clocks, and the loop waits for the screen to react itself.
-        return n_cmds, stopped
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,

@@ -12,13 +12,13 @@ Please report privately to the maintainers (open a private security advisory on 
 - **Kill switch.** Esc twice within 1 s stops the run and releases held keys. Real mouse or keyboard input pauses the agent. `--live` refuses to start if the listen-only input tap cannot be installed.
 - **Confirmation for irreversible actions.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first (the user can turn confirmations off). See the Safety section of the README.
 - **Passwords stay out.** Password and secure text field values are never read or sent.
-- **No remote telemetry.** Timing logs are local JSONL files under `runs/`. Nothing is sent anywhere except the model and decision providers you configure.
+- **No remote telemetry.** Timing logs are local JSONL files under `~/.freefall/runs` (owner-only, deleted after 30 days by default). Nothing is sent anywhere except the model and decision providers you configure.
 - **No keys on disk.** Keys are read from environment variables at call time. Config files only name the variable. Logs record variable names, never values. Provider error messages are reduced to the error text.
-- **Pinned dependencies.** Exact versions in `pyproject.toml`.
+- **Pinned, hash-checked dependencies.** Exact versions in `pyproject.toml`; `requirements.lock` (used by `make app`) and `requirements-dev.lock` (CI) add the sha256 of every file, so a swapped package fails the install. `make lock` rewrites them, and a test fails when they disagree with `pyproject.toml`.
 
 ## What you should know
 
 - Screenshots of your screen are sent to the model provider you choose, and to the decision provider for risk and verification checks. Use a local server (`ollama:`, `lmstudio:`) if that is not acceptable.
-- `runs/*.jsonl` contains the prompts, typed text and model output. Keep it private.
+- `~/.freefall/runs/*.jsonl` contains the prompts, typed text and model output. Keep it private. Logs from older versions may still be in a `runs/` folder wherever you ran Freefall.
 - Exclude apps from capture with `--exclude-app <bundle id>` (for example a password manager).
 - Grant Screen Recording, Accessibility and Input Monitoring only to the terminal you run it from.

@@ -474,7 +474,7 @@ async def _run_async(args, cfg: Config) -> int:
     live = bool(args.live)
     clock = SessionClock()
     out = Printer(clock)
-    tele = Telemetry(cfg.runs_dir, clock)
+    tele = Telemetry(cfg.runs_dir, clock, keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
@@ -679,7 +679,13 @@ def cmd_replay(args) -> int:
     from .clock import ActionTiming
     from .telemetry import RunRecordError, iter_run
 
-    path = Path(args.run)
+    if args.run:
+        path = Path(args.run)
+    else:
+        try:
+            path = Path(load_config().runs_dir).expanduser()
+        except ConfigError:
+            path = Path(Config().runs_dir)
     if path.is_dir():
         latest = max(
             (entry for entry in path.glob("*.jsonl") if entry.is_file()),
@@ -815,7 +821,8 @@ def build_parser() -> argparse.ArgumentParser:
     d.set_defaults(func=cmd_doctor)
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
-    rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
+    rp.add_argument("run", nargs="?", default=None,
+                    help="run file or runs directory (latest); default: runs_dir (~/.freefall/runs)")
     rp.set_defaults(func=cmd_replay)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
@@ -899,8 +906,9 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    from .server import serve, take_token
 
+    token = take_token()  # before anything can start a child process that would inherit it
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
@@ -918,9 +926,10 @@ def cmd_serve(args):
             print(f"error: {exc}", file=sys.stderr)
             return 2
     print(f"brain listening on ws://{args.host}:{args.port}/v1/session "
-          f"(provider={cfg.provider} decider={cfg.decider})", flush=True)
+          f"(provider={cfg.provider} decider={cfg.decider})"
+          + (", clients must present the launching app's token" if token else ""), flush=True)
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, token=token or ""))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):

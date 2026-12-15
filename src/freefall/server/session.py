@@ -103,7 +103,8 @@ class Session:
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
-            self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+            self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id,
+                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
 
     async def emit(self, kind, **data):
         if self.ws is not None:
@@ -600,10 +601,10 @@ class Session:
         agent = LiveAgent(self, backend, resolver, decider)
         try:
             await agent.start()
-        except Exception:
+        except Exception as exc:
             await backend.close()
             await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start")
+            raise ValueError("live session failed to start") from exc
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
@@ -757,7 +758,7 @@ class Session:
                 except asyncio.CancelledError:
                     if asyncio.current_task().cancelling():
                         raise
-                    raise ValueError("interrupted")
+                    raise ValueError("interrupted") from None
                 finally:
                     await self.label("Listening")
             case "decide":

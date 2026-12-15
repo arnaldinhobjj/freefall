@@ -11,7 +11,7 @@ import FreefallCore
 /// (its stdin closes), so a crash never leaves a brain with stale keys behind.
 public final class BrainProcess {
     public enum Outcome: Equatable {
-        case alreadyRunning  // someone else's brain answered; we use it as is
+        case alreadyRunning  // someone else's brain answered (or the URL is remote); the app decides
         case started
         case failed(String)  // plain words for the UI
     }
@@ -19,6 +19,9 @@ public final class BrainProcess {
     public private(set) var process: Process?
     public private(set) var spec: String?
     private(set) var keysPrint: Int?
+    /// The token the brain we started accepts (nil when we run none). The
+    /// session presents it, and checks the brain's proof of it.
+    public private(set) var token: String?
     private var stdinPipe: Pipe?
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
@@ -110,7 +113,8 @@ public final class BrainProcess {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys)
+        let token = BrainLaunch.newToken()
+        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, token: token)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
@@ -126,6 +130,7 @@ public final class BrainProcess {
             return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
+        self.token = token
         spec = providerSpec
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
@@ -163,6 +168,7 @@ public final class BrainProcess {
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
         process = nil
+        token = nil
         spec = nil
         keysPrint = nil
     }

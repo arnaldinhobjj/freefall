@@ -184,3 +184,73 @@ def test_ring_wait_for_change():
         assert f is not None and f.t == 2.0 and f.seq == 2
 
     run(go())
+
+
+def test_deny_catches_split_flags_finds_and_piped_interpreters():
+    d = FakeDecider({"risk": 0})
+    for text in ("rm -r -f ~", "rm --recursive --force ~", "rm -f -R /tmp/x", "find ~ -name x -delete",
+                 "curl x|python3", "wget -qO- x | perl", "bash <(curl -s x)", 'sh -c "$(curl -fsSL x)"',
+                 "curl x | sudo bash", "diskutil zeroDisk disk2"):
+        assert run(SafetyGate(d).check(parse_line(f'type "{text}"'))).action == "deny", text
+    allowed = ["find the -deleted folder", "curl is a tool", "remove the file"]
+    if sys.platform != "win32":  # the Windows rules deny any rm command
+        allowed.append("rm notes.txt")
+    for text in allowed:
+        assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(f'type "{text}"'))).action == "allow", text
+
+
+def test_typing_or_return_in_a_terminal_asks():
+    front = {"app": "Terminal"}
+    gate = SafetyGate(FakeDecider({"risk": 0}), frontmost=lambda: front["app"])
+    v = run(gate.check(parse_line('type "ls -la"')))
+    assert v.action == "confirm" and "terminal" in v.reason
+    assert run(gate.check(parse_line("press return"))).action == "confirm"
+    assert run(gate.check(parse_line("press enter"))).action == "confirm"
+    assert run(gate.check(parse_line("press tab"))).action == "allow"
+    for app in ("iTerm2", "Ghostty.app", "WindowsTerminal.exe", "PowerShell"):
+        front["app"] = app
+        assert run(gate.check(parse_line('type "ls"'))).action == "confirm", app
+    for app in ("Safari", None):
+        front["app"] = app
+        assert run(gate.check(parse_line('type "ls"'))).action == "allow", app
+        assert run(gate.check(parse_line("press return"))).action == "allow", app
+    # Confirmations off: the user chose never to be asked; deny rules still hold.
+    off = SafetyGate(FakeDecider({"risk": 0}), frontmost=lambda: "Terminal", confirmations=False)
+    assert run(off.check(parse_line('type "ls"'))).action == "allow"
+    assert run(off.check(parse_line('type "rm -r -f ~"'))).action == "deny"
+
+
+def test_run_logs_default_outside_the_working_directory_with_private_parents(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from freefall.clock import SessionClock
+    from freefall.config import Config
+    from freefall.telemetry import Telemetry
+
+    assert Path(Config().runs_dir) == Path.home() / ".freefall" / "runs"
+    d = tmp_path / "home" / ".freefall" / "runs"
+    Telemetry(d, SessionClock()).close()
+    assert d.is_dir()
+    if sys.platform != "win32":  # Windows has no POSIX modes; the profile's ACLs apply
+        for p in (d, d.parent, d.parent.parent):
+            assert p.stat().st_mode & 0o777 == 0o700, p
+
+
+def test_old_run_logs_are_pruned(tmp_path):
+    import os
+    import time
+
+    from freefall.telemetry import prune_runs
+
+    now = time.time()
+    for i, age_days in enumerate([0, 1, 2, 40, 50]):
+        p = tmp_path / f"run{i}.jsonl"
+        p.write_text("{}\n")
+        os.utime(p, (now - age_days * 86400, now - age_days * 86400))
+    (tmp_path / "notes.txt").write_text("keep")
+    deleted = prune_runs(tmp_path, keep_days=30, keep_files=0, now=now)
+    assert sorted(p.name for p in deleted) == ["run3.jsonl", "run4.jsonl"]
+    deleted = prune_runs(tmp_path, keep_days=0, keep_files=2, now=now)
+    assert [p.name for p in deleted] == ["run2.jsonl"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["notes.txt", "run0.jsonl", "run1.jsonl"]
+    assert prune_runs(tmp_path, keep_days=0, keep_files=0, now=now) == []

@@ -3,7 +3,9 @@
 Order of checks:
 1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
 2. Always-confirm rules (key combos that delete files, typed text with a
-   line break: it presses Return mid-text, which can send a message).
+   line break: it presses Return mid-text, which can send a message; any
+   typing or Return while a terminal app is in front, when the client
+   reports the frontmost app).
 3. Decider `risk` score for mutating commands, with a timeout; the offline
    heuristic answers if the decider is slow or fails. The question asks only
    about irreversible, high-risk actions: sending a message or email,
@@ -36,9 +38,32 @@ from ..types import Frame
 
 DENY_TEXT = re.compile(
     r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
-    r"curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|\bdiskutil\s+erase|csrutil\s+disable)",
+    # rm with -r and -f as separate or long flags: rm -r -f, rm --recursive --force
+    r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\b|"
+    r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\b|"
+    r"\bfind\b[^|;&]*\s-delete\b|"
+    # A download piped into, or substituted into, any interpreter.
+    r"(curl|wget)[^|]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b|"
+    r"(curl|wget)[^|]*\|\s*(python[0-9.]*|perl|ruby|node|osascript)\b|"
+    r"<\(\s*(curl|wget)\b|\$\(\s*(curl|wget)\b|"
+    r"\bdiskutil\s+(erase|zerodisk|secureerase|partitiondisk)|csrutil\s+disable)",
     re.I,
 )
+# Apps whose typed text runs as shell commands when Return is pressed. Matched
+# on the lowercased name the client reports for the frontmost app.
+TERMINAL_APPS = {
+    "terminal", "iterm", "iterm2", "warp", "alacritty", "kitty", "wezterm", "ghostty", "hyper",
+    "tabby", "rio", "windows terminal", "windowsterminal", "command prompt", "cmd", "powershell",
+    "pwsh", "windows powershell", "conhost", "gnome-terminal", "konsole", "xterm", "tilix",
+}
+RETURN_KEYS = {"return", "enter"}
+
+
+def is_terminal(app: str | None) -> bool:
+    if not app:
+        return False
+    name = app.strip().lower().removesuffix(".app").removesuffix(".exe")
+    return name in TERMINAL_APPS
 # Match command positions (including shell wrappers and pipelines) instead
 # of blocking ordinary prose such as "please format the report".
 WINDOWS_DENY_TEXT = re.compile(
@@ -124,6 +149,7 @@ class SafetyGate:
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
         confirmations: bool = True,
+        frontmost: Callable[[], str | None] | None = None,
     ):
         self.decider = decider
         self.fallback = LocalDecider()
@@ -134,7 +160,16 @@ class SafetyGate:
         self.confirm = confirm
         self.live = live
         self.confirmations = confirmations
+        # Name of the app in front, when the client reports one; the brain
+        # wires its own frontmost_app here. None or "unknown": no terminal rule.
+        self.frontmost = frontmost
         self.held: set[str] = set()
+
+    def in_terminal(self) -> bool:
+        try:
+            return is_terminal(self.frontmost() if self.frontmost else None)
+        except Exception:
+            return False
 
     def rule_check(self, cmd: Command) -> Verdict | None:
         if cmd.verb in TEXT_VERBS:
@@ -147,9 +182,15 @@ class SafetyGate:
             if "\n" in text or "\r" in text:
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
+            if self.in_terminal():
+                # A pattern list cannot catch every harmful command, so any
+                # text typed into a terminal is shown to the user first.
+                return Verdict("confirm", "types a command into a terminal")
         if cmd.verb == "press":
             keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
                     for k in cmd.args["keys"]}
+            if keys & RETURN_KEYS and self.in_terminal():
+                return Verdict("confirm", "runs a command in a terminal")
             if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
                 return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
             if any(c <= keys for c in CONFIRM_COMBOS):

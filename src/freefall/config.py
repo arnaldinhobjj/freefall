@@ -169,7 +169,11 @@ class Config:
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
 
     # storage
-    runs_dir: str = "runs"
+    # Run logs hold typed text and prompts: owner-only, under ~/.freefall by
+    # default (not the working directory), and pruned when a new log starts.
+    runs_dir: str = str(Path.home() / ".freefall" / "runs")
+    runs_keep_days: int = 30  # delete logs older than this; 0 = keep forever
+    runs_keep_files: int = 500  # keep at most this many logs; 0 = no limit
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
     data_dir: str = str(Path.home() / ".freefall")
 

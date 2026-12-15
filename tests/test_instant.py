@@ -240,7 +240,7 @@ def test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network(monk
 
     async def run():
         async with client("dry-run") as (ws, s):
-            for i in range(7):
+            for _ in range(7):
                 t0 = time.perf_counter()
                 await send(ws, "input.text.append", text="scroll down")
                 c = (await until(ws, "computer.commands"))["cmds"][0]

@@ -2,7 +2,7 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: app app-debug app-stable brain-only open brain doctor demo test test-python test-swift clean help
+.PHONY: app app-debug app-stable brain-only open brain doctor demo test test-python test-swift lint lock clean help
 
 help:
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh)"
@@ -11,8 +11,10 @@ help:
 	@echo "make open        open app/build/Freefall.app"
 	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
 	@echo "make demo        safe dry run in the terminal with the scripted demo model (no key)"
-	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts one by itself)"
+	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts its own; to use this one, turn off Settings > Brain > Start the brain automatically)"
 	@echo "make test        Python tests and Swift tests"
+	@echo "make lint        ruff and mypy on the Python brain"
+	@echo "make lock        rewrite requirements*.lock (with hashes) after changing a pin"
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make clean       remove .venv and build output"
 
@@ -46,11 +48,24 @@ demo: $(PY)
 test: test-python test-swift
 
 test-python: $(PY)
-	$(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]' 2>/dev/null || uv pip install --quiet --python $(PY) -e '.[dev]'
+	$(PY) -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.lock 2>/dev/null || uv pip install --quiet --python $(PY) --require-hashes -r requirements-dev.lock
+	$(PY) -m pip install --quiet --disable-pip-version-check --no-deps -e . 2>/dev/null || uv pip install --quiet --python $(PY) --no-deps -e .
 	$(PY) -m pytest -p no:cacheprovider
 
 test-swift:
 	app/scripts/test.sh
+
+lint: $(PY)
+	$(PY) -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.lock 2>/dev/null || uv pip install --quiet --python $(PY) --require-hashes -r requirements-dev.lock
+	$(PY) -m pip install --quiet --disable-pip-version-check --no-deps -e . 2>/dev/null || uv pip install --quiet --python $(PY) --no-deps -e .
+	$(PY) -m ruff check src tests
+	$(PY) -m mypy
+
+# Needs uv. Run after changing any pin in pyproject.toml; tests/test_lockfile.py
+# fails while the lock files and pyproject.toml disagree.
+lock:
+	uv pip compile -q pyproject.toml --universal --generate-hashes --python-version 3.11 --no-header -o requirements.lock
+	uv pip compile -q pyproject.toml --extra dev --extra lint --universal --generate-hashes --python-version 3.11 --no-header -o requirements-dev.lock
 
 clean:
 	rm -rf .venv app/build app/.build
