@@ -10,6 +10,9 @@ import pytest
 from freefall.commands import parse_line
 from freefall.live.agent import LIVE_PROMPT, live_prompt
 from freefall.providers.fake import FakeProvider
+import json
+
+from freefall.safety.created import CreatedPaths
 from freefall.safety.gate import SafetyGate, created_paths, is_system_path, own_delete
 from freefall.server.session import is_yes
 
@@ -82,6 +85,22 @@ def test_default_overlay_button_approves(monkeypatch):
             q = await until(ws, "confirm.request", read_back=True)
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+
+    asyncio.run(run())
+
+
+def test_default_runs_quick_commands_without_a_read_back():
+    async def run():
+        async with client("background", permissions="default") as (ws, s):
+            await send(ws, "input.text.append", text="scroll down")
+            async with asyncio.timeout(3):
+                while True:
+                    event = json.loads(await ws.recv())
+                    assert event["type"] != "confirm.request", event
+                    if event["type"] == "computer.commands":
+                        assert event["data"]["cmds"][0]["line"].startswith("scroll")
+                        break
+            assert s.readback is None
 
     asyncio.run(run())
 
@@ -175,11 +194,13 @@ def test_full_access_may_delete_what_it_created(tmp_path, monkeypatch):
         assert (await g.check(type_cmd(f"rm -rf {target}"))).action == "deny"  # not made yet
         v = await g.check(type_cmd(f"mkdir {target}"))
         assert v.action != "deny" and str(target) in g.created
-        assert (await g.check(type_cmd(f"rm -rf {target}"))).action != "deny"
         assert (await g.check(type_cmd(f"rm -rf {target}/sub"))).action != "deny"
-        assert (await g.check(type_cmd("rm -rf ~/scratch"))).action != "deny"
         # Default mode keeps the hard block, created or not.
         assert (await gate(False, g.created).check(type_cmd(f"rm -rf {target}"))).action == "deny"
+        assert (await g.check(type_cmd("rm -rf ~/scratch"))).action != "deny"
+        # Deleted, so forgotten: the same name later is not the AI's.
+        assert not g.created
+        assert (await g.check(type_cmd(f"rm -rf {target}"))).action == "deny"
 
     asyncio.run(run())
 
@@ -244,3 +265,60 @@ def test_live_prompt_carries_the_mode():
     assert live_prompt(None) == LIVE_PROMPT
     assert "repeat the request back" in live_prompt("default")
     assert "without asking" in live_prompt("full_access")
+
+
+# ------------------------------------------------- created paths, persisted
+
+
+@posix
+def test_created_paths_survive_a_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = tmp_path / ".freefall" / "created-paths.json"
+    made = tmp_path / "scratch"
+
+    async def run():
+        g = gate(created=CreatedPaths(store))
+        await g.check(type_cmd(f"mkdir {made}"))
+        assert store.exists() and oct(store.stat().st_mode & 0o777) == "0o600"
+        made.mkdir()  # the terminal ran it
+        # A restart: a new store from the same file still knows it.
+        g = gate(created=CreatedPaths(store))
+        assert str(made) in g.created
+        assert (await g.check(type_cmd(f"rm -rf {made}"))).action != "deny"
+        # Once deleted it is forgotten, on disk too.
+        assert str(made) not in g.created and json.loads(store.read_text()) == []
+
+    asyncio.run(run())
+
+
+@posix
+def test_a_restart_forgets_paths_that_are_gone(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = tmp_path / ".freefall" / "created-paths.json"
+    store.parent.mkdir(mode=0o700)
+    kept, gone = tmp_path / "kept", tmp_path / "gone"
+    kept.mkdir()
+    store.write_text(json.dumps([str(kept), str(gone), "/etc/hosts", "relative"]))
+    store.chmod(0o600)
+    assert set(CreatedPaths(store)) == {str(kept)}
+    assert json.loads(store.read_text()) == [str(kept)]
+
+
+@posix
+def test_a_store_others_could_write_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = tmp_path / ".freefall" / "created-paths.json"
+    store.parent.mkdir(mode=0o700)
+    (tmp_path / "x").mkdir()
+    store.write_text(json.dumps([str(tmp_path / "x")]))
+    store.chmod(0o666)
+    assert not CreatedPaths(store)
+
+
+@posix
+def test_session_keeps_created_paths_in_the_data_folder(tmp_path):
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    s = Session(Config(provider="fake", decider="fake", data_dir=str(tmp_path)))
+    assert s.created_paths.path == tmp_path / "created-paths.json"
