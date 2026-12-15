@@ -48,3 +48,9 @@ on one side and not here fails the tests.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`).
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
+- A brain started with `FREEFALL_BRAIN_TOKEN` in its environment (the macOS
+  app does this for the brain it starts) refuses a handshake without
+  `Authorization: Bearer <token>` (HTTP 401), and answers the client's
+  `X-Freefall-Nonce` header with `X-Freefall-Proof`, the hex HMAC-SHA256 of the
+  nonce keyed by the token. A client that sent a token closes the connection
+  when the proof is missing or wrong. Without the variable, nothing changes.

@@ -899,8 +899,9 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    from .server import serve, take_token
 
+    token = take_token()  # before anything can start a child process that would inherit it
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
@@ -918,9 +919,10 @@ def cmd_serve(args):
             print(f"error: {exc}", file=sys.stderr)
             return 2
     print(f"brain listening on ws://{args.host}:{args.port}/v1/session "
-          f"(provider={cfg.provider} decider={cfg.decider})", flush=True)
+          f"(provider={cfg.provider} decider={cfg.decider})"
+          + (", clients must present the launching app's token" if token else ""), flush=True)
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, token=token or ""))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):

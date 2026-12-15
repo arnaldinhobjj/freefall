@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import Security
 
 /// Pure logic for starting the local brain from the app: which provider spec,
 /// which keys, which command, and what to tell the user when it fails.
@@ -67,14 +69,48 @@ public enum BrainLaunch {
     /// where its key came from, plus the exit-with-app switch: the brain quits
     /// when the app closes its stdin, so a crashed app never leaves a brain
     /// with stale keys behind.
-    public static func childEnvironment(base: [String: String], keys: [String: String]) -> [String: String] {
+    /// `token`, when given, locks the brain's WebSocket to this app (see `proof`).
+    public static func childEnvironment(base: [String: String], keys: [String: String],
+                                        token: String? = nil) -> [String: String] {
         var env = base
+        env[tokenEnv] = token  // never pass on a token the app itself inherited
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         return env
+    }
+
+    // MARK: - Brain token
+
+    /// The brain reads its client token from this variable (and drops it).
+    public static let tokenEnv = "FREEFALL_BRAIN_TOKEN"
+    public static let nonceHeader = "X-Freefall-Nonce"
+    public static let proofHeader = "X-Freefall-Proof"
+
+    /// 32 random bytes as hex: a fresh token for every brain the app starts.
+    public static func newToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) != errSecSuccess {
+            bytes = bytes.map { _ in UInt8.random(in: 0...255) }
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// What the brain answers to the app's nonce: hex HMAC-SHA256(key: token, nonce).
+    /// Only the brain the app started knows the token, so a program that took
+    /// the brain's port first cannot produce it.
+    public static func proof(token: String, nonce: String) -> String {
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(nonce.utf8), using: SymmetricKey(data: Data(token.utf8)))
+        return Data(mac).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Plain words when something the app did not start answers at the local brain URL.
+    public static func foreignBrainMessage(brainURL: String) -> String {
+        "Another program is answering at \(brainURL), and Freefall did not start it, so Freefall will not "
+            + "send it your screen. Quit that program and retry. To use a brain you started yourself, "
+            + "turn off Settings > Brain > Start the brain automatically."
     }
 
     /// In-memory fingerprint of the keys a brain was started with, so a

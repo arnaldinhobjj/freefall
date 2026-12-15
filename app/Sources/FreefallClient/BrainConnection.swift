@@ -15,10 +15,23 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public private(set) var sentFrames = 0
     public private(set) var sentEvents = 0
 
-    public init(url: URL) { self.url = url }
+    /// The token of the brain the app started; nil for a brain someone else runs.
+    public let token: String?
+    var nonce = ""
+
+    public init(url: URL, token: String? = nil) {
+        self.url = url
+        self.token = token
+    }
 
     public func connect() {
-        let t = session.webSocketTask(with: url)
+        var request = URLRequest(url: url)
+        if let token {
+            nonce = BrainLaunch.newToken()
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(nonce, forHTTPHeaderField: BrainLaunch.nonceHeader)
+        }
+        let t = session.webSocketTask(with: request)
         t.maximumMessageSize = 16 << 20
         task = t
         t.resume()
@@ -69,7 +82,20 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         DispatchQueue.main.async { self.onClose?(why) }
     }
 
+    /// True when no proof is needed, or the brain answered our nonce correctly.
+    func brainProved(_ response: URLResponse?) -> Bool {
+        guard let token else { return true }
+        let got = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: BrainLaunch.proofHeader)
+        return got == BrainLaunch.proof(token: token, nonce: nonce)
+    }
+
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        guard brainProved(webSocketTask.response) else {
+            // Something else took the brain's port: send it nothing.
+            webSocketTask.cancel(with: .policyViolation, reason: nil)
+            closed("the program at \(url.absoluteString) is not the brain Freefall started")
+            return
+        }
         isOpen = true
         DispatchQueue.main.async { self.onOpen?() }
     }

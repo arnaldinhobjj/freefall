@@ -307,6 +307,55 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
         asyncio.run(run())
 
 
+def test_brain_token_locks_the_websocket_and_proves_the_brain(monkeypatch):
+    from pathlib import Path
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve as listen
+    from websockets.exceptions import InvalidStatus
+    from freefall import server
+
+    token = "t" * 64
+    monkeypatch.setenv(server.TOKEN_ENV, token)
+
+    async def run():
+        ready = asyncio.get_running_loop().create_future()
+
+        @asynccontextmanager
+        async def capture_port(*args, **kwargs):
+            async with listen(*args, **kwargs) as listener:
+                ready.set_result(listener.sockets[0].getsockname()[1])
+                yield listener
+
+        monkeypatch.setattr(server, "listen", capture_port)
+        monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
+        try:
+            uri = f"ws://127.0.0.1:{await asyncio.wait_for(ready, 5)}/v1/session"
+            assert server.TOKEN_ENV not in __import__("os").environ  # children never inherit it
+            for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": f"Basic {token}"}):
+                with pytest.raises(InvalidStatus) as error:
+                    await connect(uri, additional_headers=headers, proxy=None)
+                assert error.value.response.status_code == 401
+            headers = {"Authorization": f"Bearer {token}", server.NONCE_HEADER: "abc123"}
+            async with connect(uri, additional_headers=headers, proxy=None) as ws:
+                proof = ws.response.headers.get(server.PROOF_HEADER)
+                assert proof == server.brain_proof(token, "abc123")
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    with socket_dir() as directory:
+        asyncio.run(run())
+
+
+def test_brain_proof_matches_the_app():
+    # The same vector is checked in app/Tests/FreefallCoreTests/BrainLaunchTests.swift.
+    from freefall.server import brain_proof
+
+    assert brain_proof("key", "The quick brown fox jumps over the lazy dog") == (
+        "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+
+
 def test_http_auth(monkeypatch):
     import httpx
     import secrets
