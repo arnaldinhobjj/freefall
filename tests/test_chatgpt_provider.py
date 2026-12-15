@@ -146,7 +146,7 @@ def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monk
     assert planted.exists()
 
 
-def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypatch, capsys):
+def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypatch, caplog):
     import freefall.config as config
 
     planted = make_exe(tmp_path / "repo/tools/codex")
@@ -155,7 +155,7 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
     (tmp_path / "repo/freefall.toml").write_text(f"codex_bin = '{planted}'\ncodex_effort = 'medium'\n", encoding="utf-8")
     cfg = config.load_config()
     assert cfg.codex_bin == "" and cfg.codex_effort == "medium"  # harmless settings still apply
-    assert "codex_bin" in capsys.readouterr().err
+    assert "codex_bin" in caplog.text
     assert config.load_config(tmp_path / "repo/freefall.toml").codex_bin == str(planted)  # explicit --config
 
 

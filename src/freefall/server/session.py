@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import math
 import re
 import struct
@@ -23,6 +24,7 @@ from ..config import split_spec
 from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..redact import redact
 from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
 from ..tasks import TaskStore
 from ..elements import ElementStore
@@ -30,6 +32,15 @@ from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
+# The brain's step-by-step trace (commands, gate verdicts, provider errors),
+# with keys redacted. Off unless FREEFALL_LOG_LEVEL=DEBUG: it holds the text
+# the AI types.
+BRAIN_TRACE = logging.getLogger("freefall.brain")
+
+
+def _trace(line: str) -> None:
+    if BRAIN_TRACE.isEnabledFor(logging.DEBUG):
+        BRAIN_TRACE.debug("%s", redact(str(line)))
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Connections stay open for providers._http.KEEPALIVE_S; warming more often
@@ -584,7 +595,7 @@ class Session:
             clock=self.clock,
             tasks=self.tasks,
             gate=WireGate(self, decision),
-            printer=lambda _: None,
+            printer=_trace,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             telemetry=self.telemetry,

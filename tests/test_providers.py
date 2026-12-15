@@ -137,7 +137,7 @@ def test_registry_and_config(monkeypatch, tmp_path):
     assert load_config(toml).max_turns == 4
 
 
-def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypatch, tmp_path, capsys):
+def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypatch, tmp_path, caplog):
     import freefall.config as config
 
     user = tmp_path / "user.toml"
@@ -158,7 +158,7 @@ def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypat
     assert cfg.dexter_url == "" and cfg.key_envs["openai"] == ["OPENAI_API_KEY"]
     assert cfg.base_url("openai") == "https://api.openai.com/v1"
     assert cfg.base_url("ollama") == "http://localhost:9999/v1"  # the user config is trusted
-    assert "ignoring decider, risk_threshold, confirmations, dexter_url, keys, base_urls" in capsys.readouterr().err
+    assert "ignoring decider, risk_threshold, confirmations, dexter_url, keys, base_urls" in caplog.text
     # An explicit --config path keeps full trust.
     explicit = load_config(tmp_path / "freefall.toml")
     assert explicit.decider == "fake" and explicit.confirmations is False
