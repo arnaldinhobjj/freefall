@@ -1,0 +1,13 @@
+[package]
+name = "freefall-brain-core"
+description = "Rust port of the Freefall brain's platform-free logic: command grammar, keys, safety gate, offline decider, redaction, instant commands, element tables, coordinate mapping, timing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+fancy-regex.workspace = true

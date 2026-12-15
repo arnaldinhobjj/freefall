@@ -1,0 +1,850 @@
+//! Line-command grammar, incremental parser and validation. Port of
+//! `commands.py`; see that module for the full grammar.
+//!
+//! One command per line; a line is executed as soon as its newline arrives.
+//! Coordinates are screenshot pixels. The parser is lenient with what models
+//! actually write: bullets, numbering, backticks, code fences, commas between
+//! numbers, `click(10, 20)` and smart quotes are accepted. Prose lines that do
+//! not start with a verb are ignored (kept in [`LineParser::prose`]).
+//!
+//! Like Python's `\d`, numbers may use any script's decimal digits.
+
+use std::sync::LazyLock;
+
+use fancy_regex::Regex;
+use serde_json::{Map, Value, json};
+
+use crate::elements::ElementTable;
+use crate::Platform;
+use crate::keys::{is_modifier, normalize_key_for, parse_combo_for};
+use crate::py::{ascii_digits, clen, is_printable, py_round, repr, split_ws, strip, take};
+
+pub const INK_VERBS: &[&str] = &["circle", "arrow", "highlight", "clear"];
+pub const VERBS: &[&str] = &[
+    "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait", "inspect", "say",
+    "done", "task", "note", "point", "focus", "open", "ink", "circle", "arrow", "highlight", "clear",
+];
+pub const VERB_ALIASES: &[(&str, &str)] = &[
+    ("doubleclick", "double"), ("double_click", "double"), ("dblclick", "double"),
+    ("rightclick", "click"), ("right_click", "click"), ("mouse_move", "move"), ("hover", "move"),
+    ("key", "press"), ("hotkey", "press"), ("keypress", "press"), ("sleep", "wait"),
+    ("finish", "done"), ("write", "type"),
+];
+/// Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`, `focus #N`).
+pub const ELEMENT_VERBS: &[&str] = &["el_press", "el_type", "el_focus"];
+/// Commands that change the outside world (used by safety and timing).
+pub const MUTATING: &[&str] =
+    &["click", "double", "drag", "type", "press", "hold", "scroll", "open", "el_press", "el_type", "el_focus"];
+pub const POINTER: &[&str] = &["move", "click", "double", "drag", "scroll", "inspect"];
+/// Guide mode shows, it never acts.
+pub const SHOW_VERBS: &[&str] = &["point_at", "el_point", "circle", "arrow", "highlight", "clear"];
+pub const ELEMENT_REF_VERBS: &[&str] = &["el_press", "el_type", "el_focus", "el_point"];
+pub const COORD_VERBS: &[&str] =
+    &["move", "click", "double", "drag", "scroll", "inspect", "point_at", "circle", "arrow", "highlight"];
+/// Everything Guide mode lets through; anything else is refused.
+pub const GUIDE_VERBS: &[&str] =
+    &["say", "done", "note", "task", "wait", "inspect", "point_at", "el_point", "circle", "arrow", "highlight", "clear"];
+pub const STRING_VERBS: &[&str] = &["type", "say", "done", "note", "point", "open"];
+pub const MAX_WAIT_MS: i64 = 10_000;
+pub const MAX_TYPE_CHARS: usize = 2_000;
+pub const MAX_POINT_CHARS: usize = 200;
+pub const MAX_OPEN_CHARS: usize = 200;
+pub const MAX_LABEL_CHARS: usize = 120;
+pub const MAX_ELEMENT_ID: i64 = 100_000;
+
+const NUM: &str = r"-?\d+(?:\.\d+)?";
+
+fn re(p: &str) -> Regex {
+    Regex::new(p).expect("valid pattern")
+}
+
+static ELEMENT: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)^#(\d{1,6})\b(.*)$"));
+static PREFIX: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?"));
+static CALL: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)\((.*)\)\s*;?$"));
+static VERB_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)\b(.*)$"));
+static NUM_PREFIX: LazyLock<Regex> = LazyLock::new(|| re(&format!("^{NUM}")));
+static NUM_FULL: LazyLock<Regex> = LazyLock::new(|| re(&format!("^{NUM}$")));
+static POINT_XY: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"(?s)^({NUM})[\s,]+({NUM})(.*)$")));
+static SPLIT: LazyLock<Regex> = LazyLock::new(|| re(r"[\s,]+"));
+static CLICK_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"^x[1-3]$"));
+static TASK_ID: LazyLock<Regex> = LazyLock::new(|| re(r"^[0-9]{1,18}$"));
+static FENCE_TAG: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z0-9_-]+$"));
+
+fn is_match(r: &Regex, s: &str) -> bool {
+    r.is_match(s).unwrap_or(false)
+}
+
+fn has(list: &[&str], s: &str) -> bool {
+    list.contains(&s)
+}
+
+/// Double-quoted, with the escapes `unquote` (and the Swift parser) read.
+pub fn quote(text: &str) -> String {
+    let s = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t");
+    format!("\"{s}\"")
+}
+
+/// The element's visible name: title, label, placeholder, then id.
+pub fn element_name(el: &Map<String, Value>) -> String {
+    for k in ["title", "label", "placeholder", "id"] {
+        if let Some(Value::String(v)) = el.get(k) {
+            let v = strip(v);
+            if !v.is_empty() {
+                return v.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// `AXButton` -> `button`, `AXTextField` -> `textfield`.
+pub fn element_role(el: &Map<String, Value>) -> String {
+    let r = match el.get("role") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(v) if v.as_bool() == Some(false) => String::new(),
+        Some(v) => v.to_string(),
+    };
+    let r = r.strip_prefix("AX").unwrap_or(&r).to_lowercase();
+    if r.is_empty() { "element".into() } else { r }
+}
+
+/// One parsed, validated command.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    pub verb: String,
+    pub args: Map<String, Value>,
+    pub raw: String,
+    pub index: usize,
+    /// The line as the model wrote it, when `raw` was rewritten.
+    pub source: Option<String>,
+}
+
+impl Command {
+    pub fn new(verb: &str, args: Value, raw: &str, index: usize) -> Self {
+        let args = match args {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
+        Command { verb: verb.into(), args, raw: raw.into(), index, source: None }
+    }
+
+    pub fn as_written(&self) -> &str {
+        self.source.as_deref().unwrap_or(&self.raw)
+    }
+
+    pub fn int(&self, k: &str) -> i64 {
+        self.args.get(k).and_then(Value::as_i64).unwrap_or(0)
+    }
+
+    pub fn str_arg(&self, k: &str) -> &str {
+        self.args.get(k).and_then(Value::as_str).unwrap_or("")
+    }
+
+    pub fn keys(&self) -> Vec<&str> {
+        match self.args.get("keys") {
+            Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn element(&self) -> Option<&Map<String, Value>> {
+        self.args.get("element").and_then(Value::as_object)
+    }
+}
+
+/// What an element id stands for: `button "Send"` (name capped at 80
+/// characters), or "" for other commands. Untrusted app text.
+pub fn element_text(cmd: &Command) -> String {
+    if !has(ELEMENT_REF_VERBS, &cmd.verb) {
+        return String::new();
+    }
+    let Some(el) = cmd.element().filter(|e| !e.is_empty()) else { return String::new() };
+    let name = element_name(el);
+    let role = element_role(el);
+    if name.is_empty() { role } else { format!("{role} {}", quote(take(&name, 80))) }
+}
+
+/// The line plus what an element id stands for: `press #12 (button "Send")`.
+pub fn describe_command(cmd: &Command) -> String {
+    let what = element_text(cmd);
+    if what.is_empty() { cmd.raw.clone() } else { format!("{} ({what})", cmd.raw) }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rejected {
+    pub raw: String,
+    pub reason: String,
+    pub index: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Parsed {
+    Command(Command),
+    Rejected(Rejected),
+}
+
+impl Parsed {
+    pub fn command(&self) -> Option<&Command> {
+        match self {
+            Parsed::Command(c) => Some(c),
+            Parsed::Rejected(_) => None,
+        }
+    }
+}
+
+fn first_char(s: &str) -> Option<char> {
+    s.chars().next()
+}
+
+fn is_quote(c: Option<char>) -> bool {
+    matches!(c, Some('"') | Some('\''))
+}
+
+fn quoted(s: &str) -> bool {
+    clen(s) >= 2 && is_quote(first_char(s)) && first_char(s) == s.chars().last()
+}
+
+/// Strip one pair of matching quotes and read `\n \t \" \' \\` escapes.
+pub fn unquote(text: &str) -> String {
+    let s = strip(text);
+    if !quoted(s) {
+        return s.to_string();
+    }
+    let inner: Vec<char> = s.chars().collect();
+    let inner = &inner[1..inner.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut i = 0;
+    while i < inner.len() {
+        let ch = inner[i];
+        if ch == '\\' && i + 1 < inner.len() {
+            match inner[i + 1] {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                '"' => out.push('"'),
+                '\'' => out.push('\''),
+                '\\' => out.push('\\'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+/// True when `text` opens a quote that never closes (a cut-off line).
+fn unterminated_quote(text: &str) -> bool {
+    let s: Vec<char> = strip(text).chars().collect();
+    if s.is_empty() || !is_quote(Some(s[0])) {
+        return false;
+    }
+    let mut i = 1;
+    while i < s.len() {
+        if s[i] == '\\' {
+            i += 2;
+            continue;
+        }
+        if s[i] == s[0] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn smart(line: &str) -> String {
+    line.chars()
+        .map(|c| match c {
+            '“' | '”' | '„' => '"',
+            '‘' | '’' => '\'',
+            c => c,
+        })
+        .collect()
+}
+
+fn clean(line: &str) -> String {
+    let s = smart(line);
+    let s = strip(&s);
+    let s = PREFIX.replace(s, "");
+    let s = strip(s.trim_end_matches('`'));
+    CALL.replace(s, "$1 $2").into_owned()
+}
+
+fn nums(tokens: &[&str], n: usize) -> Option<Vec<i64>> {
+    if tokens.len() < n {
+        return None;
+    }
+    let mut out = Vec::with_capacity(n);
+    for t in &tokens[..n] {
+        if !is_match(&NUM_FULL, t) {
+            return None;
+        }
+        let value: f64 = ascii_digits(t).parse().ok()?;
+        if !(-(2f64.powi(31))..=2f64.powi(31) - 1.0).contains(&value) {
+            return None;
+        }
+        out.push(py_round(value));
+    }
+    Some(out)
+}
+
+fn tokens(rest: &str) -> Vec<&str> {
+    SPLIT.split(rest).filter_map(Result::ok).filter(|t| !t.is_empty()).collect()
+}
+
+fn starts_with_num(s: &str) -> bool {
+    is_match(&NUM_PREFIX, s)
+}
+
+/// An optional quoted label after a point: `Some("")` when absent, `None`
+/// when the tail is not one short quoted string.
+fn label(tail: &str) -> Option<String> {
+    let mut tail = strip(tail);
+    if let Some(t) = tail.strip_prefix(':') {
+        tail = strip(t);
+    }
+    if tail.is_empty() {
+        return Some(String::new());
+    }
+    if !quoted(tail) {
+        return None;
+    }
+    let text = split_ws(&unquote(tail)).join(" ");
+    if clen(&text) > MAX_LABEL_CHARS || !is_printable(&text) {
+        return None;
+    }
+    Some(text)
+}
+
+fn upper_first(word: &str) -> bool {
+    first_char(word).is_some_and(char::is_uppercase)
+}
+
+struct Ctx<'a> {
+    raw: &'a str,
+    index: usize,
+}
+
+impl Ctx<'_> {
+    fn bad(&self, reason: impl Into<String>) -> Option<Parsed> {
+        Some(Parsed::Rejected(Rejected { raw: self.raw.into(), reason: reason.into(), index: self.index }))
+    }
+
+    fn ok(&self, verb: &str, args: Value) -> Option<Parsed> {
+        Some(Parsed::Command(Command::new(verb, args, self.raw, self.index)))
+    }
+}
+
+fn element_line(
+    verb: &str, verb_raw: &str, verb_word: &str, rest: &str, cx: &Ctx, elements: Option<&ElementTable>,
+) -> Option<Parsed> {
+    let Some(m) = ELEMENT.captures(rest).ok().flatten() else {
+        return if upper_first(verb_word) { None } else { cx.bad(format!("{verb} needs #N (an element id from the table)")) };
+    };
+    let n: i64 = ascii_digits(&m[1]).parse().unwrap_or(0);
+    let tail = strip(&m[2]).to_string();
+    if !(1..=MAX_ELEMENT_ID).contains(&n) {
+        return cx.bad(format!("no element #{n} in the table"));
+    }
+    let mut text = None;
+    let mut lab = None;
+    let kind;
+    if verb == "point" {
+        match label(&tail) {
+            Some(l) => lab = Some(l),
+            None => return cx.bad("point #N takes an optional quoted label: point #N \"label\""),
+        }
+        kind = "el_point";
+    } else if verb == "press" || verb == "click" {
+        if verb_raw == "rightclick" || verb_raw == "right_click" || !tail.is_empty() {
+            return cx.bad("press #N takes no options; use coordinates for right or multiple clicks");
+        }
+        kind = "el_press";
+    } else if verb == "focus" {
+        if !tail.is_empty() {
+            return cx.bad("focus #N takes no options");
+        }
+        kind = "el_focus";
+    } else {
+        let mut t = tail.as_str();
+        if let Some(r) = t.strip_prefix(':') {
+            t = strip(r);
+        }
+        if !quoted(t) {
+            return cx.bad("type #N needs quoted text: type #N \"text\"");
+        }
+        let s = unquote(t);
+        if s.is_empty() {
+            return cx.bad("type needs text");
+        }
+        if clen(&s) > MAX_TYPE_CHARS {
+            return cx.bad(format!("type text longer than {MAX_TYPE_CHARS} chars"));
+        }
+        text = Some(s);
+        kind = "el_type";
+    }
+    let Some(elements) = elements else { return cx.bad("no element table this turn; use coordinates") };
+    let Some(el) = elements.get(n) else { return cx.bad(format!("no element #{n} in the table")) };
+    if kind != "el_focus" && kind != "el_point" && el.get("enabled") == Some(&Value::Bool(false)) {
+        return cx.bad(format!("element #{n} is disabled"));
+    }
+    let mut args = Map::new();
+    args.insert("el".into(), json!(n));
+    args.insert("element".into(), Value::Object(el.clone()));
+    args.insert("table".into(), json!(elements.table));
+    let line;
+    if kind == "el_point" {
+        let l = lab.unwrap_or_default();
+        let shown = if l.is_empty() { take(&element_name(el), MAX_LABEL_CHARS).to_string() } else { l.clone() };
+        args.insert("label".into(), json!(shown));
+        line = if l.is_empty() { format!("point #{n}") } else { format!("point #{n} {}", quote(&l)) };
+    } else if let Some(t) = text {
+        line = format!("type #{n} {}", quote(&t));
+        args.insert("text".into(), json!(t));
+    } else {
+        line = format!("{} #{n}", if kind == "el_focus" { "focus" } else { "press" });
+    }
+    let source = if cx.raw != line { Some(cx.raw.to_string()) } else { None };
+    Some(Parsed::Command(Command { verb: kind.into(), args, raw: line, index: cx.index, source }))
+}
+
+fn ink_line(verb: &str, rest: &str, cx: &Ctx, in_bounds: &dyn Fn(i64, i64) -> bool) -> Option<Parsed> {
+    if verb == "clear" {
+        return if rest.is_empty() { cx.ok("clear", json!({})) } else { None };
+    }
+    let tokens = tokens(rest);
+    if tokens.is_empty() || !starts_with_num(tokens[0]) {
+        return None;
+    }
+    let (n, msg) = match verb {
+        "circle" => (3, "circle needs X Y R"),
+        "arrow" => (4, "arrow needs X1 Y1 X2 Y2"),
+        _ => (4, "highlight needs X Y W H"),
+    };
+    let Some(v) = nums(&tokens, n).filter(|_| tokens.len() == n) else { return cx.bad(msg) };
+    match verb {
+        "circle" => {
+            if !in_bounds(v[0], v[1]) {
+                return cx.bad(format!("circle centre {},{} outside screenshot", v[0], v[1]));
+            }
+            if v[2] <= 0 {
+                return cx.bad("circle needs a positive R");
+            }
+            cx.ok("circle", json!({"x": v[0], "y": v[1], "r": v[2]}))
+        }
+        "arrow" => {
+            if !(in_bounds(v[0], v[1]) && in_bounds(v[2], v[3])) {
+                return cx.bad("arrow point outside screenshot");
+            }
+            if (v[0], v[1]) == (v[2], v[3]) {
+                return cx.bad("arrow needs two different points");
+            }
+            cx.ok("arrow", json!({"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}))
+        }
+        _ => {
+            if !in_bounds(v[0], v[1]) {
+                return cx.bad(format!("highlight corner {},{} outside screenshot", v[0], v[1]));
+            }
+            if v[2] <= 0 || v[3] <= 0 {
+                return cx.bad("highlight needs positive W H");
+            }
+            cx.ok("highlight", json!({"x": v[0], "y": v[1], "w": v[2], "h": v[3]}))
+        }
+    }
+}
+
+/// Parse one line. `None` for blank lines and prose.
+///
+/// `elements`: the element table the model was shown this turn. Without it,
+/// element lines are rejected so the model falls back to coordinates.
+pub fn parse_line(
+    line: &str, width: Option<i64>, height: Option<i64>, index: usize, elements: Option<&ElementTable>,
+) -> Option<Parsed> {
+    parse_line_for(line, width, height, index, elements, Platform::current())
+}
+
+/// [`parse_line`] with a platform's key names (on Windows `delete` is
+/// forward delete).
+pub fn parse_line_for(
+    line: &str, width: Option<i64>, height: Option<i64>, index: usize, elements: Option<&ElementTable>,
+    platform: Platform,
+) -> Option<Parsed> {
+    let s = clean(line);
+    if s.is_empty() || s.starts_with('#') || s.starts_with("//") {
+        return None;
+    }
+    let m = VERB_LINE.captures(s.as_str()).ok().flatten()?;
+    let verb_word = m.get(1).unwrap().as_str().to_string();
+    let verb_raw = verb_word.to_lowercase();
+    let mut rest = strip(m.get(2).unwrap().as_str()).to_string();
+    let mut verb = VERB_ALIASES.iter().find(|(a, _)| *a == verb_raw).map(|(_, v)| v.to_string()).unwrap_or(verb_raw.clone());
+    if !has(VERBS, &verb) {
+        return None;
+    }
+    let cx = Ctx { raw: &s, index };
+    let in_bounds = |x: i64, y: i64| match (width, height) {
+        (Some(w), Some(h)) => 0 <= x && x < w && 0 <= y && y < h,
+        _ => x >= 0 && y >= 0,
+    };
+
+    if verb == "ink" {
+        let sub = VERB_LINE.captures(rest.as_str()).ok().flatten();
+        let sub = sub.filter(|c| has(INK_VERBS, &c[1].to_lowercase()));
+        let Some(sub) = sub else {
+            return if upper_first(&verb_word) { None } else { cx.bad("ink needs circle, arrow, highlight or clear") };
+        };
+        let (v, r) = (sub[1].to_lowercase(), strip(&sub[2]).to_string());
+        verb = v;
+        rest = r;
+    }
+
+    if verb == "focus" || (["press", "click", "type", "point"].contains(&verb.as_str()) && rest.starts_with('#')) {
+        return element_line(&verb, &verb_raw, &verb_word, &rest, &cx, elements);
+    }
+
+    if verb == "point" && starts_with_num(&rest) {
+        let pm = POINT_XY.captures(rest.as_str()).ok().flatten();
+        let xy = pm.as_ref().and_then(|c| nums(&[&c[1], &c[2]], 2));
+        let (Some(pm), Some(xy)) = (pm.as_ref(), xy) else { return cx.bad("point needs X Y: point X Y \"label\"") };
+        if !in_bounds(xy[0], xy[1]) {
+            return cx.bad(format!("point {},{} outside screenshot", xy[0], xy[1]));
+        }
+        let Some(l) = label(&pm[3]) else {
+            return cx.bad("point X Y takes an optional quoted label: point X Y \"label\"");
+        };
+        return cx.ok("point_at", json!({"x": xy[0], "y": xy[1], "label": l}));
+    }
+
+    if has(INK_VERBS, &verb) {
+        return ink_line(&verb, &rest, &cx, &in_bounds);
+    }
+
+    if has(STRING_VERBS, &verb) {
+        if !quoted(&rest) && upper_first(&verb_word) {
+            return None; // "Type the query into..." is prose, not a command
+        }
+        if let Some(r) = rest.strip_prefix(':') {
+            rest = strip(r).to_string();
+        }
+        if unterminated_quote(&rest) {
+            return cx.bad("unterminated quoted string");
+        }
+        let text = unquote(&rest);
+        if verb == "type" && text.is_empty() {
+            return cx.bad("type needs text");
+        }
+        if verb == "type" && clen(&text) > MAX_TYPE_CHARS {
+            return cx.bad(format!("type text longer than {MAX_TYPE_CHARS} chars"));
+        }
+        if verb == "point" && !(!strip(&text).is_empty() && clen(&text) <= MAX_POINT_CHARS && is_printable(&text)) {
+            return cx.bad(format!("point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)"));
+        }
+        if verb == "open" && !(!strip(&text).is_empty() && clen(&text) <= MAX_OPEN_CHARS && is_printable(&text)) {
+            return cx.bad(format!("open needs an app or folder name (1-{MAX_OPEN_CHARS} printable chars)"));
+        }
+        return cx.ok(&verb, json!({"text": text}));
+    }
+
+    let tokens = tokens(&rest);
+    let first_is_num = tokens.first().is_some_and(|t| starts_with_num(t));
+
+    match verb.as_str() {
+        "move" | "double" => {
+            let Some(xy) = nums(&tokens, 2) else {
+                return if first_is_num { cx.bad(format!("{verb} needs X Y")) } else { None };
+            };
+            if !in_bounds(xy[0], xy[1]) {
+                return cx.bad(format!("point {},{} outside screenshot", xy[0], xy[1]));
+            }
+            cx.ok(&verb, json!({"x": xy[0], "y": xy[1]}))
+        }
+        "click" => {
+            let Some(xy) = nums(&tokens, 2) else {
+                return if first_is_num { cx.bad("click needs X Y") } else { None };
+            };
+            if !in_bounds(xy[0], xy[1]) {
+                return cx.bad(format!("point {},{} outside screenshot", xy[0], xy[1]));
+            }
+            let mut button = if verb_raw == "rightclick" || verb_raw == "right_click" { "right" } else { "left" }.to_string();
+            let mut count = 1;
+            for t in &tokens[2..] {
+                let tl = t.to_lowercase();
+                if ["left", "right", "middle"].contains(&tl.as_str()) {
+                    button = tl;
+                } else if is_match(&CLICK_COUNT, &tl) {
+                    count = tl[1..].parse().unwrap_or(1);
+                } else {
+                    return cx.bad(format!("unknown click option {}", repr(t)));
+                }
+            }
+            cx.ok("click", json!({"x": xy[0], "y": xy[1], "button": button, "count": count}))
+        }
+        "drag" => {
+            let Some(v) = nums(&tokens, 4) else { return cx.bad("drag needs X1 Y1 X2 Y2") };
+            if !(in_bounds(v[0], v[1]) && in_bounds(v[2], v[3])) {
+                return cx.bad("drag point outside screenshot");
+            }
+            cx.ok("drag", json!({"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}))
+        }
+        "scroll" => {
+            let Some(v) = nums(&tokens, 4) else { return cx.bad("scroll needs X Y DX DY") };
+            if !in_bounds(v[0], v[1]) {
+                return cx.bad("scroll point outside screenshot");
+            }
+            cx.ok("scroll", json!({"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}))
+        }
+        "inspect" => {
+            let Some(v) = nums(&tokens, 4) else { return cx.bad("inspect needs X Y W H") };
+            if v[2] <= 0 || v[3] <= 0 {
+                return cx.bad("inspect needs positive W H");
+            }
+            cx.ok("inspect", json!({"x": v[0], "y": v[1], "w": v[2], "h": v[3]}))
+        }
+        "press" => {
+            if tokens.is_empty() {
+                return cx.bad("press needs KEY[+KEY]");
+            }
+            let combo = if rest.contains('+') { parse_combo_for(&rest.replace(' ', ""), platform) } else { parse_combo_for(tokens[0], platform) };
+            let Some(combo) = combo else { return cx.bad(format!("unknown key in {}", repr(&rest))) };
+            cx.ok("press", json!({"keys": combo}))
+        }
+        "hold" | "release" => {
+            if tokens.is_empty() {
+                return cx.bad(format!("{verb} needs KEY"));
+            }
+            if tokens[0].to_lowercase() == "mouse" {
+                let button = tokens.get(1).map(|b| b.to_lowercase()).unwrap_or_else(|| "left".into());
+                if !["left", "right", "middle"].contains(&button.as_str()) {
+                    return cx.bad(format!("unknown mouse button {}", repr(tokens[1])));
+                }
+                return cx.ok(&verb, json!({"key": "mouse", "button": button, "modifier": false}));
+            }
+            match normalize_key_for(tokens[0], platform) {
+                Some(key) => cx.ok(&verb, json!({"key": key, "modifier": is_modifier(key)})),
+                None if verb == "release" && tokens[0].to_lowercase() == "all" => cx.ok("release", json!({"key": "all"})),
+                None => cx.bad(format!("unknown key {}", repr(tokens[0]))),
+            }
+        }
+        "wait" => {
+            let Some(v) = nums(&tokens, 1) else { return cx.bad("wait needs MS") };
+            if !(0..=MAX_WAIT_MS).contains(&v[0]) {
+                return cx.bad(format!("wait must be 0-{MAX_WAIT_MS} ms"));
+            }
+            cx.ok("wait", json!({"ms": v[0]}))
+        }
+        "task" => {
+            let (sub, tail) = rest.split_once(' ').unwrap_or((&rest, ""));
+            let sub = sub.to_lowercase();
+            if sub == "add" {
+                if unterminated_quote(tail) {
+                    return cx.bad("unterminated quoted string");
+                }
+                let text = unquote(tail);
+                if text.is_empty() {
+                    return cx.bad("task add needs text");
+                }
+                return cx.ok("task", json!({"op": "add", "text": text}));
+            }
+            if sub == "activate" || sub == "done" {
+                let tid = strip(tail).trim_matches('"');
+                if !is_match(&TASK_ID, tid) {
+                    return cx.bad(format!("task {sub} needs a numeric ID"));
+                }
+                return cx.ok("task", json!({"op": sub, "id": tid.parse::<i64>().unwrap_or(0)}));
+            }
+            cx.bad("task needs add|activate|done")
+        }
+        _ => None,
+    }
+}
+
+// --------------------------------------------------------------- coordinates
+
+/// How a model writes X and Y: screenshot pixels, or a 0-1000 grid over the
+/// screenshot (Gemini models). Grid lines are validated on the grid, then
+/// converted to frame pixels and rewritten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Space {
+    Pixels,
+    Norm1000,
+}
+
+impl Space {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "pixels" => Some(Space::Pixels),
+            "norm1000" => Some(Space::Norm1000),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Space::Pixels => "pixels",
+            Space::Norm1000 => "norm1000",
+        }
+    }
+}
+
+pub const GRID: i64 = 1000;
+
+/// 0-1000 grid -> `[0, size - 1]` pixels (same rule as Gemini computer use).
+pub fn grid_to_px(value: i64, size: i64) -> i64 {
+    let v = value.clamp(0, GRID - 1);
+    ((v as f64 / GRID as f64 * size as f64) as i64).clamp(0, (size - 1).max(0)).max(0)
+}
+
+/// A width or height on the grid -> pixels, at least 1.
+pub fn grid_len_to_px(value: i64, size: i64) -> i64 {
+    py_round(value.clamp(0, GRID) as f64 / GRID as f64 * size as f64).max(1)
+}
+
+/// Canonical line for a pointer command (used after a coordinate change).
+pub fn format_command(cmd: &Command) -> String {
+    let a = |k: &str| cmd.int(k);
+    match cmd.verb.as_str() {
+        "move" | "double" => format!("{} {} {}", cmd.verb, a("x"), a("y")),
+        "click" => {
+            let count = a("count");
+            let tail = format!(" {}{}", cmd.str_arg("button"), if count > 1 { format!(" x{count}") } else { String::new() });
+            format!("click {} {}{tail}", a("x"), a("y"))
+        }
+        "drag" => format!("drag {} {} {} {}", a("x1"), a("y1"), a("x2"), a("y2")),
+        "scroll" => format!("scroll {} {} {} {}", a("x"), a("y"), a("dx"), a("dy")),
+        "inspect" | "highlight" => format!("{} {} {} {} {}", cmd.verb, a("x"), a("y"), a("w"), a("h")),
+        "point_at" => {
+            let l = cmd.str_arg("label");
+            format!("point {} {}", a("x"), a("y")) + &if l.is_empty() { String::new() } else { format!(" {}", quote(l)) }
+        }
+        "circle" => format!("circle {} {} {}", a("x"), a("y"), a("r")),
+        "arrow" => format!("arrow {} {} {} {}", a("x1"), a("y1"), a("x2"), a("y2")),
+        _ => cmd.raw.clone(),
+    }
+}
+
+/// Convert a command written on the 0-1000 grid to frame pixels. Scroll
+/// amounts stay as they are; a circle's radius scales by the mean side.
+pub fn grid_to_frame(cmd: &Command, width: i64, height: i64) -> Command {
+    if !has(COORD_VERBS, &cmd.verb) {
+        return cmd.clone();
+    }
+    let mut out = cmd.clone();
+    for (kx, ky) in [("x", "y"), ("x1", "y1"), ("x2", "y2")] {
+        if out.args.contains_key(kx) {
+            let (x, y) = (grid_to_px(cmd.int(kx), width), grid_to_px(cmd.int(ky), height));
+            out.args.insert(kx.into(), json!(x));
+            out.args.insert(ky.into(), json!(y));
+        }
+    }
+    if cmd.verb == "inspect" || cmd.verb == "highlight" {
+        out.args.insert("w".into(), json!(grid_len_to_px(cmd.int("w"), width)));
+        out.args.insert("h".into(), json!(grid_len_to_px(cmd.int("h"), height)));
+    }
+    if cmd.verb == "circle" {
+        let mean = py_round((width + height) as f64 / 2.0);
+        out.args.insert("r".into(), json!(grid_len_to_px(cmd.int("r"), mean)));
+    }
+    out.source = Some(cmd.raw.clone());
+    out.raw = format_command(&out);
+    out
+}
+
+/// Feed streamed text; get complete, validated commands back immediately.
+#[derive(Clone, Debug)]
+pub struct LineParser<'e> {
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub buffer: String,
+    pub count: usize,
+    pub in_fence: bool,
+    pub prose: Vec<String>,
+    pub space: Space,
+    pub elements: Option<&'e ElementTable>,
+    pub platform: Platform,
+}
+
+impl<'e> LineParser<'e> {
+    pub fn new(width: Option<i64>, height: Option<i64>) -> Self {
+        LineParser { width, height, buffer: String::new(), count: 0, in_fence: false, prose: Vec::new(), space: Space::Pixels, elements: None, platform: Platform::current() }
+    }
+
+    /// A parser for `space`. The grid needs the frame size to convert.
+    pub fn with_space(width: Option<i64>, height: Option<i64>, space: Space, elements: Option<&'e ElementTable>) -> Result<Self, String> {
+        if space == Space::Norm1000 && !(width.is_some_and(|w| w > 0) && height.is_some_and(|h| h > 0)) {
+            let f = |v: Option<i64>| v.map_or("None".to_string(), |v| v.to_string());
+            return Err(format!("norm1000 needs the frame width and height, got {}x{}", f(width), f(height)));
+        }
+        Ok(LineParser { space, elements, ..Self::new(width, height) })
+    }
+
+    pub fn feed(&mut self, chunk: &str) -> Vec<Parsed> {
+        self.buffer.push_str(chunk);
+        let mut out = Vec::new();
+        while let Some(i) = self.buffer.find('\n') {
+            let line: String = self.buffer[..i].to_string();
+            self.buffer.drain(..=i);
+            out.extend(self.line(&line));
+        }
+        out
+    }
+
+    pub fn flush(&mut self) -> Vec<Parsed> {
+        let line = std::mem::take(&mut self.buffer);
+        if strip(&line).is_empty() { Vec::new() } else { self.line(&line) }
+    }
+
+    fn line(&mut self, line: &str) -> Vec<Parsed> {
+        let stripped = strip(line).to_string();
+        let mut line = line.to_string();
+        if stripped.starts_with("```") {
+            self.in_fence = !self.in_fence;
+            let rest = strip(stripped.trim_start_matches('`')).to_string();
+            if rest.is_empty() || (is_match(&FENCE_TAG, &rest) && !has(VERBS, &rest.to_lowercase())) {
+                return Vec::new();
+            }
+            line = rest;
+        }
+        let p = match self.space {
+            Space::Norm1000 => {
+                let p = parse_line_for(&line, Some(GRID + 1), Some(GRID + 1), self.count, self.elements, self.platform);
+                match p {
+                    Some(Parsed::Command(c)) => {
+                        Some(Parsed::Command(grid_to_frame(&c, self.width.unwrap_or(1), self.height.unwrap_or(1))))
+                    }
+                    other => other,
+                }
+            }
+            Space::Pixels => parse_line_for(&line, self.width, self.height, self.count, self.elements, self.platform),
+        };
+        match p {
+            None => {
+                if !stripped.is_empty() {
+                    self.prose.push(stripped);
+                }
+                Vec::new()
+            }
+            Some(p) => {
+                self.count += 1;
+                vec![p]
+            }
+        }
+    }
+}
+
+pub fn parse_all(text: &str, width: Option<i64>, height: Option<i64>, space: Space, elements: Option<&ElementTable>) -> Result<Vec<Parsed>, String> {
+    let mut p = LineParser::with_space(width, height, space, elements)?;
+    let mut out = p.feed(text);
+    out.extend(p.flush());
+    Ok(out)
+}
+
+/// Convention by model id, for adapters that serve many vendors' models.
+pub fn model_space(model: &str) -> Space {
+    if model.to_lowercase().contains("gemini") { Space::Norm1000 } else { Space::Pixels }
+}

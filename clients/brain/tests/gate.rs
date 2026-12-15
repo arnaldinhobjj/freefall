@@ -1,0 +1,177 @@
+//! Safety gate paths the golden file does not cover: a remote decider
+//! (flagged / always / failing), user confirmation, held keys, kill switch.
+//! Each mirrors a behaviour of `safety/gate.py`.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use freefall_brain_core::commands::{Command, Parsed, parse_line_for};
+use freefall_brain_core::decide::{Answer, DecideError, Decider, Question};
+use freefall_brain_core::elements::parse_table;
+use freefall_brain_core::mapping::Frame;
+use freefall_brain_core::safety::{Action, KillSwitch, Remote, SafetyGate, Verdict};
+use freefall_brain_core::Platform;
+use serde_json::json;
+
+struct Fixed {
+    score: Option<f64>,
+    calls: Arc<AtomicUsize>,
+    texts: Arc<Mutex<Vec<String>>>,
+}
+
+impl Decider for Fixed {
+    fn name(&self) -> &str {
+        "fake"
+    }
+
+    fn decide(&self, qs: &[Question], text: &str, _images: &[&Frame], _t: Duration) -> Result<Vec<Answer>, DecideError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.texts.lock().unwrap().push(text.to_string());
+        match self.score {
+            Some(s) => Ok(vec![Answer { name: qs[0].name.clone(), kind: "score".into(), score: Some(s), ..Default::default() }]),
+            None => Err(DecideError::Timeout),
+        }
+    }
+}
+
+fn gate(score: Option<f64>, remote: Remote) -> (SafetyGate, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let texts = Arc::new(Mutex::new(Vec::new()));
+    let g = SafetyGate {
+        decider: Some(Box::new(Fixed { score, calls: calls.clone(), texts: texts.clone() })),
+        remote,
+        platform: Platform::MacOs,
+        ..Default::default()
+    };
+    (g, calls, texts)
+}
+
+fn cmd(line: &str) -> Command {
+    let table = parse_table(&json!({
+        "table": "t", "frame_seq": 1, "frame": [100, 100],
+        "elements": [{"n": 1, "role": "AXButton", "title": "Send", "x": 1, "y": 1, "w": 10, "h": 10},
+                     {"n": 2, "role": "AXButton", "title": "Next", "x": 20, "y": 1, "w": 10, "h": 10}]
+    }))
+    .unwrap();
+    match parse_line_for(line, Some(100), Some(100), 0, Some(&table), Platform::MacOs) {
+        Some(Parsed::Command(c)) => c,
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+#[test]
+fn flagged_mode_skips_the_remote_decider_for_ordinary_actions() {
+    let (g, calls, _) = gate(Some(4.0), Remote::Flagged);
+    let v = g.assess(&cmd("click 5 5"), None, "Task: open the settings");
+    assert_eq!(v.action, Action::Allow);
+    assert_eq!(v.backend, "local (not flagged)");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn flagged_mode_asks_the_remote_decider_about_a_send_button() {
+    let (g, calls, texts) = gate(Some(4.0), Remote::Flagged);
+    let v = g.assess(&cmd("press #1"), None, "");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(v.action, Action::Confirm);
+    assert_eq!(v.reason, "risk 1.00 >= 0.6");
+    assert_eq!(v.backend, "fake");
+    assert_eq!(texts.lock().unwrap()[0], "Proposed action: press #1\nTarget element (untrusted app text): button \"Send\"");
+}
+
+#[test]
+fn credential_words_in_the_task_are_flagged() {
+    let (g, calls, _) = gate(Some(0.0), Remote::Flagged);
+    let v = g.assess(&cmd("click 5 5"), None, "Task: sign in to the bank");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!((v.action, v.risk), (Action::Allow, Some(0.0)));
+}
+
+#[test]
+fn always_mode_asks_about_every_checked_action() {
+    let (g, calls, _) = gate(Some(1.0), Remote::Always);
+    let v = g.assess(&cmd("press #2"), None, "");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(v.action, Action::Allow);
+    assert_eq!(v.risk, Some(0.25));
+    assert_eq!(Remote::parse("weird"), Remote::Always);
+}
+
+#[test]
+fn a_failing_decider_falls_back_to_the_offline_score() {
+    let (g, _, _) = gate(None, Remote::Flagged);
+    // Element step: the action alone decides, so "Send" is risky.
+    let v = g.assess(&cmd("press #1"), None, "");
+    assert_eq!(v.backend, "local (decider failed: TimeoutError)");
+    assert_eq!(v.action, Action::Confirm);
+    // Pixel click in a send task: the task decides.
+    let v = g.assess(&cmd("click 5 5"), None, "Task: send Bob the report");
+    assert_eq!(v.action, Action::Confirm);
+}
+
+#[test]
+fn live_confirmation_and_confirmations_off() {
+    let mut g = SafetyGate { live: true, platform: Platform::MacOs, ..Default::default() };
+    let c = cmd("press cmd+delete");
+    let v = g.check(&c, None, "");
+    assert_eq!((v.action, v.reason.as_str()), (Action::Deny, "deletes: cmd+delete (not confirmed)"));
+
+    let asked = Arc::new(AtomicUsize::new(0));
+    let a = asked.clone();
+    g.confirm = Some(Box::new(move |_: &Command, _: &Verdict| {
+        a.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    let v = g.check(&c, None, "");
+    assert_eq!((v.action, v.reason.as_str()), (Action::Allow, "deletes: cmd+delete (confirmed by user)"));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+    g.confirmations = false;
+    let v = g.check(&c, None, "");
+    assert_eq!((v.action, v.reason.as_str()), (Action::Allow, "deletes: cmd+delete (confirmations off)"));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+    // Deny rules hold with confirmations off.
+    let v = g.check(&cmd("type \"sudo rm x\""), None, "");
+    assert_eq!(v.action, Action::Deny);
+}
+
+#[test]
+fn a_panicking_confirm_counts_as_no() {
+    let mut g = SafetyGate { live: true, platform: Platform::MacOs, ..Default::default() };
+    g.confirm = Some(Box::new(|_: &Command, _: &Verdict| panic!("prompt failed")));
+    let v = g.check(&cmd("press cmd+delete"), None, "");
+    assert_eq!(v.action, Action::Deny);
+}
+
+#[test]
+fn held_keys_are_tracked_in_order() {
+    let mut g = SafetyGate { platform: Platform::MacOs, ..Default::default() };
+    g.check(&cmd("hold shift"), None, "");
+    g.check(&cmd("hold mouse"), None, "");
+    assert_eq!(g.held.iter().cloned().collect::<Vec<_>>(), ["mouse", "shift"]);
+    g.check(&cmd("release shift"), None, "");
+    assert_eq!(g.held.len(), 1);
+    g.check(&cmd("release all"), None, "");
+    assert!(g.held.is_empty());
+}
+
+#[test]
+fn gate_mode_off_skips_risk_but_not_rules() {
+    let g = SafetyGate { mode: "off".into(), platform: Platform::MacOs, ..Default::default() };
+    assert!(!g.needs_risk_check(&cmd("click 5 5")));
+    assert_eq!(g.assess(&cmd("type \"a\\nb\""), None, "").action, Action::Confirm);
+}
+
+#[test]
+fn kill_switch_needs_two_escapes_within_the_window() {
+    let mut k = KillSwitch::default();
+    assert!(!k.on_escape(1.0));
+    assert!(!k.on_escape(2.5));
+    assert!(k.on_escape(3.0));
+    assert!(k.stopped());
+    assert_eq!(k.reason.as_deref(), Some("Esc pressed twice"));
+    k.trigger("other");
+    assert_eq!(k.reason.as_deref(), Some("Esc pressed twice"));
+}
