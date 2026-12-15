@@ -64,7 +64,7 @@ technology choice and the first tasks per OS: `clients/MONOREPO.md`.
 | `make test-python` | always: the brain's tests |
 | `make lint` | always: `ruff` and `mypy`, the same checks CI runs |
 | `make lock` | after changing any pin in `pyproject.toml` (needs `uv`); `tests/test_lockfile.py` fails until the lock files match |
-| `make brain-golden` | after changing a Python module that is ported to Rust (`clients/brain`); it re-records the fixtures the Rust parity tests compare against. CI fails if they are out of date |
+| `make brain-golden` | after changing a Python module that is ported to Rust (`clients/brain`); it re-records the fixtures the Rust parity tests compare against. CI re-records them and fails when Rust no longer matches Python (`make brain-golden-check`) |
 | `make test-clients` | after changing anything under `clients/` or `protocol/`; also run `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in `clients/` |
 | `make test-swift` | after changing the app (macOS only) |
 

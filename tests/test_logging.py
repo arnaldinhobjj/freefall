@@ -9,14 +9,14 @@ from freefall.server import session
 
 
 def test_trace_is_debug_only_and_redacted(caplog, monkeypatch):
-    monkeypatch.setenv("FREEFALL_TEST_KEY", "sk-test-0123456789abcdef0123456789")
+    monkeypatch.setenv("FREEFALL_TEST_KEY", "fake-value-for-redaction-test-42")
     remember_env("FREEFALL_TEST_KEY")
     with caplog.at_level(logging.INFO, logger="freefall.brain"):
         session._trace("cmd 1.1 click 5 5")
     assert caplog.records == []
     with caplog.at_level(logging.DEBUG, logger="freefall.brain"):
-        session._trace("provider error: bad key sk-test-0123456789abcdef0123456789")
-    assert "provider error" in caplog.text and "sk-test-0123456789abcdef0123456789" not in caplog.text
+        session._trace("provider error: bad key fake-value-for-redaction-test-42")
+    assert "provider error" in caplog.text and "fake-value-for-redaction-test-42" not in caplog.text
 
 
 def test_log_level_from_environment(monkeypatch):

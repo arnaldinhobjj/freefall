@@ -100,9 +100,10 @@ brain-golden: venv
 	$(PY) clients/brain/scripts/gen_golden.py
 	$(PY) clients/brain/scripts/gen_golden_stage2.py
 
-# CI: fails when the Rust parity fixtures no longer match the Python brain.
+# Rust parity against the Python brain as it is now (what CI checks):
+# re-record the fixtures, then run the Rust parity tests on them.
 brain-golden-check: brain-golden
-	git diff --exit-code -- clients/brain/fixtures || { echo "Golden fixtures are out of date: run make brain-golden and commit them."; exit 1; }
+	cargo test --locked --manifest-path $(CLIENTS) -p freefall-brain-core --test golden --test golden2
 
 lint-rust:
 	cargo fmt --manifest-path $(CLIENTS) --all -- --check

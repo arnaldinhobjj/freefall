@@ -105,15 +105,15 @@ jobs:
         run: cargo fmt --manifest-path clients/Cargo.toml --all -- --check
       - name: cargo clippy (warnings are errors; each OS checks its own code)
         run: cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
-      - name: Golden fixtures match the Python brain
-        # The Rust parity tests compare against these files; re-recording
-        # them must change nothing (run make brain-golden after changing a
-        # ported Python module).
+      - name: Re-record the golden fixtures from this commit's Python brain
+        # The Rust parity tests below then compare Rust against the Python
+        # code as it is now, not against fixtures recorded earlier. (The
+        # corpus also takes every string in tests/, so a committed copy goes
+        # stale with any new test; it need not be re-committed each time.)
         if: runner.os == 'Linux'
         run: |
           python clients/brain/scripts/gen_golden.py
           python clients/brain/scripts/gen_golden_stage2.py
-          git diff --exit-code -- clients/brain/fixtures || { echo "::error::Golden fixtures are out of date: run make brain-golden and commit them."; exit 1; }
       - name: Protocol spec against the brain and the Swift sources
         run: python -m pytest -p no:cacheprovider tests/test_protocol_spec.py
       - name: Client tests (core, Windows, Linux; end-to-end with the fake brain)
