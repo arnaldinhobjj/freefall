@@ -95,9 +95,19 @@ target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]
-# Real bugs only (undefined names, unused code, bugbear). Style is not enforced.
-select = ["F", "B"]
-ignore = ["B905"]  # zip(strict=) would change behaviour; opt in where lengths must match
+# Real bugs first (undefined names, unused code, bugbear, async pitfalls),
+# then modern syntax for Python 3.11. Widened step by step: SIM and the rest
+# of RUF are next.
+select = ["F", "B", "ASYNC", "UP", "RUF006", "RUF021", "RUF100"]
+ignore = [
+  "B905",      # zip(strict=) would change behaviour; opt in where lengths must match
+  "ASYNC109",  # a timeout= parameter is this code's convention (asyncio.timeout inside)
+  "ASYNC110",  # short sleep loops poll outside state (user idle time, the frame gap)
+  "ASYNC240",  # small config and endpoint files read inline on purpose
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/freefall/bench_live.py" = ["ASYNC221"]  # the benchmark runs helper processes and waits on purpose
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["freefall.point.wire.Rect"]

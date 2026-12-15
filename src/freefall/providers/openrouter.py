@@ -2,7 +2,7 @@
 e.g. openrouter:google/gemini-3.1-flash-lite or openrouter:qwen/qwen2.5-vl-72b-instruct."""
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Sequence
 
 from .base import Frame, Message, ProviderError
 from .openai_compatible import OpenAICompatibleProvider

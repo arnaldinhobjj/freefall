@@ -41,7 +41,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 
 from ..commands import Command, describe_command, element_text
 from ..decide import base as q

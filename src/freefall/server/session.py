@@ -459,8 +459,8 @@ class Session:
             case "input.audio.end":
                 if (
                     not self.audio
-                    or self.transcription
-                    and not self.transcription.done()
+                    or (self.transcription
+                    and not self.transcription.done())
                 ):
                     raise ValueError("missing audio or busy")
                 # Where a spoken "click" lands: the pointer when the talk keys
@@ -611,7 +611,7 @@ class Session:
         return b
 
     def idle(self):
-        if self.stopping or self.job and not self.job.done():
+        if self.stopping or (self.job and not self.job.done()):
             raise ValueError("busy, stop the active task first")
 
     def answer_readback(self, text):

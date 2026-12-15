@@ -119,8 +119,10 @@ def test_kill_switch_stops_run():
             await asyncio.sleep(0.05)
             brain.killswitch.trigger("test")
 
-        asyncio.create_task(kill())
-        return await brain.run("t")
+        killer = asyncio.create_task(kill())  # keep a reference: the loop holds tasks weakly
+        result = await brain.run("t")
+        await killer
+        return result
 
     result = asyncio.run(go())
     assert result.status == "stopped"

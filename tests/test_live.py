@@ -47,7 +47,7 @@ def jpeg(w=1280, h=831):
 
 
 def test_match_ax_targets_and_ordinals():
-    get = lambda t: (match_ax(t, FIXTURE) or ({},))[0].get("id")  # noqa: E731
+    get = lambda t: (match_ax(t, FIXTURE) or ({},))[0].get("id")
     assert get("search field") == "search-field"
     assert get("the Search button") == "search-button"
     assert get("second result") == "result-2"

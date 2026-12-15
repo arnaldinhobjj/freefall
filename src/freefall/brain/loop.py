@@ -13,7 +13,8 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Callable, TextIO, Protocol
+from typing import TextIO, Protocol
+from collections.abc import Callable
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
