@@ -14,6 +14,7 @@ from pathlib import Path
 from PIL import Image
 
 from .. import instant
+from . import bgverify
 from ..audio.stt import make_stt, make_stt_stream
 from ..brain import BrainConfig
 from ..commands import PIXELS
@@ -132,6 +133,12 @@ class Session:
         # those paths are this machine's files.
         self.created_paths = CreatedPaths(
             Path(cfg.data_dir) / CREATED_FILE if self.same_machine and getattr(cfg, "data_dir", "") else None)
+        # Background mode: per-app success counts (bgverify), and the gate's
+        # last verdict, which decides whether a silent AX press may be retried.
+        path = bgverify.stats_path(cfg)
+        self.bg_stats = bgverify.BackgroundStats(path) if path else None
+        self.last_verdict = None
+        self.last_gate = None
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command

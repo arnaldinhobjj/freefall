@@ -10,6 +10,7 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..safety.gate import SafetyGate
+from . import bgverify
 
 
 def target(cmd, frame):
@@ -105,7 +106,12 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        v = await super().finalize(cmd, v)
+        # The sink may repeat a press that changed nothing (bgverify): only
+        # one this verdict allowed outright.
+        self.s.last_verdict = v
+        self.s.last_gate = self
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -173,14 +179,60 @@ class WireSink(Executor):
         await s.label("Working")
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
-            return ExecResult(
-                cmd, error=(reply or {}).get("error") or "no acknowledgement"
-            )
+            error = (reply or {}).get("error") or "no acknowledgement"
+            self.count("error", via=bgverify.via_of(reply), error=error)
+            return ExecResult(cmd, error=error)
+        via = bgverify.via_of(reply)
+        outcome, error = await self.verify(cmd, item, reply, via)
+        self.count(outcome, via=via, error=error)
+        if error:
+            return ExecResult(cmd, error=error)
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
         return ExecResult(cmd, posted_t=s.clock.now())
+
+
+    async def verify(self, cmd, item, reply, via):
+        """Background mode: after an AX press, wait for the screen to change.
+        Returns (stats outcome, error for the model or None)."""
+        s = self.s
+        cfg = s.cfg
+        if (s.mode != "background" or via not in bgverify.VERIFY_VIA or not getattr(cfg, "bg_verify", True)
+                or s.ring.newest() is None):
+            return "ok", None
+        acked = s.clock.now()
+        wait = float(getattr(cfg, "bg_verify_s", 0.8))
+        if await s.ring.wait_change_after(acked, wait):
+            return "ok", None
+        if not bgverify.retry_allowed(getattr(s, "last_verdict", None), getattr(s, "last_gate", None), cmd, reply):
+            # Never repeated: it may have worked without a visible change.
+            return "no_change", None
+        # Once more as events to the app's process, under a new command id.
+        s.serial += 1
+        s.cmd_id = f"c_{s.serial:012d}"
+        await s.emit("computer.safety.started", cmd_id=s.cmd_id)
+        await s.emit("computer.safety.finished", cmd_id=s.cmd_id, outcome="allow", risk=None,
+                     reason="retry as a click: the accessibility press changed nothing")
+        retry = dict(item, cmd_id=s.cmd_id, events_only=True)
+        if newest := s.ring.newest():
+            retry["frame_seq"] = newest.seq
+        again = await s.request(s.cmd_id, "computer.commands", 30, cmds=[retry])
+        if not again or again.get("ok") is not True:
+            return "error", (again or {}).get("error") or "no acknowledgement"
+        if await s.ring.wait_change_after(s.clock.now(), wait):
+            return "retried_ok", None
+        return "no_change", None
+
+    def count(self, outcome, via="", error=None):
+        """Per-app background stats (bgverify.BackgroundStats): background
+        mode, and only results that say how the client acted (`via`)."""
+        s = self.s
+        stats = getattr(s, "bg_stats", None)
+        if stats is None or s.mode != "background" or not via:
+            return
+        stats.record(s.target_app or s.state.get("frontmost_app"), outcome, via=via, error=error)
 
 
 class SessionBrain(Brain):

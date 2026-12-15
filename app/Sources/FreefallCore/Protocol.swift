@@ -403,12 +403,17 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
     public var element: ElementRef?
-    public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil) {
+    /// Background mode: skip the AX action and post events to the process
+    /// (the brain's retry after an AX press changed nothing on screen).
+    public var events_only: Bool?
+    public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
+                eventsOnly: Bool? = nil) {
         self.cmd_id = cmdID
         self.line = line
         self.frame_seq = frameSeq
         self.mode = mode
         self.element = element
+        self.events_only = eventsOnly
     }
 }
 

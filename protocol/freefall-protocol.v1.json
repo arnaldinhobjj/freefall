@@ -292,7 +292,8 @@
         "target": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},
         "element": {"type": "object", "required": ["table", "n"], "additionalProperties": false,
-                    "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}}
+                    "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
+        "events_only": {"type": "boolean", "description": "Background mode: skip the accessibility action and post events to the target's process. The brain sets it on a retry after an AX press changed nothing on screen."}
       },
       "examples": [{"cmd_id": "0003", "line": "press #2", "seq": 18, "frame_seq": 18, "mode": "background", "element": {"table": "t1", "n": 2}}]
     },

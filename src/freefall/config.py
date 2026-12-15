@@ -195,6 +195,15 @@ class Config:
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
     data_dir: str = str(Path.home() / ".freefall")
 
+    # Background mode reliability (server/bgverify.py). After an
+    # accessibility press, wait up to bg_verify_s for the screen to change;
+    # when it did not, a low-risk press is sent once more as events to the
+    # app's process. bg_stats counts how each app's actions went in
+    # data_dir/background-stats.json (counts only; off under zero retention).
+    bg_verify: bool = True
+    bg_verify_s: float = 0.8
+    bg_stats: bool = True
+
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
 

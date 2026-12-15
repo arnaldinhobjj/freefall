@@ -1,0 +1,26 @@
+{
+  "app": "FixtureApp",
+  "app_version": "",
+  "captured": "",
+  "synthetic": true,
+  "note": "SYNTHETIC: written by hand to match app/Sources/FixtureApp, not read from a running app. Replace or add real captures with `freefall-client elements --app NAME --fixture FILE` on a Mac.",
+  "payload": {
+    "table": "fixture",
+    "frame_seq": 0,
+    "frame": [640, 400],
+    "truncated": false,
+    "elements": [
+      {"n": 1, "role": "AXTextField", "placeholder": "Search", "id": "search-field", "x": 20, "y": 20, "w": 400, "h": 28, "enabled": true},
+      {"n": 2, "role": "AXButton", "title": "Search", "id": "search-button", "x": 440, "y": 20, "w": 90, "h": 28, "enabled": true},
+      {"n": 3, "role": "AXButton", "title": "Send", "id": "send-button", "x": 540, "y": 20, "w": 80, "h": 28, "enabled": true},
+      {"n": 4, "role": "AXStaticText", "value": "No search yet", "id": "result-label", "x": 20, "y": 70, "w": 300, "h": 20},
+      {"n": 5, "role": "AXButton", "title": "Open result 1", "id": "result-1", "x": 20, "y": 110, "w": 200, "h": 24, "enabled": false}
+    ]
+  },
+  "cases": [
+    {"say": "click the Search button", "expect": "press #2"},
+    {"act": "type #1 \"Jev\"", "expect": "type #1 \"Jev\""},
+    {"act": "press #3", "confirm": true},
+    {"act": "press #5", "rejected": "disabled"}
+  ]
+}

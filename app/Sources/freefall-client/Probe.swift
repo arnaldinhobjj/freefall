@@ -146,6 +146,38 @@ enum Probe {
         exec.releaseAll()
     }
 
+    /// Save the element table the client would send for the app as a test
+    /// fixture: `{"app", "captured", "synthetic": false, "payload": <ax.elements>}`.
+    /// tests/test_ax_fixtures.py replays every fixture through the brain.
+    /// Look at the file before committing it: it holds the app's visible text.
+    static func saveFixture(app name: String, to path: String) {
+        let a = app(name)
+        var d = Displays.main
+        if let w = AXNode.application(pid: a.processIdentifier).allWindows.first?.frame {
+            d = Displays.containing(CGPoint(x: w.midX, y: w.midY)) ?? d
+        }
+        if let r = ScreenCapturer.appRegion(pid: a.processIdentifier, in: d) { d = r }
+        let m = Displays.mapping(for: d)
+        let (entries, truncated) = ElementReader.table(of: a, mapping: m)
+        let payload = AXElements(table: "fixture", frameSeq: 0, frame: [m.shotW, m.shotH],
+                                 elements: entries.map(\.info), truncated: truncated)
+        guard let data = try? JSONEncoder().encode(payload),
+              let obj = try? JSONSerialization.jsonObject(with: data) else { fail("could not encode the table") }
+        let fixture: [String: Any] = [
+            "app": name,
+            "app_version": a.bundleURL.flatMap { Bundle(url: $0)?.infoDictionary?["CFBundleShortVersionString"] as? String } ?? "",
+            "captured": ISO8601DateFormatter().string(from: Date()),
+            "synthetic": false,
+            "payload": obj,
+            "cases": [],
+        ]
+        guard let out = try? JSONSerialization.data(withJSONObject: fixture, options: [.prettyPrinted, .sortedKeys]) else {
+            fail("could not write the fixture")
+        }
+        do { try out.write(to: URL(fileURLWithPath: path)) } catch { fail("\(error)") }
+        print("saved \(entries.count) elements of \(name) to \(path); add cases, then check the text before committing")
+    }
+
     static func fmt(_ p: CGPoint) -> String { String(format: "%.1f,%.1f", p.x, p.y) }
 }
 

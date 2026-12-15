@@ -203,6 +203,17 @@ The companion shows what Freefall is doing at a glance:
 
 Background mode is tested end to end against `FixtureApp`, a small test app in the package: Freefall typed into its search field and pressed Search, the result label read back "Results for Jev" through Accessibility, and the frontmost app stayed the same.
 
+**Did the press work?** Some apps accept an Accessibility press and then ignore it. After each Accessibility press in Background mode, Freefall waits up to 0.8 s for the screen to change. If nothing changed, it presses once more as a click sent to that app only (your pointer still stays put). It never repeats a press that could send, delete, pay or enter a password: the model sees the screen and decides. Turn the check off with `bg_verify = false`, or change the wait with `bg_verify_s`.
+
+**Which apps work.** Freefall counts how each app's Background actions went (counts and error codes only, never text) in `~/.freefall/background-stats.json`. Nothing is counted with zero retention on, or with `bg_stats = false`. See the numbers with:
+
+```bash
+freefall bg-stats              # success per app, best first
+freefall bg-stats --reset      # forget them
+```
+
+Supported apps: not measured yet. The list will come from `freefall bg-stats` after the real-app test pass in [app/BACKGROUND-TEST-PLAN.md](app/BACKGROUND-TEST-PLAN.md).
+
 For scripts and CI there is a headless client with the same stack and no UI:
 
 ```bash
