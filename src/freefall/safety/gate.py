@@ -149,6 +149,12 @@ SYSTEM_ROOTS = (
     "/opt", "/cores", "/dev", "/Volumes", "/boot", "/lib", "/lib64", "/proc", "/sys", "/root",
     "/snap", "/srv", "/run",
 )
+# Home-folder entries that hold system data, shell setup or credentials
+# (lowercase: is_system_path compares without case).
+PROTECTED_HOME = frozenset({
+    "library", ".ssh", ".config", ".zshrc", ".bashrc", ".profile", ".zprofile", ".bash_profile",
+    ".gnupg", ".freefall", ".aws", ".kube", ".docker", ".netrc", ".git-credentials",
+})
 RM_FLAGS = re.compile(r"-[rRfvd]+|--recursive|--force|--verbose|--dir")
 
 
@@ -183,8 +189,9 @@ def is_system_path(path: str) -> bool:
     if not p.startswith(home + os.sep):
         return not p.startswith(("/tmp/", "/private/tmp/"))
     rel = p[len(home) + 1:]
-    return rel.split(os.sep, 1)[0] in ("Library", ".ssh", ".config", ".zshrc", ".bashrc", ".profile",
-                                       ".zprofile", ".bash_profile", ".gnupg", ".freefall")
+    # Mac disks ignore case by default, so ~/library is ~/Library: compare
+    # without case everywhere (on Linux this only protects a little more).
+    return rel.split(os.sep, 1)[0].casefold() in PROTECTED_HOME
 
 
 def created_paths(text: str) -> list[str]:

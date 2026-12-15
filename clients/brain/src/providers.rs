@@ -289,11 +289,23 @@ pub fn openai_compatible_payload(model: &str, messages: &[Message], images: &[&F
     })
 }
 
-/// OpenRouter: Chat Completions plus no reasoning tokens and usage in the stream.
+/// OpenRouter routing orders (`provider.sort`); anything else keeps its default routing.
+pub const OPENROUTER_SORTS: &[&str] = &["latency", "throughput", "price"];
+
+/// OpenRouter: Chat Completions plus no reasoning tokens and usage in the
+/// stream, with hosts tried fastest first (`openrouter_sort = "latency"`).
 pub fn openrouter_payload(model: &str, messages: &[Message], images: &[&Frame], max_tokens: u32) -> Value {
+    openrouter_payload_sorted(model, messages, images, max_tokens, "latency")
+}
+
+/// [`openrouter_payload`] with another routing order ("" = OpenRouter's default).
+pub fn openrouter_payload_sorted(model: &str, messages: &[Message], images: &[&Frame], max_tokens: u32, sort: &str) -> Value {
     let mut p = openai_compatible_payload(model, messages, images, max_tokens);
     p["reasoning"] = json!({"enabled": false});
     p["usage"] = json!({"include": true});
+    if OPENROUTER_SORTS.contains(&sort) {
+        p["provider"] = json!({"sort": sort});
+    }
     p
 }
 
@@ -317,12 +329,17 @@ pub fn anthropic_payload(model: &str, messages: &[Message], images: &[&Frame], m
             .iter()
             .map(|f| json!({"type": "image", "source": {"type": "base64", "media_type": f.mime(), "data": b64(&f.jpeg)}}))
             .collect();
+        // Cache breakpoint after the screenshot: a push-to-talk warm-up and
+        // the request after it share the system prompt and the image.
+        if let Some(b) = blocks.last_mut() {
+            b["cache_control"] = json!({"type": "ephemeral"});
+        }
         blocks.extend(last["content"].as_array().cloned().unwrap_or_default());
         last["content"] = Value::Array(blocks);
     }
     let mut payload = json!({"model": model, "max_tokens": max_tokens, "messages": convo, "stream": true});
     if !system.is_empty() {
-        payload["system"] = json!(system);
+        payload["system"] = json!([{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]);
     }
     payload
 }

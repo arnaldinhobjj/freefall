@@ -41,8 +41,9 @@ WARM_EVERY_S = 60.0
 PERMISSIONS = {"default", "full_access"}
 READBACK_S = 30  # how long a read-back waits for the user's answer
 YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "confirm",
-             "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí"}
-NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao"}
+             "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí", "oui", "ouais", "d'accord", "ja", "jawohl"}
+NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao",
+             "non", "attends", "nein", "nicht", "warte"}
 
 
 def is_yes(text):

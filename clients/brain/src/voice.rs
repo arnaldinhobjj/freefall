@@ -359,9 +359,11 @@ pub fn make_stt(spec: &str, config: &ProviderConfig, http: Http) -> Result<Box<d
 
 pub const YES_WORDS: &[&str] = &[
     "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "confirm", "confirmed", "go", "do",
-    "proceed", "affirmative", "sim", "si", "sí",
+    "proceed", "affirmative", "sim", "si", "sí", "oui", "ouais", "d'accord", "ja", "jawohl",
 ];
-pub const NO_WORDS: &[&str] = &["no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao"];
+pub const NO_WORDS: &[&str] = &["no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao",
+    "non", "attends", "nein", "nicht", "warte",
+];
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w'’]+").unwrap());
 
 /// A short answer that starts with yes (or the like) and holds no "no",

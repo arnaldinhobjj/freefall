@@ -98,6 +98,7 @@ def test_rejected_lines_feed_back_and_risky_commands_are_flagged():
     assert "rejected 'click 99999 1'" in ctx2
     typed = [t for t in result.timings if t.command.startswith("type")][0]
     assert typed.extra["verdict"] == "confirm" and typed.extra["risk"] == 1.0
+    assert typed.extra["reason"].startswith("risk ")  # which rule fired, logged with the verdict
     assert "risk" in decider.calls[0]["questions"]
 
 
