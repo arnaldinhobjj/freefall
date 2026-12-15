@@ -639,6 +639,12 @@ def coordinate_space(provider, override: str | None = None) -> str:
     return space if space in COORDINATE_SPACES else PIXELS
 
 
+# Model families that point on a 0-1000 grid. Qwen3-VL (e.g. Ollama's
+# qwen3-vl:8b) was trained on 0-1000 coordinates; Qwen2.5-VL writes pixels.
+NORM1000_MODELS = ("gemini", "qwen3-vl")
+
+
 def model_space(model: str) -> str:
     """Convention by model id, for adapters that serve many vendors' models."""
-    return NORM1000 if "gemini" in model.lower() else PIXELS
+    name = model.lower()
+    return NORM1000 if any(m in name for m in NORM1000_MODELS) else PIXELS

@@ -362,6 +362,17 @@ fn transcription_requests_reach_the_server() {
     };
     let mut stt = voice::make_stt("openai:gpt-4o-mini-transcribe", &config, Http::default()).unwrap();
     assert_eq!(stt.transcribe(&[0, 0, 1, 0], 16000).unwrap(), "hi there");
+    // A local server needs no key; a cloud one still does.
+    let port = serve(200, "{\"text\": \" open mail \"}".into());
+    let config = ProviderConfig {
+        base_urls: vec![("ollama".into(), format!("http://127.0.0.1:{port}/v1"))],
+        ..Default::default()
+    };
+    let mut stt = voice::make_stt("ollama:gemma4:e2b", &config, Http::default()).unwrap();
+    assert_eq!(stt.name(), "ollama:gemma4:e2b");
+    assert_eq!(stt.transcribe(&[0, 0, 1, 0], 16000).unwrap(), "open mail");
+    let mut stt = voice::make_stt("openai:gpt-4o-mini-transcribe", &ProviderConfig::default(), Http::default()).unwrap();
+    assert!(stt.transcribe(&[0, 0], 16000).unwrap_err().to_string().contains("no API key"));
     let form = voice::transcription_form("m", b"WAV", "B");
     assert!(String::from_utf8_lossy(&form).contains("name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\nWAV\r\n--B--"));
 }
@@ -416,4 +427,13 @@ fn server_helpers_match_python() {
     assert!(server::check_control_token(json!({"op": "x"}), Some("t")).is_err());
     assert!(server::loopback_peer(None) && server::loopback_peer(Some("::1")) && !server::loopback_peer(Some("10.0.0.2")));
     report("server helpers", s["auth"].as_array().unwrap().len(), bad);
+}
+
+#[test]
+fn qwen3_vl_points_on_the_grid() {
+    use freefall_brain_core::commands::{Space, model_space};
+    assert_eq!(model_space("qwen3-vl:8b"), Space::Norm1000);
+    assert_eq!(model_space("Qwen/Qwen3-VL-8B-Instruct"), Space::Norm1000);
+    assert_eq!(model_space("qwen2.5vl:7b"), Space::Pixels);
+    assert_eq!(model_space("google/gemini-3.1-flash-lite"), Space::Norm1000);
 }

@@ -233,11 +233,15 @@ impl Stt for FakeStt {
     }
 }
 
+/// Servers that run on your own machine: the key is optional.
+pub const LOCAL_STT_VENDORS: [&str; 3] = ["ollama", "vllm", "openai-compatible"];
+
 /// OpenAI-compatible `/audio/transcriptions` (OpenAI, Groq, local servers).
 pub struct OpenAiStt {
     pub name: String,
     pub model: String,
     key: Option<String>,
+    pub key_required: bool,
     pub base_url: String,
     pub last_ms: f64,
     http: Http,
@@ -249,7 +253,13 @@ impl Stt for OpenAiStt {
     }
 
     fn transcribe(&mut self, pcm: &[u8], rate: u32) -> Result<String, ProviderError> {
-        let key = self.key.clone().filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new(format!("no API key for STT {}", self.name)))?;
+        let key = self.key.clone().filter(|k| !k.is_empty());
+        if key.is_none() && self.key_required {
+            return Err(ProviderError::new(format!("no API key for STT {}", self.name)));
+        }
+        if self.base_url.is_empty() {
+            return Err(ProviderError::new(format!("no base URL for STT {}", self.name)));
+        }
         let boundary = {
             use std::hash::{BuildHasher, Hasher};
             let a = std::collections::hash_map::RandomState::new().build_hasher().finish();
@@ -258,9 +268,11 @@ impl Stt for OpenAiStt {
         };
         let body = transcription_form(&self.model, &pcm_to_wav(pcm, rate), &boundary);
         let t0 = Instant::now();
+        let auth = key.map(|k| format!("Bearer {k}"));
+        let headers: Vec<(&str, &str)> = auth.as_deref().map(|a| vec![("authorization", a)]).unwrap_or_default();
         let resp = self.http.post_bytes(
             &format!("{}/audio/transcriptions", self.base_url),
-            &[("authorization", &format!("Bearer {key}"))],
+            &headers,
             &format!("multipart/form-data; boundary={boundary}"),
             &body,
         )?;
@@ -309,19 +321,24 @@ impl Stt for GeminiStt {
     }
 }
 
-/// `"openai:<model>"`, `"groq:<model>"`, `"gemini:<model>"` or `"fake:<text>"`.
+/// `"openai:<model>"`, `"groq:<model>"`, `"gemini:<model>"`, `"fake:<text>"`,
+/// or a local server: `"ollama:<model>"`, `"vllm:<model>"`, `"openai-compatible:<model>"`.
 pub fn make_stt(spec: &str, config: &ProviderConfig, http: Http) -> Result<Box<dyn Stt + Send>, String> {
     let (vendor, model) = split_spec(spec);
     match vendor.as_str() {
         "fake" => Ok(Box::new(FakeStt { text: model, calls: 0 })),
-        "openai" | "groq" | "openai-compatible" => Ok(Box::new(OpenAiStt {
-            name: format!("{vendor}:{model}"),
-            model,
-            key: config.api_key(&vendor),
-            base_url: config.base_url(&vendor)?,
-            last_ms: 0.0,
-            http,
-        })),
+        "openai" | "groq" | "ollama" | "vllm" | "openai-compatible" => {
+            let key_vendor = if config.has_key_envs(&vendor) { vendor.as_str() } else { "openai-compatible" };
+            Ok(Box::new(OpenAiStt {
+                name: format!("{vendor}:{model}"),
+                key: config.api_key(key_vendor),
+                key_required: !LOCAL_STT_VENDORS.contains(&vendor.as_str()),
+                base_url: config.base_url(&vendor)?,
+                model,
+                last_ms: 0.0,
+                http,
+            }))
+        }
         "gemini" => {
             let model = if model.is_empty() { GEMINI_STT_DEFAULT.to_string() } else { model };
             let model = model.strip_prefix("models/").unwrap_or(&model).to_string();

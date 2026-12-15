@@ -271,6 +271,30 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
 
+### Run it fully local
+
+Everything the default setup sends to a cloud service has a local stand-in except Live mode:
+
+| Part | Config key | Local option |
+|---|---|---|
+| Planner (sees the screen, writes commands) | `provider` | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` |
+| Safety checker | `decider` | `local` (offline rules, the default without an OpenAI key), or `structured:ollama:<model>` for a model's judgment |
+| Push-to-talk speech-to-text | `stt` | `ollama:gemma4:e2b`, `vllm:<whisper model>`, or any Whisper server that speaks `/v1/audio/transcriptions` through `openai-compatible:<model>` |
+| Streamed speech-to-text | `stt_stream` | none local; without an OpenAI key it is skipped and the whole clip goes to `stt` |
+| Spoken replies | app setting | the on-device macOS voice (default) |
+| Live mode | `live_provider`, `grounder` | none: Gemini Live, OpenAI Realtime and Qwen Omni are cloud services |
+
+```toml
+# ~/.config/freefall/config.toml
+provider = "ollama:qwen3-vl:8b"
+decider = "local"
+stt = "ollama:gemma4:e2b"
+```
+
+Local servers need no key. If yours wants one, set `OPENAI_COMPATIBLE_API_KEY`. Change where a server runs with `FREEFALL_OLLAMA_BASE_URL`, `FREEFALL_VLLM_BASE_URL` or `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` (or `[base_urls]` in the user config). With an `ollama:` planner and no OpenAI key, `freefall serve` switches push to talk to `ollama:gemma4:e2b` on the same server by itself and says so; run `ollama pull gemma4:e2b` once. The app's **Local** model uses the same Ollama server.
+
+Which local models work: the planner must take images (a vision-language model) and must point at things on screen. Text-only models (Llama 3 text, Qwen3 text, DeepSeek R1 and so on) cannot see the screen and will not work as the planner, though they can be a `structured:` safety checker. Models trained for screen grounding do best: Qwen3-VL and Qwen2.5-VL (7B and up) are the safest picks. Small general vision models (Gemma, Llama 3.2 Vision, LLaVA, Moondream) can describe a screen but often click in the wrong place or drift from the command format. Freefall reads Qwen3-VL coordinates on its 0-1000 grid and other local models in screenshot pixels; if clicks land in a scaled or shifted place, set `coordinate_space = "norm1000"` or `"pixels"`. Each turn sends a screenshot plus about 700 tokens of instructions, so give the server a context of at least 8,192 tokens (Ollama: `OLLAMA_CONTEXT_LENGTH=8192`), or long tasks can lose the start of the conversation. Speed depends on your hardware: on a laptop a 7B-8B vision model usually takes seconds per step, not the sub-second steps of a fast cloud model.
+
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
