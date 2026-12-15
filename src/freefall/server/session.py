@@ -9,6 +9,7 @@ import uuid
 from contextlib import AsyncExitStack
 from dataclasses import asdict
 from io import BytesIO
+from pathlib import Path
 
 from PIL import Image
 
@@ -22,6 +23,7 @@ from ..config import split_spec
 from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
 from ..tasks import TaskStore
 from ..elements import ElementStore
 from ..types import Frame
@@ -124,8 +126,12 @@ class Session:
         # it): no read-back and no full-access exceptions, as before.
         self.permissions = None
         self.readback = None  # key of the read-back waiting for a yes or no
-        self.created_paths = set()  # full access: paths the AI created (SafetyGate)
         self.same_machine = ws is None or _loopback(ws)
+        # Full access: paths the AI created (SafetyGate), kept across
+        # restarts in the data folder. Only for a client on this machine:
+        # those paths are this machine's files.
+        self.created_paths = CreatedPaths(
+            Path(cfg.data_dir) / CREATED_FILE if self.same_machine and getattr(cfg, "data_dir", "") else None)
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -612,7 +618,7 @@ class Session:
         self.resolve(key, is_yes(text))
         return True
 
-    async def permitted(self, text):
+    async def permitted(self, text, quick=False):
         """Before a request runs. Default: read it back and wait for a yes
         (voice, typed text or the overlay button). Full access: say it out
         loud and go on at once. No permission mode, Dry-run or Guide (they
@@ -622,7 +628,10 @@ class Session:
         if self.permissions == "full_access":
             await self.emit("say", text=f"Doing it: {text.strip()[:200]}")
             return True
-        if self.permissions != "default":
+        if self.permissions != "default" or quick:
+            # Quick commands ("scroll down", "next tab", "click Send") skip
+            # the read-back; the safety gate still asks before a send,
+            # delete, payment or password.
             return True
         request = text.strip()[:200]
         key = "rb_" + uuid.uuid4().hex
@@ -775,7 +784,7 @@ class Session:
     async def run_instant(self, t, intent, decider=None, ask=False):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
-        if ask and not await self.permitted(t.title):
+        if ask and not await self.permitted(t.title, quick=True):
             return await self.not_confirmed(t)
         try:
             async with asyncio.timeout(self.cfg.max_seconds):

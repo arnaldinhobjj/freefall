@@ -26,7 +26,8 @@ A low risk score never overrides rules 1-2.
 plain `rm` whose every target is a file or folder the AI itself created in
 this session (an earlier `mkdir` or `touch` it typed into a terminal, of a
 path that did not exist then). System locations stay blocked even then, and
-every other deny rule holds. See `own_delete`.
+every other deny rule holds. See `own_delete`. The server keeps those paths
+across restarts (safety/created.py).
 
 In dry-run nothing is injected, so `confirm` verdicts are reported as
 "would ask" and the run continues. In live mode the user is asked in the
@@ -207,9 +208,14 @@ def created_paths(text: str) -> list[str]:
 def own_delete(text: str, created: set[str]) -> bool:
     """True when `text` is one plain `rm` whose every target is a path in
     `created` (or inside one) and none is a system location."""
+    return bool(created) and bool(own_delete_targets(text, created))
+
+
+def own_delete_targets(text: str, created: set[str]) -> list[str]:
+    """The normalized targets of an `rm` that own_delete allows, else []."""
     words = _plain_words(text)
     if not words or words[0] != "rm" or not created:
-        return False
+        return []
     targets = []
     flags_done = False
     for w in words[1:]:
@@ -218,18 +224,18 @@ def own_delete(text: str, created: set[str]) -> bool:
             continue
         if not flags_done and w.startswith("-"):
             if not RM_FLAGS.fullmatch(w):
-                return False
+                return []
             continue
         targets.append(w)
-    if not targets:
-        return False
+    out = []
     for t in targets:
         if not os.path.isabs(t) or is_system_path(t):
-            return False
+            return []
         p = os.path.normpath(t)
         if not any(p == c or p.startswith(c + os.sep) for c in created):
-            return False
-    return True
+            return []
+        out.append(p)
+    return out
 
 
 @dataclass
@@ -332,6 +338,16 @@ class SafetyGate:
         """Remember paths a typed `mkdir`/`touch` will create: only into a
         terminal, only on this machine, only paths that do not exist yet."""
         if not self.local_files or not self.in_terminal():
+            return
+        if self.full_access and sys.platform != "win32" and (gone := own_delete_targets(text, self.created)):
+            # Deleted: forget them, so a file someone makes later under the
+            # same name is not counted as the AI's.
+            forget = getattr(self.created, "forget", None)
+            if forget is not None:
+                forget(gone)
+            else:
+                self.created.difference_update(
+                    {c for c in self.created for p in gone if c == p or c.startswith(p + os.sep)})
             return
         for p in created_paths(text):
             if not os.path.lexists(p):
