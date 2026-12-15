@@ -18,6 +18,9 @@ Order of checks:
    (holds, drags, pastes, quitting an app, ordinary clicks and typing) runs
    without a prompt.
 A low risk score never overrides rules 1-2.
+4. Plan tier (plan.py), in command order: the action is checked against
+   every earlier action of the task that ran (shell text split across
+   `type` lines, a terminal the plan opened, select all then erase).
 
 `confirmations=False` (the user turned confirmations off) turns every
 `confirm` into `allow`; deny rules still apply.
@@ -299,6 +302,10 @@ class SafetyGate:
         # wires its own frontmost_app here. None or "unknown": no terminal rule.
         self.frontmost = frontmost
         self.held: set[str] = set()
+        # Second tier: each action checked against the plan so far (plan.py).
+        from .plan import default_guard
+
+        self.plan = default_guard(self)
 
     def in_terminal(self) -> bool:
         try:
@@ -442,6 +449,10 @@ class SafetyGate:
 
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
+        if v.action != "deny":
+            pv = self.plan.check(cmd)
+            if pv.action == "deny" or (pv.action == "confirm" and v.action == "allow"):
+                v = Verdict(pv.action, f"plan: {pv.reason}", v.risk, v.decision_ms, v.backend)
         v = self.ordered_verdict(cmd, v)
         if v.action == "confirm" and self.live:
             ok = False
@@ -455,6 +466,7 @@ class SafetyGate:
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":
+            self.plan.observe(cmd)
             if cmd.verb in TEXT_VERBS:
                 self.record_created(cmd.args["text"])
             if cmd.verb == "hold":

@@ -130,8 +130,9 @@ class Session:
         # Full access: paths the AI created (SafetyGate), kept across
         # restarts in the data folder. Only for a client on this machine:
         # those paths are this machine's files.
-        self.created_paths = CreatedPaths(
-            Path(cfg.data_dir) / CREATED_FILE if self.same_machine and getattr(cfg, "data_dir", "") else None)
+        # Zero retention: kept in memory only, forgotten when the brain stops.
+        keep = self.same_machine and getattr(cfg, "data_dir", "") and not getattr(cfg, "zero_retention", False)
+        self.created_paths = CreatedPaths(Path(cfg.data_dir) / CREATED_FILE if keep else None)
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -155,7 +156,8 @@ class Session:
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id,
-                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
+                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
+                                       zero_retention=getattr(cfg, "zero_retention", False))
 
     async def emit(self, kind, **data):
         if self.ws is not None:

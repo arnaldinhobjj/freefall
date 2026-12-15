@@ -63,7 +63,7 @@ CONFIG_PATHS = [
 # The user config and an explicit --config path keep full trust; environment
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
-    "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
+    "zero_retention", "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
     "confirmations",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
 })
@@ -135,6 +135,10 @@ class Config:
     # OpenRouter: try the model's hosts fastest first ("latency"), or
     # "throughput", "price"; "" = OpenRouter's default routing.
     openrouter_sort: str = "latency"
+    # OpenRouter data retention: "zdr" = only hosts with zero data retention,
+    # "deny" = only hosts that neither store prompts nor train on them,
+    # "" = any host. docs/PROVIDERS-DATA.md lists what each provider keeps.
+    openrouter_privacy: str = "zdr"
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -193,6 +197,12 @@ class Config:
     runs_keep_days: int = 30  # delete logs older than this; 0 = keep forever
     runs_keep_files: int = 500  # keep at most this many logs; 0 = no limit
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
+    # Zero retention: nothing the user said or typed, no prompt and no model
+    # reply is written to disk. Run logs keep only timings, counts and fixed
+    # labels; the task list lives in memory; Full access forgets the files
+    # it created when the brain stops. Typed text and keys are scrubbed from
+    # run logs either way (telemetry.scrub).
+    zero_retention: bool = False
     data_dir: str = str(Path.home() / ".freefall")
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
