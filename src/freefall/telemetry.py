@@ -1,8 +1,10 @@
 """Local-only JSONL log of timings and events. Nothing ever leaves the machine.
 
-One file per session under `runs/`. Each line is a JSON object with `t`
-(session seconds), `type` and fields. Frames are not stored, only their
-sizes and timestamps. Typed text is stored, so treat runs/ as private.
+One file per session under the runs directory (~/.freefall/runs by default).
+Each line is a JSON object with `t` (session seconds), `type` and fields.
+Frames are not stored, only their sizes and timestamps. Typed text is stored,
+so the directory and every log are owner-only, and old logs are deleted when
+a new one starts (`runs_keep_days`, `runs_keep_files`).
 """
 from __future__ import annotations
 
@@ -17,18 +19,58 @@ from typing import Any
 from .clock import SessionClock
 
 
+def private_dirs(d: Path) -> None:
+    """Create `d` and any missing parent owner-only (mkdir's mode covers only the leaf)."""
+    missing = []
+    p = d
+    while not p.exists():
+        missing.append(p)
+        if p.parent == p:
+            break
+        p = p.parent
+    for p in reversed(missing):
+        p.mkdir(mode=0o700, exist_ok=True)
+
+
+def prune_runs(d: Path, keep_days: float, keep_files: int, now: float | None = None) -> list[Path]:
+    """Delete run logs older than `keep_days`, then the oldest beyond
+    `keep_files` (0 turns either rule off). Only `*.jsonl` files directly in
+    `d` are touched. Returns what was deleted."""
+    now = time.time() if now is None else now
+    logs = []
+    for entry in d.glob("*.jsonl"):
+        try:
+            if entry.is_file() and not entry.is_symlink():
+                logs.append((entry.stat().st_mtime, entry))
+        except OSError:
+            continue
+    logs.sort(reverse=True)  # newest first
+    doomed = [p for i, (mtime, p) in enumerate(logs)
+              if (keep_days > 0 and now - mtime > keep_days * 86400) or (keep_files > 0 and i >= keep_files)]
+    deleted = []
+    for p in doomed:
+        try:
+            p.unlink()
+            deleted.append(p)
+        except OSError:
+            pass  # in use or already gone: the next run tries again
+    return deleted
+
+
 class Telemetry:
-    def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True):
+    def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True,
+                 keep_days: float = 0, keep_files: int = 0):
         self.clock = clock
         self.session_id = session_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.enabled = enabled
         self.path: Path | None = None
         self._fh = None
         if enabled:
-            d = Path(runs_dir)
-            # Typed text lands here: a new runs dir and every log are owner-only.
-            # An existing dir keeps the mode its owner gave it.
-            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            d = Path(runs_dir).expanduser()
+            # Typed text lands here: a new runs dir (and new parents) and every
+            # log are owner-only. An existing dir keeps the mode its owner gave it.
+            private_dirs(d)
+            prune_runs(d, keep_days, keep_files)
             self.path = d / f"{self.session_id}.jsonl"
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")

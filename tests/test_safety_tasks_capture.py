@@ -215,3 +215,37 @@ def test_typing_or_return_in_a_terminal_asks():
     off = SafetyGate(FakeDecider({"risk": 0}), frontmost=lambda: "Terminal", confirmations=False)
     assert run(off.check(parse_line('type "ls"'))).action == "allow"
     assert run(off.check(parse_line('type "rm -r -f ~"'))).action == "deny"
+
+
+def test_run_logs_default_outside_the_working_directory_with_private_parents(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from freefall.clock import SessionClock
+    from freefall.config import Config
+    from freefall.telemetry import Telemetry
+
+    assert Path(Config().runs_dir) == Path.home() / ".freefall" / "runs"
+    d = tmp_path / "home" / ".freefall" / "runs"
+    Telemetry(d, SessionClock()).close()
+    for p in (d, d.parent, d.parent.parent):
+        assert p.stat().st_mode & 0o777 == 0o700, p
+
+
+def test_old_run_logs_are_pruned(tmp_path):
+    import os
+    import time
+
+    from freefall.telemetry import prune_runs
+
+    now = time.time()
+    for i, age_days in enumerate([0, 1, 2, 40, 50]):
+        p = tmp_path / f"run{i}.jsonl"
+        p.write_text("{}\n")
+        os.utime(p, (now - age_days * 86400, now - age_days * 86400))
+    (tmp_path / "notes.txt").write_text("keep")
+    deleted = prune_runs(tmp_path, keep_days=30, keep_files=0, now=now)
+    assert sorted(p.name for p in deleted) == ["run3.jsonl", "run4.jsonl"]
+    deleted = prune_runs(tmp_path, keep_days=0, keep_files=2, now=now)
+    assert [p.name for p in deleted] == ["run2.jsonl"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["notes.txt", "run0.jsonl", "run1.jsonl"]
+    assert prune_runs(tmp_path, keep_days=0, keep_files=0, now=now) == []

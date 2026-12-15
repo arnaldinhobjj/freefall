@@ -121,7 +121,7 @@ Talk instead of typing:
 ```bash
 freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microphone
 freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
-freefall replay runs/                                                  # timing table of the last run
+freefall replay                                                        # timing table of the last run
 ```
 
 ## Live mode (preview)
@@ -355,7 +355,7 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.
-- **No telemetry.** Timing logs stay on your machine under `runs/`. Frames go only to the model providers you choose; use a local model if that is not acceptable.
+- **No telemetry.** Timing logs stay on your machine under `~/.freefall/runs`, owner-only, and are deleted after 30 days (`runs_keep_days`, `runs_keep_files`). Frames go only to the model providers you choose; use a local model if that is not acceptable.
 - **The brain answers only its app.** The brain the app starts accepts only that app's connection, and proves to the app that it is that brain. With Settings > Brain > Start the brain automatically on, the app never streams to a brain it did not start.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 

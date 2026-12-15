@@ -103,7 +103,8 @@ class Session:
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
-            self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+            self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id,
+                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
 
     async def emit(self, kind, **data):
         if self.ws is not None:
