@@ -1,0 +1,3 @@
+# Dependency audit tool for CI (.github/workflows/audit.yml), apart from
+# the brain so it never ships with it. make lock compiles requirements-audit.lock.
+pip-audit==2.10.1

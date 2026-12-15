@@ -1,5 +1,6 @@
-# Every push and pull request: one-command install on a clean Mac, Python
-# tests, Swift tests and build, and a secret scan. Actions are pinned by commit.
+# Every push and pull request: one-command install on a clean Mac, Swift
+# lint, tests and build, and a secret scan. The brain's Python tests on macOS
+# run once, in matrix.yml. Actions are pinned by commit.
 name: CI
 
 on:
@@ -32,8 +33,11 @@ jobs:
           python3 --version
       - name: One-command install (brain + Freefall.app, debug build)
         run: scripts/install.sh --debug
-      - name: Python tests
-        run: make test-python
+      - name: Swift format (lint)
+        # Reports only until the app is formatted once on a Mac (swift format
+        # --in-place --recursive app); then drop continue-on-error.
+        continue-on-error: true
+        run: swift format lint --recursive --strict app/Sources app/Tests
       - name: Swift tests
         run: app/scripts/test.sh
       - name: Swift build (all products)
@@ -44,20 +48,21 @@ jobs:
 
   secrets:
     name: Secret scan (gitleaks)
-    runs-on: macos-latest
+    # Scans git history only, so the cheap Linux runner is enough.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       GITLEAKS_VERSION: "8.30.1"
-      GITLEAKS_SHA256: b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5  # darwin_arm64
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  # linux_x64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
       - name: Install gitleaks (pinned, checksum verified)
         run: |
-          f="gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           curl -sSfLo "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
-          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$f" | shasum -a 256 -c -
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" gitleaks
       - name: Scan the full history
         run: '"$RUNNER_TEMP/gitleaks" detect --source . --no-banner --redact --exit-code 1'
