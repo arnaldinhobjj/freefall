@@ -7,7 +7,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import io
 import time
 import wave
@@ -132,3 +134,154 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"))
     raise ValueError(f"unknown STT {spec!r}")
+
+
+class RealtimeTranscriptionStream:
+    """One push-to-talk utterance streamed to OpenAI realtime transcription
+    while the talk keys are held, so the transcript is ready moments after
+    they are released instead of after a whole-clip upload.
+
+    Audio is raw mono PCM16LE at 24 kHz, as the client sends it. `feed` never
+    blocks: chunks queue until the socket is open. `final` commits the buffer
+    and returns the transcript; it raises on any failure so the caller can
+    fall back to whole-clip transcription of the same audio.
+    """
+
+    RATE = 24000
+
+    def __init__(self, model: str, api_key: str | None, base_url: str, *, connect_timeout: float = 3.0):
+        self.model = model
+        self.name = f"openai-realtime-stt:{model}"
+        self._key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.connect_timeout = connect_timeout
+        self._out: "asyncio.Queue[bytes | None]" = asyncio.Queue()
+        self._done: "asyncio.Future[str] | None" = None
+        self._task: "asyncio.Task | None" = None
+        self.deltas: list[str] = []  # partial text as it arrives
+        self.last_ms = 0.0
+
+    def url(self) -> str:
+        base = self.base_url
+        for http, ws in (("https://", "wss://"), ("http://", "ws://")):
+            if base.startswith(http):
+                base = ws + base[len(http):]
+        return base + "/realtime?intent=transcription"
+
+    def start(self) -> "RealtimeTranscriptionStream":
+        if not self._key:
+            raise RuntimeError(f"no API key for STT {self.name}")
+        loop = asyncio.get_running_loop()
+        self._done = loop.create_future()
+        self._task = loop.create_task(self._run())
+        return self
+
+    def feed(self, pcm: bytes) -> None:
+        if pcm and self._done is not None and not self._done.done():
+            self._out.put_nowait(bytes(pcm))
+
+    async def final(self, timeout: float = 2.5) -> str:
+        """Commit what was fed and wait (bounded) for the transcript."""
+        if self._done is None:
+            raise RuntimeError("stream not started")
+        t0 = time.perf_counter()
+        self._out.put_nowait(None)
+        try:
+            return await asyncio.wait_for(asyncio.shield(self._done), timeout)
+        finally:
+            self.last_ms = (time.perf_counter() - t0) * 1000
+
+    async def close(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+        if self._done is not None and not self._done.done():
+            self._done.cancel()
+
+    def _fail(self, exc: BaseException) -> None:
+        if self._done is not None and not self._done.done():
+            self._done.set_exception(exc if isinstance(exc, Exception) else RuntimeError(str(exc)))
+
+    async def _run(self) -> None:
+        import ssl
+
+        import certifi
+        from websockets.asyncio.client import connect
+
+        ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if self.url().startswith("wss://") else None
+        try:
+            async with asyncio.timeout(self.connect_timeout):
+                ws = await connect(self.url(), ssl=ssl_ctx,
+                                   additional_headers={"Authorization": f"Bearer {self._key}"})
+        except BaseException as exc:
+            self._fail(RuntimeError(f"STT stream connect failed: {type(exc).__name__}"))
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            return
+        try:
+            async with ws:
+                await ws.send(json.dumps({
+                    "type": "session.update",
+                    "session": {
+                        "type": "transcription",
+                        "audio": {"input": {
+                            "format": {"type": "audio/pcm", "rate": self.RATE},
+                            "transcription": {"model": self.model},
+                            "turn_detection": None,  # the talk keys mark the end of speech
+                        }},
+                    },
+                }))
+                reader = asyncio.create_task(self._read(ws))
+                try:
+                    while True:
+                        chunk = await self._out.get()
+                        if chunk is None:
+                            await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
+                            break
+                        await ws.send(json.dumps({"type": "input_audio_buffer.append",
+                                                  "audio": base64.b64encode(chunk).decode("ascii")}))
+                    await reader
+                finally:
+                    reader.cancel()
+                    await asyncio.gather(reader, return_exceptions=True)
+        except asyncio.CancelledError:
+            self._fail(RuntimeError("STT stream closed"))
+            raise
+        except Exception as exc:
+            self._fail(RuntimeError(f"STT stream failed: {type(exc).__name__}"))
+
+    async def _read(self, ws) -> None:
+        item = None
+        async for raw in ws:
+            try:
+                ev = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            kind = ev.get("type") if isinstance(ev, dict) else None
+            if kind == "input_audio_buffer.committed":
+                item = ev.get("item_id")
+            elif kind == "conversation.item.input_audio_transcription.delta":
+                if isinstance(ev.get("delta"), str):
+                    self.deltas.append(ev["delta"])
+            elif kind == "conversation.item.input_audio_transcription.completed":
+                if item is None or ev.get("item_id") == item:
+                    text = ev.get("transcript")
+                    if self._done is not None and not self._done.done():
+                        self._done.set_result(text.strip() if isinstance(text, str) else "")
+                    return
+            elif kind in ("conversation.item.input_audio_transcription.failed", "error"):
+                self._fail(RuntimeError(f"STT stream error: {kind}"))
+                return
+        self._fail(RuntimeError("STT stream ended without a transcript"))
+
+
+def make_stt_stream(spec: str, config: Config) -> RealtimeTranscriptionStream | None:
+    """`openai-realtime:<model>` -> a stream, or None: "" (off), another
+    vendor, or no OpenAI key here."""
+    vendor, model = split_spec(spec or "")
+    if vendor != "openai-realtime" or not model:
+        return None
+    key = config.api_key("openai")
+    if not key:
+        return None
+    return RealtimeTranscriptionStream(model, key, config.base_url("openai"))

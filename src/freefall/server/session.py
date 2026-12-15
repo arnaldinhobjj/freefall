@@ -12,11 +12,13 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
-from ..audio.stt import make_stt
+from ..audio.stt import make_stt, make_stt_stream
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
+from ..config import split_spec
+from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
 from ..providers import get_provider
 from ..tasks import TaskStore
@@ -26,7 +28,10 @@ from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive", "guide"}
-GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+GUIDE_HISTORY = 6
+# Connections stay open for providers._http.KEEPALIVE_S; warming more often
+# than this only re-sends a HEAD on a connection that is already open.
+WARM_EVERY_S = 60.0  # earlier question/answer pairs a Guide follow-up sees
 
 
 class NoModel:
@@ -99,6 +104,9 @@ class Session:
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
+        self.warming = None  # task opening model connections at push to talk
+        self.warmed_at = None  # brain clock of the last warm-up
+        self.stt_stream = None  # realtime transcription of the current push to talk
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
@@ -212,10 +220,15 @@ class Session:
             self.live.feed_audio(payload)
             return
         if kind == 2:
+            if not self.audio:
+                self.talk_started()
             if len(payload) % 2 or len(self.audio) + len(payload) > 24000 * 2 * 120:
                 self.audio.clear()
+                self.drop_stt_stream()
                 raise ValueError("invalid or oversized PCM16")
             self.audio.extend(payload)
+            if self.stt_stream is not None:
+                self.stt_stream.feed(payload)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -258,12 +271,71 @@ class Session:
             seq=seq,
         )
 
+    def talk_started(self):
+        """The first audio of a push to talk: open connections to the models
+        this request will call while the user is still speaking."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no event loop (unit tests that feed media directly)
+        if self.stt_stream is None and not (self.transcription and not self.transcription.done()):
+            try:
+                stream = make_stt_stream(getattr(self.cfg, "stt_stream", ""), self.cfg)
+                self.stt_stream = stream.start() if stream is not None else None
+            except Exception as exc:
+                self.last_error = f"stt stream: {type(exc).__name__}: {exc}"[:300]
+                self.stt_stream = None
+        now = self.clock.now()
+        if self.warming is not None and not self.warming.done():
+            return
+        if self.warmed_at is not None and now - self.warmed_at < WARM_EVERY_S:
+            return
+        self.warmed_at = now
+        self.warming = loop.create_task(self.warm())
+
+    def warm_urls(self):
+        """Base URLs of the planner, decider and speech-to-text that have an
+        API key here. Local servers and scripted models need no warm-up."""
+        urls = []
+        for spec in (self.cfg.provider, self.cfg.decider, getattr(self.cfg, "stt", "")):
+            vendor, _ = split_spec(spec or "")
+            try:
+                url = self.cfg.base_url(vendor) if self.cfg.api_key(vendor) else ""
+            except Exception:
+                continue
+            if url and url not in urls:
+                urls.append(url)
+        return urls
+
+    async def warm(self):
+        await asyncio.gather(*(http_warm(u) for u in self.warm_urls()), return_exceptions=True)
+
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    def drop_stt_stream(self):
+        stream, self.stt_stream = self.stt_stream, None
+        if stream is not None:
+            try:
+                asyncio.get_running_loop().create_task(stream.close())
+            except RuntimeError:
+                pass
+
+    async def transcribe(self, pcm, stream=None):
+        """The streamed transcript when it arrives in time, else whole-clip STT
+        of the same audio."""
+        if stream is not None:
+            try:
+                return await stream.final(getattr(self.cfg, "stt_stream_timeout_s", 2.5))
+            except Exception as exc:
+                self.last_error = f"stt stream: {type(exc).__name__}: {exc}"[:300]
+            finally:
+                await stream.close()
+        return await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
+
+    async def listen(self, pcm, stream=None):
         try:
-            text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
+            text = await self.transcribe(pcm, stream)
             if text.strip() and not self.guard_tripped():
                 await self.start(text)
         except Exception as exc:
@@ -305,7 +377,8 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                stream, self.stt_stream = self.stt_stream, None
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), stream))
                 self.audio.clear()
             case "input.text.append":
                 self.request_pointer = _point(d.get("pointer"))
@@ -455,6 +528,8 @@ class Session:
         # always planned by the model.
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
+            if intent is not None and intent.kind == "named":
+                intent = self.resolve_named(intent, mode or self.mode)
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
@@ -524,6 +599,17 @@ class Session:
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
+
+    def resolve_named(self, intent, mode):
+        """"click Send" -> press #N on the one element of that name in the
+        target app's newest table, or None (the model plans it). Guide mode
+        never acts, and sessions without tables have nothing to match."""
+        if mode == "guide" or not self.target_app or self.local:
+            return None
+        frame = self.ring.newest()
+        if frame is None:
+            return None
+        return instant.resolve(intent, self.elements.for_frame(frame.width, frame.height))
 
     def start_instant(self, text, intent, mode=None, decider=None):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
@@ -670,6 +756,9 @@ class Session:
         if self.live is not None:
             self.live.cancel_tools()
         self.fresh_after = self.clock.now()
+        if self.warming is not None and not self.warming.done():
+            self.warming.cancel()
+        self.drop_stt_stream()
         for job in (self.transcription, self.job):
             if job and not job.done() and job != asyncio.current_task():
                 job.cancel()

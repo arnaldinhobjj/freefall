@@ -6,6 +6,10 @@
     zoom in | zoom out         -> press cmd+= | press cmd+-
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
+    click|press|tap <name> [button]      -> press #N, when exactly one element
+                                  of the app's accessibility table has that
+                                  name (needs a client that sends tables);
+                                  otherwise the model plans it
     type <text>                -> type "<text>"
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
@@ -44,6 +48,17 @@ _SCROLL = re.compile(
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
+_NAMED = re.compile(r"^(?:click|press|tap|hit)\s+(?:on\s+)?(.+)$", re.I)
+# A role word after the name: "click the Save button".
+_ROLE_WORD = re.compile(
+    r"\s+(button|link|tab|checkbox|check\s+box|menu\s+item|menu|item|icon|field|switch|toggle)$", re.I)
+ROLE_HINTS = {
+    "button": {"AXButton", "AXMenuButton", "AXPopUpButton"}, "link": {"AXLink"}, "tab": {"AXTab", "AXRadioButton"},
+    "checkbox": {"AXCheckBox"}, "check box": {"AXCheckBox"}, "switch": {"AXCheckBox"}, "toggle": {"AXCheckBox"},
+    "menu item": {"AXMenuItem"}, "menu": {"AXMenuButton", "AXPopUpButton", "AXMenuItem"},
+    "field": {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"},
+}
+MAX_NAME_WORDS = 6
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
@@ -57,8 +72,10 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat
-    text: str = ""  # open: the name; type: the text
+    kind: str  # open | scroll | press | click | type | repeat | named | element
+    text: str = ""  # open: the name; type: the text; named: the element's name
+    role: str = ""  # named: a role word the user said ("button"), or ""
+    element: int = 0  # element: the table id it resolved to
     keys: tuple[str, ...] = ()
     dx: int = 0
     dy: int = 0
@@ -158,9 +175,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         if not words or len(words) > 5:
             return None
         keys = parse_combo("+".join(words))
-        if keys is None:
-            return None
-        return Intent("press", keys=tuple(keys))
+        if keys is not None:
+            return Intent("press", keys=tuple(keys))
 
     m = _CLICK.match(low)
     if m:
@@ -171,12 +187,62 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             return Intent("click", button="right")
         return Intent("click")
 
+    m = _NAMED.match(s)
+    if m and (named := _named(m.group(1))) is not None:
+        return named
+
     m = _REPEAT.match(low)
     if m and last_scroll is not None and now is not None:
         t, dx, dy = last_scroll
         if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
             return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
     return None
+
+
+def _named(rest: str) -> Intent | None:
+    """"the Save button" -> Intent("named", "Save", role="button"), or None
+    when it does not look like an on-screen name."""
+    q = _quoted(rest)
+    name = q if q is not None else rest
+    role = ""
+    if q is None:
+        name = re.sub(r"^(the|a|an)\s+", "", name, flags=re.I).strip()
+        m = _ROLE_WORD.search(name)
+        if m and m.start() > 0:
+            role = " ".join(m.group(1).lower().split())
+            name = name[: m.start()].strip()
+            q2 = _quoted(name)
+            name = q2 if q2 is not None else name
+    if (not name or len(name) > MAX_OPEN_CHARS or len(name.split()) > MAX_NAME_WORDS
+            or not name.isprintable() or re.search(r"[,;!?\n]", name)
+            or name.lower() in {"it", "this", "that", "here", "there", "all", "enter", "return"}):
+        return None
+    return Intent("named", text=name, role=role)
+
+
+def _norm(s: str) -> str:
+    return " ".join(s.casefold().replace("…", " ").replace("...", " ").split()).strip(" .:")
+
+
+def resolve(intent: Intent, table) -> Intent | None:
+    """A "named" intent -> Intent("element", element=N) when exactly one
+    enabled element of `table` (elements.ElementTable) has that name, else
+    None: missing, ambiguous or disabled names go to the model."""
+    if intent.kind != "named" or table is None:
+        return None
+    from .commands import element_name
+    from .elements import ACTIONABLE
+
+    want = _norm(intent.text)
+    roles = ROLE_HINTS.get(intent.role)
+    hits = [n for n, el in table.elements.items()
+            if _norm(element_name(el)) == want and el.get("enabled") is not False
+            and (roles is None or el.get("role") in roles)]
+    if len(hits) > 1:
+        hits = [n for n in hits if table.elements[n].get("role") in ACTIONABLE]
+    if len(hits) != 1:
+        return None
+    return Intent("element", text=intent.text, element=hits[0])
 
 
 def _scaled(v: int, k: float) -> int:
@@ -210,6 +276,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["type " + quote(intent.text)]
     if k == "open":
         return ["open " + quote(intent.text)]
+    if k == "element":
+        return [f"press #{intent.element}"]
     if k == "click":
         if pointer is None:
             raise InstantError("Point at what to click, then hold the talk keys and say “click”: "

@@ -332,3 +332,33 @@ def test_session_table_json_roundtrip():
     raw = json.loads(json.dumps(payload(dict(FIELD, enabled=True, value="Je"), SEARCH)))
     t = parse_table(raw)
     assert isinstance(t, ElementTable) and t.get(1)["value"] == "Je" and "enabled" not in t.get(1)
+
+
+def test_spoken_click_by_name_presses_the_element_without_a_model():
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND, RESULT))
+            await asyncio.sleep(0.05)
+            s.cfg.provider = "unknown-vendor:none"  # any model call would fail
+            await send(ws, "input.text.append", text="click the Search button")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press #2" and c["element"] == dict(table="t1", n=2)
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            await asyncio.wait_for(s.job, 2)
+            assert "instant" in s.tasks.notes(s.tasks.list()[-1].id)[-1]
+
+    asyncio.run(run())
+
+
+def test_click_by_name_still_asks_before_send():
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND))
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="click Send")
+            q = await until(ws, "confirm.request")
+            assert q["summary"] == 'press #3 (button "Send")'
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await asyncio.wait_for(s.job, 2)
+
+    asyncio.run(run())

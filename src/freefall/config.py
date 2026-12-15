@@ -158,6 +158,10 @@ class Config:
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"
+    # Push to talk: stream audio to this realtime transcriber while the talk
+    # keys are held ("" = off). Any failure falls back to `stt` on the same audio.
+    stt_stream: str = "openai-realtime:gpt-live-transcribe"
+    stt_stream_timeout_s: float = 2.5
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)
