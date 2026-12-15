@@ -147,7 +147,7 @@ fn instant_matches_python() {
     for c in cases("instant") {
         let text = c["text"].as_str().unwrap();
         let last = c["last"].as_array().map(|a| (a[0].as_f64().unwrap(), a[1].as_i64().unwrap(), a[2].as_i64().unwrap()));
-        let it = instant::match_text(text, last, c["now"].as_f64());
+        let it = instant::match_text(text, last, c["now"].as_f64(), Platform::Linux);
         let intent = it.as_ref().map(|i| {
             json!({"kind": i.kind, "text": i.text, "keys": i.keys, "dx": i.dx, "dy": i.dy, "button": i.button,
                    "count": i.count, "scale": i.scale, "role": i.role, "element": i.element})
