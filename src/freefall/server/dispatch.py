@@ -108,6 +108,11 @@ class WireGate(SafetyGate):
         return await super().finalize(cmd, v)
 
 
+# How long a callout stays up (the client fades it at the end): long enough
+# to read a sentence while doing the step.
+CALLOUT_TTL_MS = 12_000
+
+
 class DryRunOnly(ValueError):
     """A scripted (fake:) planner asked to act outside dry-run."""
 
@@ -144,6 +149,15 @@ class WireSink(Executor):
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb in ("task", "note"):
             await s.publish_tasks()
+        if cmd.verb == "callout":
+            # Drawn by the brain, not run by the client: a text box next to
+            # X Y on the overlay (ClientSession.ink, shape "callout").
+            a = cmd.args
+            await s.emit("ink.draw", shape="callout",
+                         params={"x": a["x"], "y": a["y"], "w": 1, "h": 1, "text": a["text"],
+                                 "size": a["size"], "side": a["side"]},
+                         color=a["color"], ttl_ms=CALLOUT_TTL_MS)
+            return ExecResult(cmd, posted_t=s.clock.now())
         if s.local:
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:

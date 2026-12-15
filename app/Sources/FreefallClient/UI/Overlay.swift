@@ -125,7 +125,7 @@ struct InkLayer: View {
                 var c = ctx
                 c.opacity = ink.opacity(at: time)
                 let r = ink.rect.offsetBy(dx: -origin.x, dy: -origin.y)
-                if let clip = ink.clip, ink.shape != "label" {
+                if let clip = ink.clip, ink.shape != "label", ink.shape != "callout" {
                     var p = Path()
                     for w in clip { p.addRect(w.offsetBy(dx: -origin.x, dy: -origin.y)) }
                     c.clip(to: p)
@@ -142,6 +142,9 @@ struct InkLayer: View {
                     Self.arrow(&c, from: r.origin, to: CGPoint(x: e.x - origin.x, y: e.y - origin.y), color: ink.color)
                 case "label":
                     Self.label(&c, ink.text ?? "", near: r, size: size, color: ink.color)
+                case "callout":
+                    Self.callout(&c, ink.text ?? "", at: CGPoint(x: r.minX, y: r.minY), textSize: ink.size,
+                                 side: ink.side, canvas: size, color: ink.color)
                 case "text":
                     c.draw(c.resolve(Text(ink.text ?? "").font(Theme.Typography.headline).foregroundColor(ink.color)),
                            at: CGPoint(x: r.midX, y: r.midY))
@@ -166,6 +169,40 @@ struct InkLayer: View {
         tip.addLine(to: CGPoint(x: b.x - cos(angle + .pi / 7) * head, y: b.y - sin(angle + .pi / 7) * head))
         tip.closeSubpath()
         c.fill(tip, with: .color(color))
+    }
+
+    /// A callout: a rounded text box beside an anchor point, with a short
+    /// pointer line to it. It flips to the other side when it would leave
+    /// the screen, and stays inside the canvas.
+    static func callout(_ c: inout GraphicsContext, _ text: String, at p: CGPoint, textSize: String?, side: String?,
+                        canvas: CGSize, color: Color) {
+        guard !text.isEmpty else { return }
+        let pt: CGFloat = textSize == "small" ? 13 : textSize == "large" ? 22 : 16
+        let t = c.resolve(Text(text).font(.system(size: pt, weight: .semibold)).foregroundColor(.white))
+        let m = t.measure(in: CGSize(width: 340, height: 200))
+        let w = m.width + 24, h = m.height + 14, gap: CGFloat = 18
+        var s = side ?? "below"
+        func box(_ s: String) -> CGRect {
+            switch s {
+            case "above": return CGRect(x: p.x - w / 2, y: p.y - gap - h, width: w, height: h)
+            case "left": return CGRect(x: p.x - gap - w, y: p.y - h / 2, width: w, height: h)
+            case "right": return CGRect(x: p.x + gap, y: p.y - h / 2, width: w, height: h)
+            default: return CGRect(x: p.x - w / 2, y: p.y + gap, width: w, height: h)
+            }
+        }
+        let flip = ["above": "below", "below": "above", "left": "right", "right": "left"]
+        let bounds = CGRect(origin: .zero, size: canvas).insetBy(dx: 8, dy: 8)
+        if !bounds.contains(box(s)), let other = flip[s], bounds.contains(box(other)) { s = other }
+        var b = box(s)
+        b.origin.x = min(max(bounds.minX, b.minX), bounds.maxX - w)
+        b.origin.y = min(max(bounds.minY, b.minY), bounds.maxY - h)
+        var line = Path()
+        line.move(to: p)
+        line.addLine(to: CGPoint(x: min(max(p.x, b.minX), b.maxX), y: min(max(p.y, b.minY), b.maxY)))
+        c.stroke(line, with: .color(color), lineWidth: 2)
+        c.fill(Path(ellipseIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)), with: .color(color))
+        c.fill(Path(roundedRect: b, cornerRadius: 10), with: .color(color))
+        c.draw(t, in: b.insetBy(dx: 12, dy: 7))
     }
 
     /// A bubble below the target (above it near the bottom edge), kept on screen.

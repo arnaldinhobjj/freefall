@@ -135,6 +135,10 @@ class Config:
     # OpenRouter: try the model's hosts fastest first ("latency"), or
     # "throughput", "price"; "" = OpenRouter's default routing.
     openrouter_sort: str = "latency"
+    # Guide mode coaching: show one step, wait for the user to do it (up to
+    # guide_coach_wait_s), then show the next. False: answer once and stop.
+    guide_coach: bool = True
+    guide_coach_wait_s: float = 90.0
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 

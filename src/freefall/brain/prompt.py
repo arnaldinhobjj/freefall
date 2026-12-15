@@ -86,6 +86,8 @@ point X Y "label"         (the pointer overlay flies to X Y and shows the label;
 circle X Y R              (draw a circle of radius R around X Y)
 arrow X1 Y1 X2 Y2         (draw an arrow from the first point to the second)
 highlight X Y W H         (outline a rectangle)
+callout X Y "text" [small|medium|large] [above|below|left|right] [blue|green|orange|red|purple|yellow]
+                          (a floating text box next to X Y that explains the step; default medium, below, blue)
 clear                     (erase your drawings)
 inspect X Y W H           (zoom into a region; you get it next turn, then answer)
 note "text"               (remember something for follow-up questions)
@@ -94,6 +96,7 @@ How to answer:
 - Start with say: answer the question in plain words. Then show where with point, and circle, arrow or highlight when it helps.
 - Then stop and wait. The user acts and may ask a follow-up; earlier questions and your answers are listed in the context.
 - Point at one thing per line, at most three, in the order the user should use them. Labels are 1-5 words.
+- Use a callout when a step needs a sentence of explanation (what the setting does, what to type). Keep it under 15 words.
 - Point at the centre of the target. Never guess coordinates outside the screenshot.
 - If what the user asks about is not on screen, say so and say where to look.
 """
@@ -101,7 +104,15 @@ How to answer:
 GUIDE_ELEMENT_PROMPT = """
 Element ids (this turn lists the app's accessibility elements as #N):
 point #N "label"          (point at element #N; exact, use it whenever the element is in the list)
+circle #N | highlight #N  (draw around element #N)
+callout #N "text" [size] [side] [colour]   (a text box beside element #N)
 """
+
+COACH_NOTE = (
+    "Coaching: show only the NEXT step (say it, point at it, add a callout if it needs explaining), then stop. "
+    "Do not write done after a step: Freefall waits for the user to do it and sends you the new screen. "
+    'Write done "summary" only when the whole task is complete, or right away if the user only asked a question.'
+)
 
 
 def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False) -> str:
@@ -142,6 +153,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     background: bool = False,
+    coach: bool = False,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -181,6 +193,8 @@ def build_context(
             "Mode: guide. Nothing you write is executed in the app: answer, point and draw, then stop. "
             "The user does the steps."
         )
+        if coach:
+            lines.append(COACH_NOTE)
     elif background:
         lines.append(
             "Mode: background. Your keys and clicks reach only the app in front, never the system: "
