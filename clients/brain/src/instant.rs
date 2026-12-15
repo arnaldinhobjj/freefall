@@ -5,7 +5,7 @@
 //! open <app or folder>       -> open "<name>"
 //! scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
 //! next tab | previous tab    -> press control+tab | press control+shift+tab
-//! zoom in | zoom out         -> press cmd+= | press cmd+-
+//! zoom in | zoom out         -> press cmd+= | press cmd+-  (control on Windows)
 //! press <key chord>          -> press <chord>
 //! click | double click | right click   -> at the pointer
 //! click|press|tap <name> [button]      -> press #N, when exactly one element
@@ -26,6 +26,7 @@ use serde_json::{Map, Value};
 use crate::commands::{MAX_TYPE_CHARS, element_name, quote};
 use crate::elements::{ACTIONABLE, ElementTable};
 use crate::keys::parse_combo;
+use crate::Platform;
 use crate::py::{clen, is_printable, py_round, split_ws, strip};
 
 pub const REPEAT_WINDOW_S: f64 = 15.0;
@@ -144,7 +145,12 @@ fn quoted(s: &str) -> Option<String> {
 ///
 /// `last_scroll` is (time, dx, dy) of the last scroll that ran in this
 /// session; "again" and "a little more" match only within 15 s of it.
-pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<f64>) -> Option<Intent> {
+pub fn match_text(
+    text: &str,
+    last_scroll: Option<(f64, i64, i64)>,
+    now: Option<f64>,
+    platform: Platform,
+) -> Option<Intent> {
     if strip(text).contains('\n') || clen(text) > MAX_TYPE_CHARS + 16 {
         return None;
     }
@@ -213,7 +219,9 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
     }
 
     if let Some(m) = ZOOM.captures(low.as_str()).ok().flatten() {
-        let k = if &m[1] == "in" { keys(&["cmd", "="]) } else { keys(&["cmd", "-"]) };
+        // Win+= / Win+- would drive the Windows Magnifier, not the app.
+        let modifier = if platform == Platform::Windows { "control" } else { "cmd" };
+        let k = if &m[1] == "in" { keys(&[modifier, "="]) } else { keys(&[modifier, "-"]) };
         return Some(Intent { keys: k, ..Intent::new("press") });
     }
 
@@ -396,4 +404,18 @@ pub fn pointer_in_frame(
         return None;
     }
     Some(((lx * width as f64 / w_pt) as i64, (ly * height as f64 / h_pt) as i64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_uses_control_on_windows() {
+        let keys = |p| match_text("zoom in", None, None, p).unwrap().keys;
+        assert_eq!(keys(Platform::Windows), ["control", "="]);
+        assert_eq!(keys(Platform::MacOs), ["cmd", "="]);
+        let out = match_text("Zoom out", None, None, Platform::Windows).unwrap().keys;
+        assert_eq!(out, ["control", "-"]);
+    }
 }

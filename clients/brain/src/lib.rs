@@ -14,6 +14,9 @@
 //! | [`instant`]     | `instant.py`                |
 //! | [`mapping`]     | `act/mapping.py`, `types.py` (geometry) |
 //! | [`clock`]       | `clock.py`                  |
+//! | [`voice`]       | `audio/vad.py`, batch STT in `audio/stt.py`, `is_yes` |
+//! | [`server`]      | handshake and routing helpers from `server/` |
+//! | [`providers`]   | `providers/` (HTTP text models), provider parts of `config.py` |
 //!
 //! `tests/golden.rs` checks every module against outputs recorded from the
 //! Python code (`fixtures/golden.json`, made by `scripts/gen_golden.py`).
@@ -25,9 +28,12 @@ pub mod elements;
 pub mod instant;
 pub mod keys;
 pub mod mapping;
+pub mod providers;
 pub mod py;
 pub mod redact;
 pub mod safety;
+pub mod server;
+pub mod voice;
 
 /// Which platform's rules apply. Python reads `sys.platform`; here it is a
 /// value so both rule sets can be tested anywhere.
