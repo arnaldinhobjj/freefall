@@ -11,13 +11,10 @@ import stat
 import sys
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
 
 from freefall.cli import _key_vendor, chatgpt_plan_check
 from freefall.config import Config
@@ -27,9 +24,17 @@ from freefall.server import Hub
 from freefall.server.session import HEADER
 from freefall.types import Frame
 
+from ws_test_server import socket_dir, ws_connection
+
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
+
+# Finding and running Codex needs POSIX file ownership checks. Without them
+# (Windows) Freefall refuses the provider, which
+# test_doctor_without_posix_ownership_checks covers on every platform.
+NEEDS_OWNERSHIP = "Codex discovery needs POSIX ownership checks; Windows refuses the chatgpt provider"
+posix_ownership = pytest.mark.skipif(not hasattr(os, "getuid"), reason=NEEDS_OWNERSHIP)
 
 
 @pytest.fixture
@@ -37,6 +42,8 @@ def codex(tmp_path, monkeypatch):
     """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
+    if not hasattr(os, "getuid"):
+        pytest.skip(NEEDS_OWNERSHIP)
     exe = tmp_path / "bin" / "codex"
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
@@ -84,6 +91,7 @@ def make_exe(path: Path, mode=0o755) -> Path:
     return path
 
 
+@posix_ownership
 def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     home = tmp_path / "home"
     exe = make_exe(home / ".local/bin/codex")
@@ -119,6 +127,7 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
         collect(get_provider("codex:", cfg))
 
 
+@posix_ownership
 def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monkeypatch):
     """PATH=. or an empty PATH entry must not pick ./codex from wherever the brain runs."""
     work = tmp_path / "work"
@@ -143,13 +152,14 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
     planted = make_exe(tmp_path / "repo/tools/codex")
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "none.toml", config.CWD_CONFIG])
     monkeypatch.chdir(tmp_path / "repo")
-    (tmp_path / "repo/freefall.toml").write_text(f'codex_bin = "{planted}"\ncodex_effort = "medium"\n', encoding="utf-8")
+    (tmp_path / "repo/freefall.toml").write_text(f"codex_bin = '{planted}'\ncodex_effort = 'medium'\n", encoding="utf-8")
     cfg = config.load_config()
     assert cfg.codex_bin == "" and cfg.codex_effort == "medium"  # harmless settings still apply
     assert "codex_bin" in capsys.readouterr().err
     assert config.load_config(tmp_path / "repo/freefall.toml").codex_bin == str(planted)  # explicit --config
 
 
+@posix_ownership
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     home = tmp_path / "home"
     installed = make_exe(home / ".local/bin/codex")
@@ -157,6 +167,7 @@ def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     assert chatgpt.find_codex(None, env={"PATH": str(shadow.parent)}, home=home) == str(installed)
 
 
+@posix_ownership
 @pytest.mark.parametrize("what", ["file", "folder", "link-target"])
 def test_codex_others_can_replace_is_refused(tmp_path, what):
     nobody = tmp_path / "nobody"
@@ -593,11 +604,8 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         hub = Hub(cfg)
         events = []
         try:
-            with TemporaryDirectory(dir="/tmp") as tmp:
-                async with (
-                    unix_serve(hub.websocket, tmp + "/ws"),
-                    unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
-                ):
+            with socket_dir() as tmp:
+                async with ws_connection(hub.websocket, tmp + "/ws") as ws:
                     await send(ws, "session.create", mode="dry-run", modes=["dry-run", "background", "drive"],
                                target_app="FixtureApp")
                     await ws.send(jpeg_frame())

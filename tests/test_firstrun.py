@@ -1,6 +1,7 @@
 """First-run helpers: doctor fixes in plain words, serve fallbacks, the no-key demo."""
 
 import asyncio
+import sys
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
@@ -297,5 +298,8 @@ def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
     def no_tty(prompt=""):
         raise EOFError
     monkeypatch.setattr("builtins.input", no_tty)
-    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi", "--no-tap"]) == 2
+    # Windows refuses --live with --no-tap before it asks; the abort comes
+    # before any hook is installed either way.
+    no_tap = [] if sys.platform == "win32" else ["--no-tap"]
+    assert main(["run", "--live", "--provider", "openai:gpt-test", "--text", "hi", *no_tap]) == 2
     assert "no terminal" in capsys.readouterr().out
