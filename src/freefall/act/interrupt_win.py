@@ -120,8 +120,8 @@ def run_hook(monitor) -> None:
                 if parsed:
                     kind, keycode, tagged = parsed
                     monitor.handle(kind, keycode, tagged)
-            except Exception:
-                pass
+            except Exception as exc:  # a hook must not raise: log it and stop the agent
+                monitor.handler_failed(exc)
         return user32.CallNextHookEx(None, n_code, wparam, lparam)
 
     def mouse_proc(n_code, wparam, lparam):
@@ -131,8 +131,8 @@ def run_hook(monitor) -> None:
                 if parsed:
                     kind, tagged = parsed
                     monitor.handle(kind, None, tagged)
-            except Exception:
-                pass
+            except Exception as exc:
+                monitor.handler_failed(exc)
         return user32.CallNextHookEx(None, n_code, wparam, lparam)
 
     kb_proc = HOOKPROC(keyboard_proc)

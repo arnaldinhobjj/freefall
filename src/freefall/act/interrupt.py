@@ -7,6 +7,7 @@ Monitoring permission; without it the tap cannot be created and we warn instead.
 """
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 import time
@@ -16,6 +17,7 @@ from ..safety.killswitch import KillSwitch
 from .quartz import OUR_TAG
 
 ESC_KEYCODE = 0x1B if sys.platform == "win32" else 53
+log = logging.getLogger("freefall.act.interrupt")
 
 
 class UserInputMonitor:
@@ -31,6 +33,7 @@ class UserInputMonitor:
         self.last_user_input: float | None = None  # time.monotonic
         self.user_events = 0
         self.error: str | None = None
+        self.handler_errors = 0
         self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -48,6 +51,25 @@ class UserInputMonitor:
         self.user_events += 1
         if self.on_user_input:
             self.on_user_input(kind)
+
+    def safe_handle(self, kind: str, keycode: int | None, tagged: bool) -> None:
+        """`handle` for OS callbacks, which must never raise. A failure here
+        means Esc twice may not work, so it is logged and stops the agent
+        (fail closed) instead of being swallowed."""
+        try:
+            self.handle(kind, keycode, tagged)
+        except Exception as exc:
+            self.handler_failed(exc)
+
+    def handler_failed(self, exc: BaseException) -> None:
+        self.handler_errors += 1
+        if self.handler_errors <= 3:  # the callback can fire for every mouse move
+            log.error("input monitor handler failed (%s); stopping the agent", type(exc).__name__, exc_info=exc)
+        if not self.killswitch.stopped:
+            try:
+                self.killswitch.trigger(f"input monitor error: {type(exc).__name__}")
+            except Exception:
+                log.exception("could not trigger the kill switch")
 
     def idle_for(self) -> float:
         if self.last_user_input is None:
@@ -100,10 +122,7 @@ class UserInputMonitor:
                 keycode = (
                     Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode) if kind == "key_down" else None
                 )
-                try:
-                    self.handle(kind, keycode, tagged)
-                except Exception:
-                    pass
+                self.safe_handle(kind, keycode, tagged)
             return event
 
         tap = Q.CGEventTapCreate(

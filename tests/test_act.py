@@ -225,3 +225,33 @@ def test_input_monitor_logic():
     assert not ks.stopped
     mon.handle("key_down", ESC_KEYCODE, tagged=False, now=3.2)
     assert ks.stopped and killed == [1]
+
+
+def test_input_monitor_error_is_logged_and_stops_the_agent(caplog):
+    ks = KillSwitch()
+
+    def broken(kind):
+        raise RuntimeError("boom")
+
+    mon = UserInputMonitor(ks, on_user_input=broken)
+    with caplog.at_level("ERROR", logger="freefall.act.interrupt"):
+        for _ in range(5):
+            mon.safe_handle("mouse_down", None, False)  # never raises into the OS callback
+    assert ks.stopped and mon.handler_errors == 5
+    assert sum("input monitor handler failed" in r.getMessage() for r in caplog.records) == 3
+
+
+def test_release_all_logs_a_key_it_could_not_release(caplog):
+    class Failing(DryRunBackend):
+        def post(self, ev):
+            if ev.key == "shift":
+                raise OSError("post failed")
+            super().post(ev)
+
+    backend = Failing()
+    ex = Executor(backend, SessionClock(), KillSwitch(), live=False)
+    ex.held.keys.extend(["shift", "cmd"])
+    with caplog.at_level("ERROR", logger="freefall.act.executor"):
+        evs = ex.release_all()
+    assert len(evs) == 2 and any(e.key == "cmd" for e in backend.posted)
+    assert any("could not release shift" in r.getMessage() for r in caplog.records)

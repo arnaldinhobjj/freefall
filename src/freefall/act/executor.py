@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -11,6 +12,8 @@ from ..safety.killswitch import KillSwitch
 from ..types import Frame
 from .events import HeldState, OSEvent, plan_events, release_all
 from .mapping import Mapping
+
+log = logging.getLogger("freefall.act.executor")
 
 INPUT_VERBS = {"move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"}
 
@@ -93,5 +96,8 @@ class Executor:
             try:
                 self.backend.post(ev)
             except Exception:
-                pass
+                # Keep releasing the rest, but say which key or button may
+                # still be held down: the user has to know.
+                what = ev.key or f"the {ev.button} mouse button"
+                log.exception("could not release %s; it may still be held down", what)
         return evs
