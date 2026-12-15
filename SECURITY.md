@@ -14,7 +14,7 @@ Please report privately to the maintainers (open a private security advisory on 
 - **Passwords stay out.** Password and secure text field values are never read or sent.
 - **No remote telemetry.** Timing logs are local JSONL files under `runs/`. Nothing is sent anywhere except the model and decision providers you configure.
 - **No keys on disk.** Keys are read from environment variables at call time. Config files only name the variable. Logs record variable names, never values. Provider error messages are reduced to the error text.
-- **Pinned dependencies.** Exact versions in `pyproject.toml`.
+- **Pinned, hash-checked dependencies.** Exact versions in `pyproject.toml`; `requirements.lock` (used by `make app`) and `requirements-dev.lock` (CI) add the sha256 of every file, so a swapped package fails the install. `make lock` rewrites them, and a test fails when they disagree with `pyproject.toml`.
 
 ## What you should know
 

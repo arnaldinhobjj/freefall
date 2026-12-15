@@ -49,8 +49,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - name: Install the brain (pinned dependencies)
-        run: python -m pip install --disable-pip-version-check -e ".[dev]"
+      - name: Install the brain (pinned, hash-checked dependencies)
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements-dev.lock
+          python -m pip install --disable-pip-version-check --no-deps -e .
       - name: Python tests
         run: python -m pytest -p no:cacheprovider
 
@@ -65,8 +67,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install the brain and the lint tools (pinned)
-        run: python -m pip install --disable-pip-version-check -e ".[lint]"
+      - name: Install the brain and the lint tools (pinned, hash-checked)
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements-dev.lock
+          python -m pip install --disable-pip-version-check --no-deps -e .
       - name: ruff
         run: python -m ruff check src tests
       - name: mypy
@@ -92,7 +96,8 @@ jobs:
           python-version: "3.12"
       - name: Install the brain for the end-to-end test
         run: |
-          python -m pip install --disable-pip-version-check -e ".[dev]"
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements-dev.lock
+          python -m pip install --disable-pip-version-check --no-deps -e .
           echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
       - name: Rust toolchain (pinned)
         run: |

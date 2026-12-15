@@ -90,7 +90,9 @@ flowchart LR
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"            # add ,voice for the microphone: ".[dev,voice]"
+pip install --require-hashes -r requirements-dev.lock   # pinned and hash-checked
+pip install --no-deps -e .                              # the brain itself
+pip install sounddevice==0.5.6                          # optional: the microphone
 ```
 
 Grant Screen Recording, Accessibility and Input Monitoring to the terminal you run it from, then check your setup. `doctor` shows permissions, which API keys it can see (names only, never values), the selected model and whether its key is available (here, and in the app), and which models answer, then lists what to fix in plain words, with the exact System Settings page to open:

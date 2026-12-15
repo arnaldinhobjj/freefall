@@ -59,13 +59,18 @@ if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import sys; sys.exit(
   fi
 fi
 echo "    $("$VENV/bin/python" --version) at $VENV"
+# Dependencies come from requirements.lock: exact versions and their sha256
+# hashes, so a swapped file on the package index fails the install. The brain
+# itself is then installed without resolving anything else.
 if [ -n "$UV" ]; then
-  "$UV" pip install --quiet --python "$VENV/bin/python" -e "$ROOT"
+  "$UV" pip install --quiet --python "$VENV/bin/python" --require-hashes -r "$ROOT/requirements.lock"
+  "$UV" pip install --quiet --python "$VENV/bin/python" --no-deps -e "$ROOT"
 else
-  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check -e "$ROOT"
+  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes -r "$ROOT/requirements.lock"
+  "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --no-deps -e "$ROOT"
 fi
 "$VENV/bin/python" -m freefall.cli --version >/dev/null || fail "the brain did not import; see the pip output above"
-echo "    brain installed (pinned dependencies)"
+echo "    brain installed (pinned, hash-checked dependencies)"
 
 # Tell the app where its brain is. Paths only, never keys.
 SUPPORT="$HOME/Library/Application Support/Freefall"
