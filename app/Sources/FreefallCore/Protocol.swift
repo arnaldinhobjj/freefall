@@ -97,6 +97,22 @@ public enum InputMode: String, Codable, CaseIterable, Sendable {
     case guide
 }
 
+/// Settings > Safety > Permissions, sent as session.create `permissions`.
+/// Default: Freefall repeats each request back and acts only after a yes.
+/// Full access: it says the request out loud, then acts without asking.
+public enum PermissionMode: String, Codable, CaseIterable, Sendable {
+    case standard = "default"
+    case fullAccess = "full_access"
+
+    public var title: String { self == .standard ? "Default" : "Full access" }
+    public var note: String {
+        switch self {
+        case .standard: return "Freefall repeats each request back and waits for you to say yes."
+        case .fullAccess: return "Freefall says what it will do, then does it without asking. It may delete files it created itself, never system files."
+        }
+    }
+}
+
 public struct SessionCreate: Codable, Equatable, Sendable {
     public var client: String
     public var displays: [DisplayInfo]
@@ -108,11 +124,14 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public var capture: String?
     /// false: the user turned confirmations off; the brain never asks.
     public var confirmations: Bool?
+    /// "default" (read each request back) or "full_access" (announce and act).
+    public var permissions: String?
     /// Optional features this client implements: "ax.query", "live", "voice.out".
     public var capabilities: [String]?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
                 capture: CaptureMode = .defaultMode, confirmations: Bool = true,
+                permissions: PermissionMode? = nil,
                 capabilities: [String]? = Freefall.capabilities) {
         self.client = client
         self.displays = displays
@@ -122,6 +141,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.target_app = targetApp
         self.capture = capture.rawValue
         self.confirmations = confirmations ? nil : false
+        self.permissions = permissions?.rawValue
         self.capabilities = capabilities
     }
 }
@@ -415,12 +435,17 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var countdown_s: Double
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
+    /// true: the read-back of a whole request (Permissions: Default).
+    /// nil: one risky command.
+    public var read_back: Bool?
+    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, readBack: Bool? = nil) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
+        self.read_back = readBack
     }
+    public var isReadBack: Bool { read_back == true }
 }
 
 public struct InkDraw: Codable, Equatable, Sendable {

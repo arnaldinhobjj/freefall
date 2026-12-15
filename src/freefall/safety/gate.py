@@ -22,6 +22,12 @@ A low risk score never overrides rules 1-2.
 `confirmations=False` (the user turned confirmations off) turns every
 `confirm` into `allow`; deny rules still apply.
 
+`full_access=True` (the user picked Full access) lifts one deny rule: a
+plain `rm` whose every target is a file or folder the AI itself created in
+this session (an earlier `mkdir` or `touch` it typed into a terminal, of a
+path that did not exist then). System locations stay blocked even then, and
+every other deny rule holds. See `own_delete`.
+
 In dry-run nothing is injected, so `confirm` verdicts are reported as
 "would ask" and the run continues. In live mode the user is asked in the
 terminal and a missing answer counts as "no".
@@ -29,6 +35,7 @@ terminal and a missing answer counts as "no".
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import sys
 import time
@@ -131,6 +138,99 @@ CREDENTIAL_HINTS = re.compile(
 )
 REMOTE_MODES = {"flagged", "always"}
 
+# Full access: what a typed shell line may hold to count as one plain
+# command. No chaining, pipes, redirection, substitution, globs, variables,
+# quotes or escapes: then the words typed are exactly the paths touched.
+SHELL_META = re.compile(r"[;&|<>`$(){}\[\]*?!~'\"\\#\n\r\t]|\.\.")
+# System locations: never deletable, even when the AI made the file there.
+SYSTEM_ROOTS = (
+    "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/var", "/private",
+    "/opt", "/cores", "/dev", "/Volumes", "/boot", "/lib", "/lib64", "/proc", "/sys", "/root",
+    "/snap", "/srv", "/run",
+)
+RM_FLAGS = re.compile(r"-[rRfvd]+|--recursive|--force|--verbose|--dir")
+
+
+def _home() -> str:
+    return os.path.normpath(os.path.expanduser("~"))
+
+
+def _plain_words(text: str) -> list[str] | None:
+    """The words of one plain shell command, or None. A leading `~/` is the
+    home folder; any other `~`, and every shell feature, makes it not plain."""
+    line = text.strip()
+    if not line:
+        return None
+    words = line.split()
+    out = []
+    for w in words:
+        if w == "~" or w.startswith("~/"):
+            w = _home() + w[1:]
+        if SHELL_META.search(w):
+            return None
+        out.append(w)
+    return out
+
+
+def is_system_path(path: str) -> bool:
+    """Outside the user's home folder (or the home folder itself), or inside
+    ~/Library: macOS and app data. /tmp is allowed."""
+    p = os.path.normpath(path)
+    home = _home()
+    if p == home:
+        return True
+    if not p.startswith(home + os.sep):
+        return not p.startswith(("/tmp/", "/private/tmp/"))
+    rel = p[len(home) + 1:]
+    return rel.split(os.sep, 1)[0] in ("Library", ".ssh", ".config", ".zshrc", ".bashrc", ".profile",
+                                       ".zprofile", ".bash_profile", ".gnupg", ".freefall")
+
+
+def created_paths(text: str) -> list[str]:
+    """Paths a plain `mkdir [-p] PATH...` or `touch PATH...` typed text names,
+    absolute (or under ~/) and outside system locations. Empty otherwise."""
+    words = _plain_words(text)
+    if not words or words[0] not in ("mkdir", "touch"):
+        return []
+    paths = []
+    for w in words[1:]:
+        if w.startswith("-"):
+            if words[0] == "mkdir" and w in ("-p", "-v", "-pv", "-vp"):
+                continue
+            return []
+        if not os.path.isabs(w) or is_system_path(w):
+            return []
+        paths.append(os.path.normpath(w))
+    return paths
+
+
+def own_delete(text: str, created: set[str]) -> bool:
+    """True when `text` is one plain `rm` whose every target is a path in
+    `created` (or inside one) and none is a system location."""
+    words = _plain_words(text)
+    if not words or words[0] != "rm" or not created:
+        return False
+    targets = []
+    flags_done = False
+    for w in words[1:]:
+        if not flags_done and w == "--":
+            flags_done = True
+            continue
+        if not flags_done and w.startswith("-"):
+            if not RM_FLAGS.fullmatch(w):
+                return False
+            continue
+        targets.append(w)
+    if not targets:
+        return False
+    for t in targets:
+        if not os.path.isabs(t) or is_system_path(t):
+            return False
+        p = os.path.normpath(t)
+        if not any(p == c or p.startswith(c + os.sep) for c in created):
+            return False
+    return True
+
 
 @dataclass
 class Verdict:
@@ -164,8 +264,19 @@ class SafetyGate:
         confirmations: bool = True,
         frontmost: Callable[[], str | None] | None = None,
         remote: str = "flagged",
+        full_access: bool = False,
+        created: set[str] | None = None,
+        local_files: bool = True,
     ):
         self.decider = decider
+        # Full access: deleting a path the AI created this session is not a
+        # hard deny (own_delete). `created` is shared by the caller so it
+        # outlives one task; `local_files` False (the client is on another
+        # machine) means this process cannot tell what existed: nothing is
+        # recorded and the deny rules hold.
+        self.full_access = full_access
+        self.created = created if created is not None else set()
+        self.local_files = local_files
         # "flagged": ask the remote decider only about actions the offline
         # check flags; "always": every checked action. Anything else is
         # treated as "always", the slower and safer choice.
@@ -194,9 +305,11 @@ class SafetyGate:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops
             # backslashes, which are path separators on Windows.
-            if DENY_TEXT.search(normalize_for_deny(text)) or (
-                    sys.platform == "win32" and WINDOWS_DENY_TEXT.search(text)):
+            if sys.platform == "win32" and WINDOWS_DENY_TEXT.search(text):
                 return Verdict("deny", "dangerous shell text")
+            if DENY_TEXT.search(normalize_for_deny(text)):
+                if not (self.full_access and sys.platform != "win32" and own_delete(text, self.created)):
+                    return Verdict("deny", "dangerous shell text")
             if "\n" in text or "\r" in text:
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
@@ -214,6 +327,15 @@ class SafetyGate:
             if any(c <= keys for c in CONFIRM_COMBOS):
                 return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
         return None
+
+    def record_created(self, text: str) -> None:
+        """Remember paths a typed `mkdir`/`touch` will create: only into a
+        terminal, only on this machine, only paths that do not exist yet."""
+        if not self.local_files or not self.in_terminal():
+            return
+        for p in created_paths(text):
+            if not os.path.lexists(p):
+                self.created.add(p)
 
     def needs_risk_check(self, cmd: Command) -> bool:
         if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") == "mouse":
@@ -317,6 +439,8 @@ class SafetyGate:
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":
+            if cmd.verb in TEXT_VERBS:
+                self.record_created(cmd.args["text"])
             if cmd.verb == "hold":
                 self.held.add(cmd.args["key"])
             elif cmd.verb == "release":

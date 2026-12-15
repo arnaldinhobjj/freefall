@@ -300,6 +300,9 @@ pub struct ConfirmRequest {
     pub cmd_id: Option<String>,
     pub summary: String,
     pub countdown_s: f64,
+    /// true: the read-back of a whole request (permissions "default").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_back: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

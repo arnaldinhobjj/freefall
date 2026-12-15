@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import struct
 import uuid
 from contextlib import AsyncExitStack
@@ -27,6 +28,35 @@ from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+# Permission modes a client picks in session.create (README: Permissions).
+# "default": read each request back and wait for a yes before acting.
+# "full_access": say the request out loud, then act without asking.
+PERMISSIONS = {"default", "full_access"}
+READBACK_S = 30  # how long a read-back waits for the user's answer
+YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "confirm",
+             "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí"}
+NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao"}
+
+
+def is_yes(text):
+    """A short answer that starts with yes (or the like) and holds no "no",
+    "don't", "cancel", "wait"...: "Yes, go ahead" approves, "yeah no" not."""
+    words = re.findall(r"[\w'’]+", text.lower().replace("’", "'"))
+    return bool(words) and len(words) <= 6 and words[0] in YES_WORDS and not NO_WORDS.intersection(words)
+
+
+def _loopback(ws):
+    """True when the client is on this machine (a loopback peer or a pipe)."""
+    import ipaddress
+
+    addr = getattr(ws, "remote_address", None)
+    if not addr:
+        return True  # unix socket or pipe: same machine
+    host = addr[0] if isinstance(addr, (tuple, list)) else addr
+    try:
+        return ipaddress.ip_address(str(host)).is_loopback
+    except ValueError:
+        return str(host).lower() == "localhost"
 
 
 class NoModel:
@@ -85,6 +115,12 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        # session.create `permissions`; None (a client that does not send
+        # it): no read-back and no full-access exceptions, as before.
+        self.permissions = None
+        self.readback = None  # key of the read-back waiting for a yes or no
+        self.created_paths = set()  # full access: paths the AI created (SafetyGate)
+        self.same_machine = ws is None or _loopback(ws)
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -192,6 +228,12 @@ class Session:
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
             self.confirmations = False
+        permissions = data.get("permissions")
+        if permissions is not None and permissions not in PERMISSIONS:
+            raise ValueError("invalid permissions")
+        self.permissions = permissions
+        if permissions == "full_access":
+            self.confirmations = False  # nothing asks; deny rules still hold
         await self.emit(
             "session.created",
             session=self.id,
@@ -264,8 +306,10 @@ class Session:
     async def listen(self, pcm):
         try:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
+            if self.answer_readback(text):
+                return
             if text.strip() and not self.guard_tripped():
-                await self.start(text)
+                await self.start(text, ask=True)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(
@@ -308,8 +352,10 @@ class Session:
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
                 self.audio.clear()
             case "input.text.append":
+                if self.answer_readback(d["text"]):
+                    return
                 self.request_pointer = _point(d.get("pointer"))
-                await self.start(d["text"])
+                await self.start(d["text"], ask=True)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -354,7 +400,7 @@ class Session:
                 ):
                     await self.stop()
                 if event["type"] == "task.activate":
-                    await self.start(self.tasks.get(key).title, key=key)
+                    await self.start(self.tasks.get(key).title, key=key, ask=True)
                 else:
                     self.tasks.done(key)
                     if event["type"] == "task.dismiss":
@@ -445,7 +491,54 @@ class Session:
         if self.stopping or self.job and not self.job.done():
             raise ValueError("busy, stop the active task first")
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None):
+    def answer_readback(self, text):
+        """A spoken or typed answer to the read-back: "yes" (and the like)
+        approves, anything else declines. False when nothing is waiting."""
+        key = self.readback
+        if key is None or key not in self.pending:
+            return False
+        self.resolve(key, is_yes(text))
+        return True
+
+    async def permitted(self, text):
+        """Before a request runs. Default: read it back and wait for a yes
+        (voice, typed text or the overlay button). Full access: say it out
+        loud and go on at once. No permission mode, Dry-run or Guide (they
+        never act): go on."""
+        if self.mode in ("dry-run", "guide"):
+            return True
+        if self.permissions == "full_access":
+            await self.emit("say", text=f"Doing it: {text.strip()[:200]}")
+            return True
+        if self.permissions != "default":
+            return True
+        request = text.strip()[:200]
+        key = "rb_" + uuid.uuid4().hex
+        self.readback = key
+        try:
+            await self.label("Waiting for you")
+            await self.emit("say", text=f"You asked me to {request}. Should I go ahead?")
+            approved = await self.request(
+                key,
+                "confirm.request",
+                READBACK_S,
+                confirm_id=key,
+                cmd_id=None,
+                summary=request,
+                countdown_s=READBACK_S,
+                read_back=True,
+            )
+        finally:
+            self.readback = None
+        if approved is not True:
+            await self.emit("say", text="Okay, I won't.")
+            return False
+        await self.label("Thinking")
+        return True
+
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, ask=False):
+        """ask=True: a request from the user (voice, typed, a task picked
+        from the list), read back or announced per `permissions` first."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -456,7 +549,7 @@ class Session:
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider)
+                return self.start_instant(text, intent, mode, decider, ask=ask)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
@@ -473,7 +566,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.plan(b, t))
+        self.job = asyncio.create_task(self.plan(b, t, ask=ask))
         return self.describe(t)
 
     async def fresh(self):
@@ -482,9 +575,20 @@ class Session:
                 raise ValueError("waiting for a fresh frame")
             self.fresh_after = None
 
-    async def plan(self, b, t):
+    async def not_confirmed(self, t):
+        message = "Not confirmed"
+        self.stopped.add(t.id)
+        self.tasks.note(message, t.id)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    async def plan(self, b, t, ask=False):
         try:
             await self.publish_tasks()
+            if ask and not await self.permitted(t.title):
+                return await self.not_confirmed(t)
             await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
@@ -525,7 +629,7 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None):
+    def start_instant(self, text, intent, mode=None, decider=None, ask=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
@@ -533,7 +637,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, ask=ask))
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -543,9 +647,11 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, ask=False):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
+        if ask and not await self.permitted(t.title):
+            return await self.not_confirmed(t)
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()

@@ -14,6 +14,8 @@ public struct SessionConfig {
     public var captureMode: CaptureMode = .defaultMode
     /// Ask before sending, deleting, paying or entering credentials. Off: never ask.
     public var confirmations = true
+    /// Settings > Safety > Permissions. nil: not sent (older behaviour).
+    public var permissions: PermissionMode? = nil
     public var capture = CaptureOptions()
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
@@ -211,7 +213,8 @@ public final class ClientSession {
     func opened() {
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
-                                   capture: config.captureMode, confirmations: config.confirmations)
+                                   capture: config.captureMode, confirmations: config.confirmations,
+                                   permissions: config.permissions)
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -515,7 +518,10 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
-            o.model.requestConfirm(id: r.confirm_id, summary: r.summary, countdown: min(r.countdown_s, 10))
+            // A read-back is spoken first and answered by voice: give it time.
+            let cap = r.isReadBack ? 30.0 : 10.0
+            let summary = r.isReadBack ? "Go ahead: \(r.summary)?" : r.summary
+            o.model.requestConfirm(id: r.confirm_id, summary: summary, countdown: min(r.countdown_s, cap))
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
