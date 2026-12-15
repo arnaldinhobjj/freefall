@@ -4,11 +4,17 @@ Thanks for helping. A few rules keep this project safe to run on people's machin
 
 ## Setup
 
+Dependencies come from the lock files, pinned with hashes. Install with
+`--require-hashes`, then the brain itself without dependencies:
+
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
-.venv/bin/python -m pytest
+uv pip install --python .venv/bin/python --require-hashes -r requirements-dev.lock
+uv pip install --python .venv/bin/python --no-deps -e .
+.venv/bin/python -m pytest -p no:cacheprovider
 ```
+
+`make test-python` does the same in an existing `.venv`.
 
 ### Windows development
 
@@ -16,8 +22,9 @@ From the checkout in PowerShell:
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements-dev.lock
+.\.venv\Scripts\python.exe -m pip install --no-deps -e .
+.\.venv\Scripts\python.exe -m pytest -p no:cacheprovider
 ```
 
 Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
@@ -50,6 +57,17 @@ crate per OS); every test runs on any OS with fake backends:
 change it first, then the brain and the clients (`make test-protocol`). Layout,
 technology choice and the first tasks per OS: `clients/MONOREPO.md`.
 
+## Before you send a change
+
+| Command | When |
+|---|---|
+| `make test-python` | always: the brain's tests |
+| `make lint` | always: `ruff` and `mypy`, the same checks CI runs |
+| `make lock` | after changing any pin in `pyproject.toml` (needs `uv`); `tests/test_lockfile.py` fails until the lock files match |
+| `make brain-golden` | after changing a Python module that is ported to Rust (`clients/brain`); it re-records the fixtures the Rust parity tests compare against. CI fails if they are out of date |
+| `make test-clients` | after changing anything under `clients/` or `protocol/`; also run `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in `clients/` |
+| `make test-swift` | after changing the app (macOS only) |
+
 ## Style
 
-Python 3.11+, type hints, small modules, plain docstrings that say why. Run `pytest` before sending a change.
+Python 3.11+, type hints, small modules, plain docstrings that say why.

@@ -58,6 +58,24 @@ flowchart LR
     U[You: Esc twice,<br/>mouse or keyboard] -.->|stop or pause| E
 ```
 
+### How the parts fit
+
+One Python brain plans and checks every action; each client captures the screen, reads accessibility and acts on its own OS. They all speak one WebSocket protocol ([`protocol/`](protocol/README.md)).
+
+```mermaid
+flowchart LR
+    subgraph Clients
+        A[macOS app<br/>Swift, app/]
+        W[Windows client<br/>Rust, clients/windows]
+        L[Linux client<br/>Rust, clients/linux]
+    end
+    A <-->|ws://127.0.0.1:8765/v1/session| B
+    W <-->|same protocol| B
+    L <-->|same protocol| B
+    B[Brain<br/>Python, src/freefall<br/>planner, safety gate, voice] <-->|HTTPS| M[Model providers<br/>or a local model]
+    X[Other agents<br/>Claude Code, Codex, Cursor] -->|MCP, stdio or HTTP| C[freefall mcp<br/>brain tools; the app acts] --> B
+```
+
 ## Features
 
 <p align="center">
@@ -317,7 +335,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS | macOS | macOS and Windows |
+| Platforms | macOS (early Windows and Linux command-line clients) | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -402,7 +420,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #63](https://github.com/walidboulanouar/freefall/issues/63).
+**Windows or Linux?** Early. The app is macOS 14 or later. Command-line clients for Windows and Linux, written in Rust, are in [`clients/`](clients/README.md): they use the same brain and safety checks, and their tests run on Windows and Linux in CI, but they have no app or installer yet.
 
 ## Roadmap
 
