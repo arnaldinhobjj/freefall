@@ -90,7 +90,7 @@ class ElementTable:
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""
         parts = []
-        for n, el in list(self.elements.items())[:limit]:
+        for el in list(self.elements.values())[:limit]:
             name, value = element_name(el), el.get("value")
             if not (name or value):
                 continue

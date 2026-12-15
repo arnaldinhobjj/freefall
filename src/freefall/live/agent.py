@@ -24,7 +24,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from ..commands import POINTER, Command, Rejected, parse_line
+from ..commands import POINTER, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
@@ -228,7 +228,7 @@ class LiveAgent:
         ring = self.s.ring
         last_seq, last_sent, prev = 0, -1e9, None
         while True:
-            f = await ring.wait_for(lambda f: f.seq > last_seq, timeout=5)
+            f = await ring.wait_for(lambda f: f.seq > last_seq, timeout=5)  # noqa: B023 (awaited at once)
             if f is None:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)

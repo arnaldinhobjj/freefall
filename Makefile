@@ -2,7 +2,7 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: app app-debug app-stable brain-only open brain doctor demo test test-python test-swift clean help
+.PHONY: app app-debug app-stable brain-only open brain doctor demo test test-python test-swift lint clean help
 
 help:
 	@echo "make app         Python brain + Freefall.app in one go (scripts/install.sh)"
@@ -13,6 +13,7 @@ help:
 	@echo "make demo        safe dry run in the terminal with the scripted demo model (no key)"
 	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts one by itself)"
 	@echo "make test        Python tests and Swift tests"
+	@echo "make lint        ruff and mypy on the Python brain"
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make clean       remove .venv and build output"
 
@@ -51,6 +52,11 @@ test-python: $(PY)
 
 test-swift:
 	app/scripts/test.sh
+
+lint: $(PY)
+	$(PY) -m pip install --quiet --disable-pip-version-check -e '.[lint]' 2>/dev/null || uv pip install --quiet --python $(PY) -e '.[lint]'
+	$(PY) -m ruff check src tests
+	$(PY) -m mypy
 
 clean:
 	rm -rf .venv app/build app/.build
