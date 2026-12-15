@@ -40,7 +40,8 @@ fn found(r: &Regex, s: &str) -> bool {
 
 pub static DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"(?i)(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|",
+        // rm -rf / -fr, also after other flags (rm -v -rf)
+        r"(?i)(rm\s+(?:-\S+\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|",
         // rm with -r and -f as separate or long flags: rm -r -f, rm --recursive --force
         r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\b|",
         r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\b|",
