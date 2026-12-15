@@ -14,21 +14,51 @@ use std::sync::LazyLock;
 use fancy_regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::elements::ElementTable;
 use crate::Platform;
+use crate::elements::ElementTable;
 use crate::keys::{is_modifier, normalize_key_for, parse_combo_for};
 use crate::py::{ascii_digits, clen, is_printable, py_round, repr, split_ws, strip, take};
 
 pub const INK_VERBS: &[&str] = &["circle", "arrow", "highlight", "clear"];
 pub const VERBS: &[&str] = &[
-    "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait", "inspect", "say",
-    "done", "task", "note", "point", "focus", "open", "ink", "circle", "arrow", "highlight", "clear",
+    "move",
+    "click",
+    "double",
+    "drag",
+    "scroll",
+    "type",
+    "press",
+    "hold",
+    "release",
+    "wait",
+    "inspect",
+    "say",
+    "done",
+    "task",
+    "note",
+    "point",
+    "focus",
+    "open",
+    "ink",
+    "circle",
+    "arrow",
+    "highlight",
+    "clear",
 ];
 pub const VERB_ALIASES: &[(&str, &str)] = &[
-    ("doubleclick", "double"), ("double_click", "double"), ("dblclick", "double"),
-    ("rightclick", "click"), ("right_click", "click"), ("mouse_move", "move"), ("hover", "move"),
-    ("key", "press"), ("hotkey", "press"), ("keypress", "press"), ("sleep", "wait"),
-    ("finish", "done"), ("write", "type"),
+    ("doubleclick", "double"),
+    ("double_click", "double"),
+    ("dblclick", "double"),
+    ("rightclick", "click"),
+    ("right_click", "click"),
+    ("mouse_move", "move"),
+    ("hover", "move"),
+    ("key", "press"),
+    ("hotkey", "press"),
+    ("keypress", "press"),
+    ("sleep", "wait"),
+    ("finish", "done"),
+    ("write", "type"),
 ];
 /// Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`, `focus #N`).
 pub const ELEMENT_VERBS: &[&str] = &["el_press", "el_type", "el_focus"];
@@ -342,7 +372,12 @@ impl Ctx<'_> {
 }
 
 fn element_line(
-    verb: &str, verb_raw: &str, verb_word: &str, rest: &str, cx: &Ctx, elements: Option<&ElementTable>,
+    verb: &str,
+    verb_raw: &str,
+    verb_word: &str,
+    rest: &str,
+    cx: &Ctx,
+    elements: Option<&ElementTable>,
 ) -> Option<Parsed> {
     let Some(m) = ELEMENT.captures(rest).ok().flatten() else {
         return if upper_first(verb_word) { None } else { cx.bad(format!("{verb} needs #N (an element id from the table)")) };
@@ -464,7 +499,11 @@ fn ink_line(verb: &str, rest: &str, cx: &Ctx, in_bounds: &dyn Fn(i64, i64) -> bo
 /// `elements`: the element table the model was shown this turn. Without it,
 /// element lines are rejected so the model falls back to coordinates.
 pub fn parse_line(
-    line: &str, width: Option<i64>, height: Option<i64>, index: usize, elements: Option<&ElementTable>,
+    line: &str,
+    width: Option<i64>,
+    height: Option<i64>,
+    index: usize,
+    elements: Option<&ElementTable>,
 ) -> Option<Parsed> {
     parse_line_for(line, width, height, index, elements, Platform::current())
 }
@@ -472,7 +511,11 @@ pub fn parse_line(
 /// [`parse_line`] with a platform's key names (on Windows `delete` is
 /// forward delete).
 pub fn parse_line_for(
-    line: &str, width: Option<i64>, height: Option<i64>, index: usize, elements: Option<&ElementTable>,
+    line: &str,
+    width: Option<i64>,
+    height: Option<i64>,
+    index: usize,
+    elements: Option<&ElementTable>,
     platform: Platform,
 ) -> Option<Parsed> {
     let s = clean(line);
@@ -610,7 +653,11 @@ pub fn parse_line_for(
             if tokens.is_empty() {
                 return cx.bad("press needs KEY[+KEY]");
             }
-            let combo = if rest.contains('+') { parse_combo_for(&rest.replace(' ', ""), platform) } else { parse_combo_for(tokens[0], platform) };
+            let combo = if rest.contains('+') {
+                parse_combo_for(&rest.replace(' ', ""), platform)
+            } else {
+                parse_combo_for(tokens[0], platform)
+            };
             let Some(combo) = combo else { return cx.bad(format!("unknown key in {}", repr(&rest))) };
             cx.ok("press", json!({"keys": combo}))
         }
@@ -771,11 +818,26 @@ pub struct LineParser<'e> {
 
 impl<'e> LineParser<'e> {
     pub fn new(width: Option<i64>, height: Option<i64>) -> Self {
-        LineParser { width, height, buffer: String::new(), count: 0, in_fence: false, prose: Vec::new(), space: Space::Pixels, elements: None, platform: Platform::current() }
+        LineParser {
+            width,
+            height,
+            buffer: String::new(),
+            count: 0,
+            in_fence: false,
+            prose: Vec::new(),
+            space: Space::Pixels,
+            elements: None,
+            platform: Platform::current(),
+        }
     }
 
     /// A parser for `space`. The grid needs the frame size to convert.
-    pub fn with_space(width: Option<i64>, height: Option<i64>, space: Space, elements: Option<&'e ElementTable>) -> Result<Self, String> {
+    pub fn with_space(
+        width: Option<i64>,
+        height: Option<i64>,
+        space: Space,
+        elements: Option<&'e ElementTable>,
+    ) -> Result<Self, String> {
         if space == Space::Norm1000 && !(width.is_some_and(|w| w > 0) && height.is_some_and(|h| h > 0)) {
             let f = |v: Option<i64>| v.map_or("None".to_string(), |v| v.to_string());
             return Err(format!("norm1000 needs the frame width and height, got {}x{}", f(width), f(height)));
@@ -837,7 +899,13 @@ impl<'e> LineParser<'e> {
     }
 }
 
-pub fn parse_all(text: &str, width: Option<i64>, height: Option<i64>, space: Space, elements: Option<&ElementTable>) -> Result<Vec<Parsed>, String> {
+pub fn parse_all(
+    text: &str,
+    width: Option<i64>,
+    height: Option<i64>,
+    space: Space,
+    elements: Option<&ElementTable>,
+) -> Result<Vec<Parsed>, String> {
     let mut p = LineParser::with_space(width, height, space, elements)?;
     let mut out = p.feed(text);
     out.extend(p.flush());

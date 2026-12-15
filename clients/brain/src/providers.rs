@@ -353,12 +353,8 @@ pub fn default_thinking(model: &str) -> Option<Value> {
     if !model.contains("flash") {
         return None;
     }
-    let major = GEMINI_MAJOR
-        .captures(model)
-        .ok()
-        .flatten()
-        .and_then(|m| crate::py::ascii_digits(&m[1]).parse::<u64>().ok())
-        .unwrap_or(2);
+    let major =
+        GEMINI_MAJOR.captures(model).ok().flatten().and_then(|m| crate::py::ascii_digits(&m[1]).parse::<u64>().ok()).unwrap_or(2);
     Some(if major < 3 { json!({"thinkingBudget": 0}) } else { json!({"thinkingLevel": "minimal"}) })
 }
 
@@ -831,7 +827,12 @@ impl Http {
         split_url(url).map(|p| p.host).unwrap_or_default()
     }
 
-    fn post(&self, url: &str, headers: &[(&str, &str)], payload: &Value) -> Result<ureq::http::Response<ureq::Body>, ProviderError> {
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        payload: &Value,
+    ) -> Result<ureq::http::Response<ureq::Body>, ProviderError> {
         let mut req = self.agent_for(url).post(url);
         for (k, v) in headers {
             req = req.header(*k, *v);
@@ -845,7 +846,11 @@ impl Http {
     /// POST `payload` and hand each SSE `data:` JSON object to `on_event` as
     /// it arrives. Returns whether the body ended with `data: [DONE]`.
     pub fn sse_json(
-        &self, url: &str, headers: &[(&str, &str)], payload: &Value, timing: Option<&mut StreamTiming>,
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        payload: &Value,
+        timing: Option<&mut StreamTiming>,
         on_event: &mut dyn FnMut(Map<String, Value>) -> Result<Flow, ProviderError>,
     ) -> Result<bool, ProviderError> {
         let resp = self.post(url, headers, payload)?;
@@ -891,7 +896,13 @@ impl Http {
     }
 
     /// POST raw bytes; the status and body come back whatever the status.
-    pub fn post_bytes(&self, url: &str, headers: &[(&str, &str)], content_type: &str, body: &[u8]) -> Result<(u16, Vec<u8>), ProviderError> {
+    pub fn post_bytes(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<(u16, Vec<u8>), ProviderError> {
         let mut req = self.agent_for(url).post(url);
         for (k, v) in headers {
             req = req.header(*k, *v);
@@ -930,7 +941,11 @@ pub trait Provider {
     fn coordinate_space(&self) -> Space;
     fn timing(&self) -> &StreamTiming;
     fn stream(
-        &mut self, messages: &[Message], images: &[&Frame], max_tokens: u32, on_text: &mut dyn FnMut(&str) -> Flow,
+        &mut self,
+        messages: &[Message],
+        images: &[&Frame],
+        max_tokens: u32,
+        on_text: &mut dyn FnMut(&str) -> Flow,
     ) -> Result<(), ProviderError>;
 }
 
@@ -982,20 +997,21 @@ pub fn get_provider(spec: &str, config: &ProviderConfig, http: Http) -> Result<H
     if model.is_empty() {
         return Err(format!("provider spec {} needs a model, e.g. {vendor}:<model>", crate::py::repr(spec)));
     }
-    let mk = |kind, key_vendor: &str, url_vendor: &str, name_vendor: &str, model: String, space| -> Result<HttpProvider, String> {
-        Ok(HttpProvider {
-            kind,
-            vendor: name_vendor.to_string(),
-            name: format!("{name_vendor}:{model}"),
-            model,
-            key: config.api_key(key_vendor),
-            base_url: config.base_url(url_vendor)?,
-            space,
-            thinking: None,
-            timing: StreamTiming::default(),
-            http: http.clone(),
-        })
-    };
+    let mk =
+        |kind, key_vendor: &str, url_vendor: &str, name_vendor: &str, model: String, space| -> Result<HttpProvider, String> {
+            Ok(HttpProvider {
+                kind,
+                vendor: name_vendor.to_string(),
+                name: format!("{name_vendor}:{model}"),
+                model,
+                key: config.api_key(key_vendor),
+                base_url: config.base_url(url_vendor)?,
+                space,
+                thinking: None,
+                timing: StreamTiming::default(),
+                http: http.clone(),
+            })
+        };
     match *module {
         "openai_responses" => {
             let mut p = mk(Kind::Responses, "openai", "openai", "openai", model, Space::Pixels)?;
@@ -1035,7 +1051,9 @@ impl HttpProvider {
                 h
             }
             Kind::OpenRouter => {
-                let k = key.filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new("no OpenRouter API key (set OPENROUTER_API_KEY)"))?;
+                let k = key
+                    .filter(|k| !k.is_empty())
+                    .ok_or_else(|| ProviderError::new("no OpenRouter API key (set OPENROUTER_API_KEY)"))?;
                 vec![
                     ("content-type".into(), "application/json".into()),
                     ("authorization".into(), format!("Bearer {k}")),
@@ -1043,7 +1061,9 @@ impl HttpProvider {
                 ]
             }
             Kind::Anthropic => {
-                let k = key.filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new("no Anthropic API key (set ANTHROPIC_API_KEY)"))?;
+                let k = key
+                    .filter(|k| !k.is_empty())
+                    .ok_or_else(|| ProviderError::new("no Anthropic API key (set ANTHROPIC_API_KEY)"))?;
                 vec![
                     ("x-api-key".into(), k),
                     ("anthropic-version".into(), ANTHROPIC_VERSION.into()),
@@ -1051,11 +1071,13 @@ impl HttpProvider {
                 ]
             }
             Kind::Gemini => {
-                let k = key.filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new("no Gemini API key (set GEMINI_API_KEY)"))?;
+                let k =
+                    key.filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new("no Gemini API key (set GEMINI_API_KEY)"))?;
                 vec![("x-goog-api-key".into(), k), ("content-type".into(), "application/json".into())]
             }
             Kind::Responses => {
-                let k = key.filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new("no OpenAI API key (set OPENAI_API_KEY)"))?;
+                let k =
+                    key.filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new("no OpenAI API key (set OPENAI_API_KEY)"))?;
                 vec![("authorization".into(), format!("Bearer {k}"))]
             }
         })
@@ -1064,14 +1086,24 @@ impl HttpProvider {
     /// The request URL and body this provider would send.
     pub fn request(&self, messages: &[Message], images: &[&Frame], max_tokens: u32) -> (String, Value) {
         match self.kind {
-            Kind::Chat => (format!("{}/chat/completions", self.base_url), openai_compatible_payload(&self.model, messages, images, max_tokens)),
-            Kind::OpenRouter => (format!("{}/chat/completions", self.base_url), openrouter_payload(&self.model, messages, images, max_tokens)),
-            Kind::Anthropic => (format!("{}/messages", self.base_url), anthropic_payload(&self.model, messages, images, max_tokens)),
+            Kind::Chat => (
+                format!("{}/chat/completions", self.base_url),
+                openai_compatible_payload(&self.model, messages, images, max_tokens),
+            ),
+            Kind::OpenRouter => {
+                (format!("{}/chat/completions", self.base_url), openrouter_payload(&self.model, messages, images, max_tokens))
+            }
+            Kind::Anthropic => {
+                (format!("{}/messages", self.base_url), anthropic_payload(&self.model, messages, images, max_tokens))
+            }
             Kind::Gemini => (
                 format!("{}/models/{}:streamGenerateContent?alt=sse", self.base_url, self.model),
                 gemini_payload(messages, images, max_tokens, self.thinking.as_ref()),
             ),
-            Kind::Responses => (format!("{}/responses", self.base_url.trim_end_matches('/')), responses_payload(&self.model, messages, images, max_tokens)),
+            Kind::Responses => (
+                format!("{}/responses", self.base_url.trim_end_matches('/')),
+                responses_payload(&self.model, messages, images, max_tokens),
+            ),
         }
     }
 
@@ -1085,7 +1117,11 @@ impl HttpProvider {
     }
 
     fn once(
-        &mut self, messages: &[Message], images: &[&Frame], max_tokens: u32, on_text: &mut dyn FnMut(&str) -> Flow,
+        &mut self,
+        messages: &[Message],
+        images: &[&Frame],
+        max_tokens: u32,
+        on_text: &mut dyn FnMut(&str) -> Flow,
         yielded: &mut bool,
     ) -> Result<(), ProviderError> {
         if self.kind == Kind::Chat && self.base_url.is_empty() {
@@ -1167,7 +1203,11 @@ impl Provider for HttpProvider {
     }
 
     fn stream(
-        &mut self, messages: &[Message], images: &[&Frame], max_tokens: u32, on_text: &mut dyn FnMut(&str) -> Flow,
+        &mut self,
+        messages: &[Message],
+        images: &[&Frame],
+        max_tokens: u32,
+        on_text: &mut dyn FnMut(&str) -> Flow,
     ) -> Result<(), ProviderError> {
         loop {
             let mut yielded = false;

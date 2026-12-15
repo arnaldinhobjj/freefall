@@ -144,8 +144,5 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         posted: input.posted.clone(),
         alive: probe.alive.clone(),
     };
-    (
-        Backends { capture: Box::new(capture), ax: Box::new(ax), input: Box::new(input), probe: Box::new(probe) },
-        handles,
-    )
+    (Backends { capture: Box::new(capture), ax: Box::new(ax), input: Box::new(input), probe: Box::new(probe) }, handles)
 }

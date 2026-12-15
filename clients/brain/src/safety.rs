@@ -73,9 +73,29 @@ pub static WINDOWS_DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Apps whose typed text runs as shell commands when Return is pressed.
 pub const TERMINAL_APPS: &[&str] = &[
-    "terminal", "iterm", "iterm2", "warp", "alacritty", "kitty", "wezterm", "ghostty", "hyper", "tabby", "rio",
-    "windows terminal", "windowsterminal", "command prompt", "cmd", "powershell", "pwsh", "windows powershell",
-    "conhost", "gnome-terminal", "konsole", "xterm", "tilix",
+    "terminal",
+    "iterm",
+    "iterm2",
+    "warp",
+    "alacritty",
+    "kitty",
+    "wezterm",
+    "ghostty",
+    "hyper",
+    "tabby",
+    "rio",
+    "windows terminal",
+    "windowsterminal",
+    "command prompt",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "windows powershell",
+    "conhost",
+    "gnome-terminal",
+    "konsole",
+    "xterm",
+    "tilix",
 ];
 pub const RETURN_KEYS: &[&str] = &["return", "enter"];
 
@@ -94,15 +114,41 @@ pub const CONFIRM_COMBOS: &[&[&str]] = &[&["cmd", "delete"], &["cmd", "shift", "
 pub const SAFE_KEYS: &[&str] = &["up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end", "space"];
 /// Navigation / clipboard / view combos that cannot send, delete or buy anything.
 pub const SAFE_COMBOS: &[&[&str]] = &[
-    &["cmd", "l"], &["cmd", "t"], &["cmd", "f"], &["cmd", "c"], &["cmd", "a"], &["cmd", "z"],
-    &["cmd", "space"], &["cmd", "tab"], &["cmd", "shift", "t"], &["cmd", "r"], &["cmd", "["], &["cmd", "]"],
-    &["cmd", "="], &["cmd", "+"], &["cmd", "-"], &["shift", "tab"], &["cmd", "shift", "tab"], &["control", "tab"],
+    &["cmd", "l"],
+    &["cmd", "t"],
+    &["cmd", "f"],
+    &["cmd", "c"],
+    &["cmd", "a"],
+    &["cmd", "z"],
+    &["cmd", "space"],
+    &["cmd", "tab"],
+    &["cmd", "shift", "t"],
+    &["cmd", "r"],
+    &["cmd", "["],
+    &["cmd", "]"],
+    &["cmd", "="],
+    &["cmd", "+"],
+    &["cmd", "-"],
+    &["shift", "tab"],
+    &["cmd", "shift", "tab"],
+    &["control", "tab"],
     &["control", "shift", "tab"],
 ];
 pub const WINDOWS_SAFE_COMBOS: &[&[&str]] = &[
-    &["control", "l"], &["control", "t"], &["control", "f"], &["control", "c"], &["control", "a"],
-    &["control", "z"], &["control", "r"], &["control", "tab"], &["control", "="], &["control", "+"],
-    &["control", "-"], &["shift", "tab"], &["option", "tab"], &["control", "shift", "tab"],
+    &["control", "l"],
+    &["control", "t"],
+    &["control", "f"],
+    &["control", "c"],
+    &["control", "a"],
+    &["control", "z"],
+    &["control", "r"],
+    &["control", "tab"],
+    &["control", "="],
+    &["control", "+"],
+    &["control", "-"],
+    &["shift", "tab"],
+    &["option", "tab"],
+    &["control", "shift", "tab"],
     &["control", "shift", "t"],
 ];
 pub const CHECK_VERBS: &[&str] = &["click", "double", "drag", "type", "press", "el_press", "el_type", "open"];
@@ -111,7 +157,9 @@ pub const TEXT_VERBS: &[&str] = &["type", "el_type"];
 /// Sign-in and card details: words the remote decider must see even though
 /// the offline risk score leaves them out.
 pub static CREDENTIAL_HINTS: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b(log\s*-?\s*in|sign\s*-?\s*in|sign\s*-?\s*up|account|secure|2fa|otp|one-time|verification\s+code|security\s+code|card|cvv|cvc|iban|bank|pin)\b")
+    re(
+        r"(?i)\b(log\s*-?\s*in|sign\s*-?\s*in|sign\s*-?\s*up|account|secure|2fa|otp|one-time|verification\s+code|security\s+code|card|cvv|cvc|iban|bank|pin)\b",
+    )
 });
 static IFS: LazyLock<Regex> = LazyLock::new(|| re(r"\$\{IFS\}|\$IFS"));
 static BACKSLASH_WORD: LazyLock<Regex> = LazyLock::new(|| re(r"\\(?=[A-Za-z0-9])"));

@@ -23,10 +23,10 @@ use std::sync::LazyLock;
 use fancy_regex::Regex;
 use serde_json::{Map, Value};
 
+use crate::Platform;
 use crate::commands::{MAX_TYPE_CHARS, element_name, quote};
 use crate::elements::{ACTIONABLE, ElementTable};
 use crate::keys::parse_combo;
-use crate::Platform;
 use crate::py::{clen, is_printable, py_round, split_ws, strip};
 
 pub const REPEAT_WINDOW_S: f64 = 15.0;
@@ -50,7 +50,9 @@ static POLITE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+"));
 static PLEASE_END: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+please$"));
 static SCROLL: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$")
+    re(
+        r"(?i)^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
+    )
 });
 static TAB: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$"));
 static ZOOM: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^zoom\s+(in|out)$"));
@@ -58,9 +60,8 @@ static CLICK: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$"));
 static NAMED: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:click|press|tap|hit)\s+(?:on\s+)?(.+)$"));
 /// A role word after the name: "click the Save button".
-static ROLE_WORD: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\s+(button|link|tab|checkbox|check\s+box|menu\s+item|menu|item|icon|field|switch|toggle)$")
-});
+static ROLE_WORD: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)\s+(button|link|tab|checkbox|check\s+box|menu\s+item|menu|item|icon|field|switch|toggle)$"));
 static NAME_ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the|a|an)\s+"));
 static NAME_PUNCT: LazyLock<Regex> = LazyLock::new(|| re(r"[,;!?\n]"));
 pub const ROLE_HINTS: &[(&str, &[&str])] = &[
@@ -77,7 +78,9 @@ pub const ROLE_HINTS: &[(&str, &[&str])] = &[
 ];
 pub const MAX_NAME_WORDS: usize = 6;
 static REPEAT: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$")
+    re(
+        r"(?i)^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
+    )
 });
 static OPEN_THE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the|my)\s+"));
 static OPEN_APP: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+(app|application)$"));
@@ -118,7 +121,18 @@ pub struct Intent {
 
 impl Intent {
     fn new(kind: &str) -> Self {
-        Intent { kind: kind.into(), text: String::new(), role: String::new(), element: 0, keys: Vec::new(), dx: 0, dy: 0, button: "left".into(), count: 1, scale: 1.0 }
+        Intent {
+            kind: kind.into(),
+            text: String::new(),
+            role: String::new(),
+            element: 0,
+            keys: Vec::new(),
+            dx: 0,
+            dy: 0,
+            button: "left".into(),
+            count: 1,
+            scale: 1.0,
+        }
     }
 }
 
@@ -145,12 +159,7 @@ fn quoted(s: &str) -> Option<String> {
 ///
 /// `last_scroll` is (time, dx, dy) of the last scroll that ran in this
 /// session; "again" and "a little more" match only within 15 s of it.
-pub fn match_text(
-    text: &str,
-    last_scroll: Option<(f64, i64, i64)>,
-    now: Option<f64>,
-    platform: Platform,
-) -> Option<Intent> {
+pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<f64>, platform: Platform) -> Option<Intent> {
     if strip(text).contains('\n') || clen(text) > MAX_TYPE_CHARS + 16 {
         return None;
     }
@@ -207,7 +216,13 @@ pub fn match_text(
             }
         } else if let Some(w) = m.get(3) {
             let w = w.as_str();
-            notches = if w.contains("lot") { 8 } else if w == "more" { DEFAULT_NOTCHES } else { 1 };
+            notches = if w.contains("lot") {
+                8
+            } else if w == "more" {
+                DEFAULT_NOTCHES
+            } else {
+                1
+            };
         }
         return Some(Intent { dy: sign * notches * NOTCH_PX, ..Intent::new("scroll") });
     }
@@ -376,7 +391,12 @@ pub fn plan(intent: &Intent, width: i64, height: i64, pointer: Option<(i64, i64)
 /// meta; a whole-display frame maps through its display (from
 /// `session.create`: `origin`, `width_pt`, `height_pt`) found by `meta.display`.
 pub fn pointer_in_frame(
-    gx: f64, gy: f64, width: i64, height: i64, meta: &Map<String, Value>, displays: &Map<String, Value>,
+    gx: f64,
+    gy: f64,
+    width: i64,
+    height: i64,
+    meta: &Map<String, Value>,
+    displays: &Map<String, Value>,
 ) -> Option<(i64, i64)> {
     if !(gx.is_finite() && gy.is_finite()) {
         return None;

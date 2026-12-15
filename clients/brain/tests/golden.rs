@@ -38,9 +38,7 @@ fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => (x.as_f64().unwrap() - y.as_f64().unwrap()).abs() < 1e-9,
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b)),
-        (Value::Object(x), Value::Object(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
-        }
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w))),
         _ => a == b,
     }
 }
@@ -67,7 +65,14 @@ fn parse_line_matches_python() {
     let mut bad = Vec::new();
     for c in cases("parse") {
         let els = if c["elements"].as_bool().unwrap() { Some(&t) } else { None };
-        let got = parsed_json(commands::parse_line_for(c["line"].as_str().unwrap(), c["width"].as_i64(), c["height"].as_i64(), 3, els, platform(&c["platform"])));
+        let got = parsed_json(commands::parse_line_for(
+            c["line"].as_str().unwrap(),
+            c["width"].as_i64(),
+            c["height"].as_i64(),
+            3,
+            els,
+            platform(&c["platform"]),
+        ));
         if !same(&got, &c["out"]) {
             bad.push(format!("{:?}\n  python: {}\n  rust:   {}", c["line"], c["out"], got));
         }
@@ -99,7 +104,9 @@ fn safety_gate_matches_python() {
     let mut bad = Vec::new();
     for c in cases("safety") {
         let line = c["line"].as_str().unwrap();
-        let Some(Parsed::Command(cmd)) = commands::parse_line_for(line, Some(1280), Some(800), 0, Some(&t), platform(&c["platform"])) else {
+        let Some(Parsed::Command(cmd)) =
+            commands::parse_line_for(line, Some(1280), Some(800), 0, Some(&t), platform(&c["platform"]))
+        else {
             bad.push(format!("{line:?}: Rust did not parse a command"));
             continue;
         };
@@ -118,7 +125,10 @@ fn safety_gate_matches_python() {
         let got = json!({"rule": rule, "needs": gate.needs_risk_check(&cmd), "flagged": gate.flagged(&cmd, q), "assess": assess});
         let want = json!({"rule": c["rule"], "needs": c["needs"], "flagged": c["flagged"], "assess": c["assess"]});
         if !same(&got, &want) {
-            bad.push(format!("{line:?} front={:?} ctx={ctx:?} {:?}\n  python: {want}\n  rust:   {got}", c["frontmost"], c["platform"]));
+            bad.push(format!(
+                "{line:?} front={:?} ctx={ctx:?} {:?}\n  python: {want}\n  rust:   {got}",
+                c["frontmost"], c["platform"]
+            ));
         }
     }
     report("SafetyGate", cases("safety").len(), bad);

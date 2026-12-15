@@ -171,8 +171,13 @@ fn provider_streams_match_python() {
 
 #[test]
 fn stopping_a_stream_early_ends_the_request() {
-    let port = serve(200, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n".into());
-    let config = ProviderConfig { base_urls: vec![("ollama".into(), format!("http://127.0.0.1:{port}/v1"))], ..Default::default() };
+    let port = serve(
+        200,
+        "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n"
+            .into(),
+    );
+    let config =
+        ProviderConfig { base_urls: vec![("ollama".into(), format!("http://127.0.0.1:{port}/v1"))], ..Default::default() };
     let mut p = providers::get_provider("ollama:m", &config, Http::default()).unwrap();
     let mut seen = Vec::new();
     p.stream(&[Message::new("user", "go")], &[], 50, &mut |t| {
@@ -192,7 +197,8 @@ fn unported_vendors_and_missing_keys_are_refused() {
     let mut p = providers::get_provider("anthropic:claude", &config, Http::default()).unwrap();
     let err = p.stream(&[Message::new("user", "go")], &[], 5, &mut |_| Flow::Continue).unwrap_err();
     assert_eq!(err.0, "no Anthropic API key (set ANTHROPIC_API_KEY)");
-    let config = ProviderConfig { env: vec![("FREEFALL_OLLAMA_BASE_URL".into(), "http://10.1.1.1/v1".into())], ..Default::default() };
+    let config =
+        ProviderConfig { env: vec![("FREEFALL_OLLAMA_BASE_URL".into(), "http://10.1.1.1/v1".into())], ..Default::default() };
     assert!(providers::get_provider("ollama:m", &config, Http::default()).err().unwrap().contains("cleartext"));
 }
 
@@ -348,7 +354,10 @@ fn transcription_requests_reach_the_server() {
     let port = serve(200, "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" open mail \"}]}}]}".into());
     let config = ProviderConfig {
         env: vec![("GEMINI_API_KEY".into(), "k".into()), ("OPENAI_API_KEY".into(), "k".into())],
-        base_urls: vec![("gemini".into(), format!("http://127.0.0.1:{port}/v1")), ("openai".into(), format!("http://127.0.0.1:{port}/v1"))],
+        base_urls: vec![
+            ("gemini".into(), format!("http://127.0.0.1:{port}/v1")),
+            ("openai".into(), format!("http://127.0.0.1:{port}/v1")),
+        ],
         ..Default::default()
     };
     let mut stt = voice::make_stt("gemini:", &config, Http::default()).unwrap();
@@ -364,17 +373,18 @@ fn transcription_requests_reach_the_server() {
     assert_eq!(stt.transcribe(&[0, 0, 1, 0], 16000).unwrap(), "hi there");
     // A local server needs no key; a cloud one still does.
     let port = serve(200, "{\"text\": \" open mail \"}".into());
-    let config = ProviderConfig {
-        base_urls: vec![("ollama".into(), format!("http://127.0.0.1:{port}/v1"))],
-        ..Default::default()
-    };
+    let config =
+        ProviderConfig { base_urls: vec![("ollama".into(), format!("http://127.0.0.1:{port}/v1"))], ..Default::default() };
     let mut stt = voice::make_stt("ollama:gemma4:e2b", &config, Http::default()).unwrap();
     assert_eq!(stt.name(), "ollama:gemma4:e2b");
     assert_eq!(stt.transcribe(&[0, 0, 1, 0], 16000).unwrap(), "open mail");
     let mut stt = voice::make_stt("openai:gpt-4o-mini-transcribe", &ProviderConfig::default(), Http::default()).unwrap();
     assert!(stt.transcribe(&[0, 0], 16000).unwrap_err().to_string().contains("no API key"));
     let form = voice::transcription_form("m", b"WAV", "B");
-    assert!(String::from_utf8_lossy(&form).contains("name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\nWAV\r\n--B--"));
+    assert!(
+        String::from_utf8_lossy(&form)
+            .contains("name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\nWAV\r\n--B--")
+    );
 }
 
 #[test]

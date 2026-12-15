@@ -73,8 +73,7 @@ pub fn remember_env(name: &str) {
 }
 
 fn secret_env_names(env: &[(String, String)]) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> =
-        DEFAULT_KEY_ENVS.iter().flat_map(|(_, v)| v.iter().map(|s| s.to_string())).collect();
+    let mut names: BTreeSet<String> = DEFAULT_KEY_ENVS.iter().flat_map(|(_, v)| v.iter().map(|s| s.to_string())).collect();
     names.extend(EXTRA_ENVS.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned());
     names.extend(env.iter().map(|(k, _)| k).filter(|k| SECRET_SUFFIXES.iter().any(|s| k.to_uppercase().ends_with(s))).cloned());
     names
@@ -89,11 +88,8 @@ fn by_length_desc(values: BTreeSet<String>) -> Vec<String> {
 /// Values of every key env var set in `env`, longest first.
 pub fn configured_secrets_in(env: &[(String, String)]) -> Vec<String> {
     let names = secret_env_names(env);
-    let values: BTreeSet<String> = env
-        .iter()
-        .filter(|(k, v)| names.contains(k) && v.chars().count() >= MIN_SECRET_LEN)
-        .map(|(_, v)| v.clone())
-        .collect();
+    let values: BTreeSet<String> =
+        env.iter().filter(|(k, v)| names.contains(k) && v.chars().count() >= MIN_SECRET_LEN).map(|(_, v)| v.clone()).collect();
     by_length_desc(values)
 }
 
