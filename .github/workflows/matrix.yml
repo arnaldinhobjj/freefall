@@ -1,4 +1,5 @@
-# The brain's Python tests on macOS, Windows and Linux, and the Windows and
+# The brain's Python tests on macOS, Windows and Linux (and every supported
+# Python on Linux), ruff and mypy, and the Windows and
 # Linux clients (Rust) with the protocol spec and an end-to-end run against the
 # real brain with the scripted fake model. No secrets, read-only token, no
 # pull_request_target. Actions are pinned by commit.
@@ -23,16 +24,40 @@ env:
 
 jobs:
   brain:
-    name: Brain tests (${{ matrix.os }})
+    name: Brain tests (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    # Windows and Linux report but do not block until the Windows control
-    # channel and test helpers land (public PR 41); then drop this line.
-    continue-on-error: ${{ matrix.os != 'macos-latest' }}
+    # Windows reports but does not block until the Windows control channel
+    # and test helpers land (public PR 41); then drop this line. macOS and
+    # Linux block.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
+        python: ["3.12"]
+        # Every Python version pyproject.toml allows (>=3.11), on the cheapest runner.
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+          - os: ubuntu-latest
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the brain (pinned dependencies)
+        run: python -m pip install --disable-pip-version-check -e ".[dev]"
+      - name: Python tests
+        run: python -m pytest -p no:cacheprovider
+
+  lint:
+    name: Lint and type check (ruff, mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -40,10 +65,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install the brain (pinned dependencies)
-        run: python -m pip install --disable-pip-version-check -e ".[dev]"
-      - name: Python tests
-        run: python -m pytest -p no:cacheprovider
+      - name: Install the brain and the lint tools (pinned)
+        run: python -m pip install --disable-pip-version-check -e ".[lint]"
+      - name: ruff
+        run: python -m ruff check src tests
+      - name: mypy
+        run: python -m mypy
 
   clients:
     name: Clients and protocol (${{ matrix.os }})
