@@ -3,7 +3,7 @@
     open <app or folder>       -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     next tab | previous tab    -> press control+tab | press control+shift+tab
-    zoom in | zoom out         -> press cmd+= | press cmd+-
+    zoom in | zoom out         -> press cmd+= | press cmd+-  (control on Windows)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     click|press|tap <name> [button]      -> press #N, when exactly one element
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
@@ -166,7 +167,9 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
 
     m = _ZOOM.match(low)
     if m:
-        return Intent("press", keys=("cmd", "=") if m.group(1) == "in" else ("cmd", "-"))
+        # Win+= / Win+- would drive the Windows Magnifier, not the app.
+        mod = "control" if sys.platform == "win32" else "cmd"
+        return Intent("press", keys=(mod, "=") if m.group(1) == "in" else (mod, "-"))
 
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
@@ -174,9 +177,9 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         words = chord.replace("+", " ").split()
         if not words or len(words) > 5:
             return None
-        keys = parse_combo("+".join(words))
-        if keys is not None:
-            return Intent("press", keys=tuple(keys))
+        combo = parse_combo("+".join(words))
+        if combo is not None:
+            return Intent("press", keys=tuple(combo))
 
     m = _CLICK.match(low)
     if m:

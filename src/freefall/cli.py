@@ -9,6 +9,7 @@ import sys
 import time
 from contextlib import aclosing
 from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .config import Config, ConfigError, load_config, split_spec
@@ -75,9 +76,9 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
     """Windows has no TCC-style permission prompts; report what applies."""
     rows = []
     try:
-        import ctypes
+        from ._win32 import win_ctypes
 
-        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+        elevated = bool(win_ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         elevated = False
     rows.append(("Screen capture", "ok", "capture (no permission prompt on Windows)"))
@@ -637,7 +638,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
                 first.set_result(None)
 
     worker = asyncio.create_task(run_pipe())
-    brain._voice_task = worker  # type: ignore[attr-defined]
+    brain._voice_task = worker
     try:
         return await first
     except asyncio.CancelledError:
@@ -727,7 +728,7 @@ def cmd_replay(args) -> int:
                 if line.strip():
                     print(f"           | {line}")
         elif kind == "timing":
-            fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
+            fields: dict[str, Any] = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
             timings.append(ActionTiming(**fields))
         elif kind == "run_done":
             print(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")

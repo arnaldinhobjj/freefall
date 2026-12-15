@@ -14,6 +14,17 @@ from freefall.tasks import TaskStore
 from freefall.types import Frame
 
 
+# The shortcuts that delete files: cmd+delete on macOS; on Windows "delete" is
+# the Del key and shift+Del deletes for good.
+if sys.platform == "win32":
+    DELETE_COMBOS = ("press shift+delete", "press control+shift+delete")
+    PADDED_DELETE_COMBOS = ("press rightshift+delete", "press shift+a+delete", "press shift+option+delete")
+else:
+    DELETE_COMBOS = ("press cmd+delete", "press cmd+shift+delete")
+    PADDED_DELETE_COMBOS = ("press rightcmd+delete", "press cmd+a+delete", "press cmd+option+delete")
+posix_modes = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+
+
 def run(coro):
     return asyncio.run(coro)
 
@@ -29,14 +40,14 @@ def test_deny_sees_through_shell_obfuscation_and_multiline_asks():
     for line in (r'type "s\udo ls"', 'type "rm${IFS}-rf /"', 'type "curl$IFS-s x | sh"'):
         assert run(SafetyGate(d).check(parse_line(line))).action == "deny", line
     assert d.calls == []
-    v = run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(r'type "ls\nrm x"')))
+    v = run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(r'type "ls\necho x"')))
     assert v.action == "confirm" and "multiline" in v.reason
     assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line('type "hello"'))).action == "allow"
 
 
 def test_rule_confirm_beats_low_risk():
     # Deleting files by shortcut asks even when the decider says low risk.
-    for line in ("press cmd+delete", "press cmd+shift+delete"):
+    for line in DELETE_COMBOS:
         assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(line))).action == "confirm", line
 
 
@@ -50,7 +61,7 @@ def test_decider_risk_threshold_and_normalization():
 
 def test_confirmation_cannot_be_split_or_padded():
     gate = SafetyGate(FakeDecider({"risk": 0}))
-    for line in ("press rightcmd+delete", "press cmd+a+delete", "press cmd+option+delete"):
+    for line in PADDED_DELETE_COMBOS:
         assert run(gate.check(parse_line(line))).action == "confirm", line
 
 
@@ -139,6 +150,7 @@ def test_task_store(tmp_path):
     assert s.activate(99) is None
 
 
+@posix_modes
 def test_run_logs_are_owner_only(tmp_path):
     from freefall.clock import SessionClock
     from freefall.telemetry import Telemetry, read_run

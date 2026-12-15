@@ -186,7 +186,8 @@ def decode(data: Any) -> tuple[str, Any]:
         for row in rows:
             if not isinstance(row, list) or len(row) != ROW_WIDTH:
                 raise WireError("an action row needs 5 values")
-            parsed.append(tuple(_num({"v": v}, "v") for v in row))
+            x, y, left, right, scroll = (_num({"v": v}, "v") for v in row)
+            parsed.append((x, y, left, right, scroll))
         status = raw.get("step_status")
         if status is not None and status not in STEP_STATUSES:
             raise WireError(f"unknown step_status {status!r}")

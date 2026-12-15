@@ -5,15 +5,13 @@ import asyncio
 import json
 import socket
 import statistics
+import sys
 import time
 from contextlib import asynccontextmanager
 from io import BytesIO
-from tempfile import TemporaryDirectory
 
 import pytest
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
 
 from freefall import instant
 from freefall.commands import Command, Rejected, parse_line
@@ -21,6 +19,10 @@ from freefall.config import Config
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.session import HEADER
+
+from ws_test_server import socket_dir, ws_connection
+
+ZOOM = "control" if sys.platform == "win32" else "cmd"  # Win+= is the Magnifier
 
 
 # ------------------------------------------------------------------ grammar
@@ -35,8 +37,8 @@ from freefall.server.session import HEADER
         ("please scroll down.", "scroll", dict(dy=360)),
         ("next tab", "press", dict(keys=("control", "tab"))),
         ("go to the previous tab", "press", dict(keys=("control", "shift", "tab"))),
-        ("zoom in", "press", dict(keys=("cmd", "="))),
-        ("zoom out", "press", dict(keys=("cmd", "-"))),
+        ("zoom in", "press", dict(keys=(ZOOM, "="))),
+        ("zoom out", "press", dict(keys=(ZOOM, "-"))),
         ("press cmd+t", "press", dict(keys=("cmd", "t"))),
         ("press command shift t", "press", dict(keys=("cmd", "shift", "t"))),
         ("press return", "press", dict(keys=("return",))),
@@ -100,7 +102,7 @@ def test_plan_lines_parse_and_pass_through_the_gate():
     for text in ["scroll down", "next tab", "zoom in", "press cmd+t", "type hi", "open Safari"]:
         lines += instant.plan(instant.match(text), 640, 400)
     assert lines == [
-        "scroll 320 200 0 360", "press control+tab", "press cmd+=", "press cmd+t", 'type "hi"', 'open "Safari"',
+        "scroll 320 200 0 360", "press control+tab", f"press {ZOOM}+=", "press cmd+t", 'type "hi"', 'open "Safari"',
     ]
     for line in lines:
         assert isinstance(parse_line(line, width=640, height=400), Command)
@@ -165,8 +167,15 @@ async def until(ws, kind, **fields):
                 return data
 
 
+def _windows_loopback(address) -> bool:
+    return sys.platform == "win32" and address[0] in ("127.0.0.1", "::1")
+
+
 class NoNetwork:
-    """Fails and counts any attempt to reach the network (unix sockets pass)."""
+    """Fails and counts any attempt to reach the network (unix sockets pass).
+
+    On Windows, loopback passes too: asyncio's self-pipe there is a TCP
+    socketpair on 127.0.0.1, and the test transport is a loopback port."""
 
     def __init__(self, monkeypatch):
         self.calls = []
@@ -175,13 +184,13 @@ class NoNetwork:
         me = self
 
         def connect(sock, address):
-            if sock.family in (socket.AF_INET, socket.AF_INET6):
+            if sock.family in (socket.AF_INET, socket.AF_INET6) and not _windows_loopback(address):
                 me.calls.append(("connect", address))
                 raise AssertionError(f"network call to {address}")
             return real_connect(sock, address)
 
         def connect_ex(sock, address):
-            if sock.family in (socket.AF_INET, socket.AF_INET6):
+            if sock.family in (socket.AF_INET, socket.AF_INET6) and not _windows_loopback(address):
                 me.calls.append(("connect_ex", address))
                 raise AssertionError(f"network call to {address}")
             return real_connect_ex(sock, address)
@@ -206,9 +215,8 @@ async def client(mode="dry-run", **cfg):
     # not need either.
     config = Config(**{"provider": "openai:gpt-6-luna", "decider": "openai:gpt-6-luna", "stt": "fake:search", **cfg})
     hub = Hub(config)
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = tmp + "/ws"
-        async with unix_serve(hub.websocket, path), unix_connect(path, uri="ws://localhost/v1/session") as ws:
+    with socket_dir() as tmp:
+        async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(
                 ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True,
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
