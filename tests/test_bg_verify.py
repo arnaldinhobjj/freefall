@@ -7,6 +7,7 @@ plays the Mac client.
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -187,7 +188,8 @@ def test_stats_file_and_table(tmp_path):
     again = BackgroundStats(path)
     assert again.data["Mail"]["errors"] == {"off_target_element": 1}
     assert "Bob" not in path.read_text()  # error detail is never kept
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":  # POSIX permissions only
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
     out = table(again.data)
     assert out.splitlines()[1].startswith("Notes") and "50%" in out
     assert error_code("something new") == "other"
@@ -195,7 +197,7 @@ def test_stats_file_and_table(tmp_path):
 
 def test_bg_stats_cli(tmp_path, capsys, monkeypatch):
     cfgfile = tmp_path / "c.toml"
-    cfgfile.write_text(f'data_dir = "{tmp_path}"\n')
+    cfgfile.write_text(f"data_dir = '{tmp_path}'\n")  # literal string: Windows backslashes stay
     BackgroundStats(tmp_path / bgverify.STATS_FILE).record("Finder", "ok", via="ax-press")
     assert cli_main(["bg-stats", "--config", str(cfgfile)]) == 0
     assert "Finder" in capsys.readouterr().out
