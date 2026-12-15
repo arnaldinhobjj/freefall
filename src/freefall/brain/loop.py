@@ -31,6 +31,7 @@ from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
+from .images import for_model
 from .prompt import build_context, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -41,6 +42,10 @@ class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
     max_tokens: int = 600
+    # First turn only, when the planner writes on the 0-1000 grid and has an
+    # element table: cap the screenshot's long edge at this many pixels so
+    # the model reads fewer image tokens before its first line. 0 = off.
+    first_turn_max_edge: int = 768
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     dry_run: bool = True
@@ -578,12 +583,31 @@ class Brain:
             background=self.cfg.background,
         )
         self.feedback = []
-        images = list(frames) + self.extra_images
+        images = self.model_images(turn, frames, table) + self.extra_images
         self.extra_images = []
-        prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
-                               guide=self.cfg.guide)
-        messages = [Message("system", prompt), Message("user", context)]
+        messages = [Message("system", self.planner_prompt(table)), Message("user", context)]
         return context, messages, images
+
+    def planner_prompt(self, table) -> str:
+        return system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
+                             guide=self.cfg.guide)
+
+    def model_images(self, turn: int, frames: list, table) -> list:
+        """The frames as the planner sees them: smaller on the first turn when
+        image size cannot change what a coordinate means (grid coordinates,
+        element table available)."""
+        edge = self.cfg.first_turn_max_edge
+        if turn == 1 and edge > 0 and table and self.space == NORM1000:
+            return [for_model(f, edge) for f in frames]
+        return list(frames)
+
+    def request_prefix(self, frame: Frame, table) -> tuple[list, list]:
+        """(messages, images) that start the first turn's request exactly as
+        `_turn` will send it, for a cache warm-up: the system prompt, then the
+        screenshot. The task text that follows is not known yet."""
+        messages = [Message("system", self.planner_prompt(table)),
+                    Message("user", "Warm-up request: reply with nothing.")]
+        return messages, self.model_images(1, [frame], table)
 
     async def _stream_turn(self, turn: int, frame: Frame, table, messages: list, images: list,
                            request_t: float, obs_t: float) -> tuple[int, bool, list[str], LineParser]:

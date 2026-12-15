@@ -8,8 +8,18 @@ from .base import Frame, Message, ProviderError
 from .openai_compatible import OpenAICompatibleProvider
 
 
+SORTS = {"latency", "throughput", "price"}
+
+
 class OpenRouterProvider(OpenAICompatibleProvider):
     vendor = "openrouter"
+    # "latency": OpenRouter tries the model's hosts fastest first instead of
+    # spreading requests by weight; "" keeps its default routing.
+    sort = "latency"
+    # Same id on every request of a brain session, so OpenRouter keeps a
+    # session on the host whose prompt cache is warm (a warm-up request and
+    # the task that follows share a prefix but not their first user message).
+    session_id: str | None = None
 
     def headers(self) -> dict[str, str]:
         if not self._key:
@@ -23,6 +33,10 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         # Keep latency low: no reasoning tokens unless the model requires them.
         p["reasoning"] = {"enabled": False}
         p["usage"] = {"include": True}
+        if self.sort in SORTS:
+            p["provider"] = {"sort": self.sort}
+        if self.session_id:
+            p["session_id"] = self.session_id[:256]
         return p
 
 
@@ -36,4 +50,6 @@ async def list_models(base_url: str = "https://openrouter.ai/api/v1") -> list[di
 
 
 def create(model: str, config) -> OpenRouterProvider:
-    return OpenRouterProvider(model, config.api_key("openrouter"), config.base_url("openrouter"))
+    p = OpenRouterProvider(model, config.api_key("openrouter"), config.base_url("openrouter"))
+    p.sort = getattr(config, "openrouter_sort", "latency") or ""
+    return p
