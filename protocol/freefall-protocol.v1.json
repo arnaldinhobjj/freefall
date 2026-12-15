@@ -91,7 +91,7 @@
 
     "SessionCreate": {
       "x-events": ["session.create"], "x-direction": "client-to-brain", "x-swift": "SessionCreate",
-      "description": "First event of every session. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false: the brain never asks for confirmation (deny rules still apply). Guide explains and points, never acts.",
+      "description": "First event of every session. capture \"screen\" (the default) sends the full display; \"app\" (Private mode) only target_app's windows. Without capture, a client that names target_app is treated as \"app\" (older clients). confirmations false: the brain never asks for confirmation (deny rules still apply). permissions \"default\": each spoken or typed request is read back (a say line and a confirm.request with read_back true) and runs only after a yes; \"full_access\": the request is said out loud and runs without asking (confirmations off), and deleting a file the AI created this session is no longer a hard deny (system files always are). Without permissions, neither happens. Guide explains and points, never acts.",
       "type": "object",
       "required": ["mode", "modes"],
       "additionalProperties": false,
@@ -105,7 +105,8 @@
         "capabilities": {"type": "array", "items": {"type": "string"}},
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
-        "confirmations": {"type": "boolean"}
+        "confirmations": {"type": "boolean"},
+        "permissions": {"enum": ["default", "full_access"]}
       },
       "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },
@@ -308,15 +309,17 @@
     },
     "ConfirmRequest": {
       "x-events": ["confirm.request"], "x-direction": "brain-to-client", "x-swift": "ConfirmRequest",
-      "description": "A client without UI answers from its policy; the default is deny. A timeout is a denial.",
+      "description": "A client without UI answers from its policy; the default is deny. A timeout is a denial. read_back true: the read-back of a whole request (permissions \"default\"), which the user may also answer by voice or typed text; missing: one risky command.",
       "type": "object", "required": ["confirm_id", "summary", "countdown_s"], "additionalProperties": false,
       "properties": {
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
-        "countdown_s": {"type": "number"}
+        "countdown_s": {"type": "number"},
+        "read_back": {"type": "boolean"}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
+      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
+                   {"confirm_id": "rb_1", "cmd_id": null, "summary": "open Safari and search for Jev", "countdown_s": 30, "read_back": true}]
     },
     "InkDraw": {
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",

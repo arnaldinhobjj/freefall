@@ -47,6 +47,24 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
+# Permission modes (session.create `permissions`), added to LIVE_PROMPT.
+PERMISSION_PROMPTS = {
+    "default": (
+        "\n\nPermission mode: Default. Before you call act or task delegate for a new request, repeat the "
+        "request back in one short sentence and ask \"Should I go ahead?\". Act only after the user says yes; "
+        "if they say no or change it, do not act. find, check and say need no confirmation."
+    ),
+    "full_access": (
+        "\n\nPermission mode: Full access. For each request, first say in one short sentence what you are "
+        "about to do, then do it at once without asking for permission."
+    ),
+}
+
+
+def live_prompt(permissions: str | None = None) -> str:
+    return LIVE_PROMPT + PERMISSION_PROMPTS.get(permissions or "", "")
+
+
 TOOLS = [
     ToolSpec(
         "act",
@@ -175,7 +193,7 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(live_prompt(getattr(self.s, "permissions", None)), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),

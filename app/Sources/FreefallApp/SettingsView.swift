@@ -87,12 +87,20 @@ struct SettingsView: View {
 
     var safetySection: some View {
         Section(header: FormHeader("Safety")) {
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("Permissions", selection: $state.permissions) {
+                    ForEach(PermissionMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Text(state.permissions.note).font(T.callout).foregroundStyle(P.ink2)
+            }
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Everything else runs without asking. Off: Freefall never asks. Full access never asks.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            .disabled(state.permissions == .fullAccess)
             Stepper(value: $state.countdown, in: 1...10) {
                 HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
             }

@@ -69,6 +69,12 @@ class WireGate(SafetyGate):
             mode=cfg.risk_check if not live else "mutating",
             remote=getattr(cfg, "risk_remote", "flagged"),
             confirmations=getattr(session, "confirmations", True),
+            # Full access: deleting a file the AI made this session is not
+            # a hard deny (SafetyGate.full_access). Only a client on this
+            # machine: otherwise this process cannot see what existed.
+            full_access=getattr(session, "permissions", None) == "full_access",
+            created=getattr(session, "created_paths", None),
+            local_files=getattr(session, "same_machine", False),
         )
 
         self.held = session.held
