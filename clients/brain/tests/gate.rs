@@ -175,3 +175,101 @@ fn kill_switch_needs_two_escapes_within_the_window() {
     k.trigger("other");
     assert_eq!(k.reason.as_deref(), Some("Esc pressed twice"));
 }
+
+// ------------------------------------------------- permission modes, own files
+
+#[cfg(unix)]
+fn typed(text: &str) -> Command {
+    match parse_line_for(&format!("type {}", freefall_brain_core::commands::quote(text)), None, None, 0, None, Platform::MacOs) {
+        Some(Parsed::Command(c)) => c,
+        other => panic!("not a command: {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+fn terminal_gate(home: &std::path::Path, full_access: bool) -> SafetyGate {
+    SafetyGate {
+        frontmost: Some(Box::new(|| Some("Terminal".into()))),
+        platform: Platform::MacOs,
+        full_access,
+        home: Some(home.to_string_lossy().into_owned()),
+        confirmations: false, // only the deny rules matter here
+        ..Default::default()
+    }
+}
+
+#[cfg(unix)]
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("freefall-gate-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn permissions_parse_and_read_back() {
+    use freefall_brain_core::safety::{DECLINED, Permissions, announcement, readback_prompt};
+    assert_eq!(Permissions::parse(None), Ok(None));
+    assert_eq!(Permissions::parse(Some("default")), Ok(Some(Permissions::Default)));
+    assert_eq!(Permissions::parse(Some("full_access")), Ok(Some(Permissions::FullAccess)));
+    assert!(Permissions::parse(Some("root")).is_err());
+    assert_eq!(readback_prompt("  write a note "), "You asked me to write a note. Should I go ahead?");
+    assert_eq!(announcement("write a note"), "Doing it: write a note");
+    assert_eq!(DECLINED, "Okay, I won't.");
+    assert!(SafetyGate::with_permissions(Some(Permissions::FullAccess)).full_access);
+    assert!(!SafetyGate::with_permissions(Some(Permissions::Default)).full_access);
+    assert!(!SafetyGate::with_permissions(None).full_access);
+}
+
+#[test]
+#[cfg(unix)] // POSIX paths, as the Python tests
+fn full_access_deletes_only_what_the_ai_made() {
+    let home = scratch("own");
+    let new = home.join("new");
+    let mut gate = terminal_gate(&home, true);
+    let rm = typed(&format!("rm -rf {}", new.display()));
+    // Nothing made yet: the deny rule holds.
+    assert_eq!(gate.check(&rm, None, "").action, Action::Deny);
+    // The AI types mkdir for a path that does not exist: it is recorded.
+    let mkdir = typed(&format!("mkdir -p {}", new.display()));
+    assert_ne!(gate.check(&mkdir, None, "").action, Action::Deny);
+    assert!(gate.created.contains(&new.to_string_lossy().into_owned()));
+    // Now the AI may delete it, and only it.
+    assert_ne!(gate.check(&rm, None, "").action, Action::Deny);
+    assert!(gate.created.is_empty(), "a deleted path is forgotten");
+    assert_eq!(gate.check(&rm, None, "").action, Action::Deny);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+#[cfg(unix)] // POSIX paths, as the Python tests
+fn existing_paths_and_system_paths_are_never_recorded() {
+    let home = scratch("exists");
+    let mut gate = terminal_gate(&home, true);
+    std::fs::create_dir_all(home.join("mine")).unwrap();
+    gate.check(&typed(&format!("touch {}", home.join("mine").display())), None, "");
+    gate.check(&typed(&format!("mkdir {}", home.join("Library/x").display())), None, "");
+    gate.check(&typed("mkdir /usr/local/x"), None, "");
+    assert!(gate.created.is_empty(), "{:?}", gate.created);
+    // Default mode (no full access): recorded, but deleting still denied.
+    let mut default = terminal_gate(&home, false);
+    let made = home.join("made");
+    default.check(&typed(&format!("mkdir {}", made.display())), None, "");
+    assert_eq!(default.created.len(), 1);
+    assert_eq!(default.check(&typed(&format!("rm -rf {}", made.display())), None, "").action, Action::Deny);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+#[cfg(unix)] // POSIX paths, as the Python tests
+fn nothing_is_recorded_outside_a_terminal_or_for_a_remote_client() {
+    let home = scratch("away");
+    let line = typed(&format!("mkdir {}", home.join("n").display()));
+    let mut safari = SafetyGate { frontmost: Some(Box::new(|| Some("Safari".into()))), ..terminal_gate(&home, true) };
+    safari.check(&line, None, "");
+    assert!(safari.created.is_empty());
+    let mut remote = SafetyGate { local_files: false, ..terminal_gate(&home, true) };
+    remote.check(&line, None, "");
+    assert!(remote.created.is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}

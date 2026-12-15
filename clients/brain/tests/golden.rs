@@ -2,6 +2,7 @@
 //! `scripts/gen_golden.py` from the Python code) through the Rust port.
 //! Each section collects every mismatch and reports the first few.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use freefall_brain_core::commands::{self, LineParser, Parsed, Space};
@@ -319,4 +320,60 @@ fn clocks_match_python() {
         }
     }
     report("clock", cases("clock").len(), bad);
+}
+
+#[test]
+fn full_access_own_files_match_python() {
+    let own = &GOLDEN["own"];
+    let home = own["home"].as_str().unwrap();
+    let created: BTreeSet<String> = own["created"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().into()).collect();
+    let mut bad = Vec::new();
+    let paths = own["paths"].as_array().unwrap();
+    for c in paths {
+        let p = c["path"].as_str().unwrap();
+        if safety::is_system_path_in(p, home) != c["system"].as_bool().unwrap() {
+            bad.push(format!("is_system_path {p:?}: python {}", c["system"]));
+        }
+    }
+    let lines = own["lines"].as_array().unwrap();
+    for c in lines {
+        let t = c["text"].as_str().unwrap();
+        let got = json!({
+            "words": safety::plain_words_in(t, home),
+            "created": safety::created_paths_in(t, home),
+            "targets": safety::own_delete_targets_in(t, &created, home),
+            "own": safety::own_delete_in(t, &created, home),
+            "own_empty": safety::own_delete_in(t, &BTreeSet::new(), home),
+        });
+        let want = json!({"words": c["words"], "created": c["created"], "targets": c["targets"], "own": c["own"],
+                          "own_empty": c["own_empty"]});
+        if got != want {
+            bad.push(format!("{t:?}\n  python: {want}\n  rust:   {got}"));
+        }
+    }
+    let gate = own["gate"].as_array().unwrap();
+    for c in gate {
+        let t = c["text"].as_str().unwrap();
+        let line = format!("type {}", commands::quote(t));
+        let Some(Parsed::Command(cmd)) = commands::parse_line_for(&line, None, None, 0, None, platform(&c["platform"])) else {
+            bad.push(format!("{line:?}: Rust did not parse a command"));
+            continue;
+        };
+        let g = SafetyGate {
+            frontmost: Some(Box::new(|| Some("Terminal".into()))),
+            platform: platform(&c["platform"]),
+            full_access: c["full_access"].as_bool().unwrap(),
+            created: created.clone(),
+            home: Some(home.into()),
+            ..Default::default()
+        };
+        let rule = g.rule_check(&cmd).map(|v| json!([v.action.as_str(), v.reason])).unwrap_or(Value::Null);
+        if rule != c["rule"] {
+            bad.push(format!(
+                "gate {t:?} full={} {:?}\n  python: {}\n  rust:   {rule}",
+                c["full_access"], c["platform"], c["rule"]
+            ));
+        }
+    }
+    report("own files", paths.len() + lines.len() + gate.len(), bad);
 }

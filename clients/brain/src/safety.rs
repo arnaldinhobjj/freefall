@@ -14,11 +14,19 @@
 //! A low risk score never overrides rules 1-2. With confirmations off every
 //! `confirm` becomes `allow`; deny rules still apply.
 //!
+//! [`Permissions::FullAccess`] (`full_access` on the gate) lifts one deny
+//! rule: a plain `rm` whose every target is a file or folder the AI itself
+//! created (an earlier `mkdir` or `touch` it typed into a terminal, of a path
+//! that did not exist then). System locations stay blocked even then, and
+//! every other deny rule holds. See [`own_delete`]. [`Permissions::Default`]
+//! reads each request back before it runs: [`readback_prompt`].
+//!
 //! The Python gate is async so several streamed commands can be assessed at
 //! once. Here [`SafetyGate::assess`] takes `&self` and is safe to call from
 //! several threads; [`SafetyGate::finalize`] runs in command order.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -172,6 +180,248 @@ pub fn normalize_for_deny(text: &str) -> String {
     BACKSLASH_WORD.replace_all(&out, "").into_owned()
 }
 
+// ------------------------------------------------- permission modes, own files
+
+/// What the user allowed for a session. Python: `PERMISSIONS` in `server/session.py`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permissions {
+    /// Read each request back and wait for a yes (quick commands excepted).
+    Default,
+    /// Say the request out loud, then act without asking. The hard deny rules
+    /// stay, except deleting files the AI itself created.
+    FullAccess,
+}
+
+impl Permissions {
+    /// The `permissions` field of `session.create`: absent keeps the old
+    /// behaviour (no read-back, no own-delete), anything unknown is an error.
+    pub fn parse(value: Option<&str>) -> Result<Option<Permissions>, String> {
+        match value {
+            None => Ok(None),
+            Some("default") => Ok(Some(Permissions::Default)),
+            Some("full_access") => Ok(Some(Permissions::FullAccess)),
+            Some(other) => Err(format!("unknown permissions {:?}", other)),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Permissions::Default => "default",
+            Permissions::FullAccess => "full_access",
+        }
+    }
+}
+
+/// The request as the read-back and the announcement quote it: stripped, at
+/// most 200 characters.
+pub fn request_text(text: &str) -> &str {
+    crate::py::take(crate::py::strip(text), 200)
+}
+
+/// Default mode: what the AI says before it waits for a yes.
+pub fn readback_prompt(text: &str) -> String {
+    format!("You asked me to {}. Should I go ahead?", request_text(text))
+}
+
+/// Full access: what the AI says before it acts.
+pub fn announcement(text: &str) -> String {
+    format!("Doing it: {}", request_text(text))
+}
+
+/// Default mode, after anything but a yes.
+pub const DECLINED: &str = "Okay, I won't.";
+
+/// What a typed shell line may hold to count as one plain command. No
+/// chaining, pipes, redirection, substitution, globs, variables, quotes or
+/// escapes: then the words typed are exactly the paths touched.
+static SHELL_META: LazyLock<Regex> = LazyLock::new(|| re(r#"[;&|<>`$(){}\[\]*?!~'"\\#\n\r\t]|\.\."#));
+static RM_FLAGS: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:-[rRfvd]+|--recursive|--force|--verbose|--dir)$"));
+
+/// Home-folder entries that hold system data, shell setup or credentials,
+/// compared without case (Mac disks ignore case).
+pub const PROTECTED_HOME: &[&str] = &[
+    "library",
+    ".ssh",
+    ".config",
+    ".zshrc",
+    ".bashrc",
+    ".profile",
+    ".zprofile",
+    ".bash_profile",
+    ".gnupg",
+    ".freefall",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".netrc",
+    ".git-credentials",
+];
+
+/// The user's home folder, as Python's `os.path.expanduser("~")` finds it.
+pub fn home() -> String {
+    let h = std::env::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
+    normpath(&h)
+}
+
+/// Python's `posixpath.normpath`: drop `.` and empty parts, fold `..`
+/// without touching the disk.
+pub fn normpath(path: &str) -> String {
+    if path.is_empty() {
+        return ".".into();
+    }
+    let lead = if path.starts_with("//") && !path.starts_with("///") {
+        2
+    } else if path.starts_with('/') {
+        1
+    } else {
+        0
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for comp in path.split('/') {
+        if comp.is_empty() || comp == "." {
+            continue;
+        }
+        if comp != ".." || (lead == 0 && parts.is_empty()) || parts.last() == Some(&"..") {
+            parts.push(comp);
+        } else if !parts.is_empty() {
+            parts.pop();
+        }
+    }
+    let out = "/".repeat(lead) + &parts.join("/");
+    if out.is_empty() { ".".into() } else { out }
+}
+
+/// Python's `str.casefold()` for what [`PROTECTED_HOME`] can match: lower
+/// case, plus the characters whose case folding becomes plain ASCII.
+fn casefold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'ſ' => out.push('s'),
+            'ß' | 'ẞ' => out.push_str("ss"),
+            'ﬀ' => out.push_str("ff"),
+            'ﬁ' => out.push_str("fi"),
+            'ﬂ' => out.push_str("fl"),
+            'ﬃ' => out.push_str("ffi"),
+            'ﬄ' => out.push_str("ffl"),
+            'ﬅ' | 'ﬆ' => out.push_str("st"),
+            _ => out.extend(c.to_lowercase()),
+        }
+    }
+    out
+}
+
+/// The words of one plain shell command, or None. A leading `~/` is the
+/// home folder; any other `~`, and every shell feature, makes it not plain.
+pub fn plain_words_in(text: &str, home: &str) -> Option<Vec<String>> {
+    let line = crate::py::strip(text);
+    // split() would hide a newline or tab inside the line: a second command.
+    if line.is_empty() || line.contains(['\n', '\r', '\t']) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for w in crate::py::split_ws(line) {
+        let w = if w == "~" || w.starts_with("~/") { format!("{home}{}", &w[1..]) } else { w.to_string() };
+        if found(&SHELL_META, &w) {
+            return None;
+        }
+        out.push(w);
+    }
+    Some(out)
+}
+
+/// Outside the user's home folder (or the home folder itself), or inside a
+/// protected home entry (`~/Library`, `~/.ssh`, ...). /tmp is allowed.
+pub fn is_system_path_in(path: &str, home: &str) -> bool {
+    let p = normpath(path);
+    if p == home {
+        return true;
+    }
+    let Some(rel) = p.strip_prefix(home).and_then(|r| r.strip_prefix('/')) else {
+        return !(p.starts_with("/tmp/") || p.starts_with("/private/tmp/"));
+    };
+    let first = rel.split('/').next().unwrap_or("");
+    PROTECTED_HOME.contains(&casefold(first).as_str())
+}
+
+pub fn is_system_path(path: &str) -> bool {
+    is_system_path_in(path, &home())
+}
+
+/// Paths a plain `mkdir [-p] PATH...` or `touch PATH...` names, absolute (or
+/// under ~/) and outside system locations. Empty otherwise.
+pub fn created_paths_in(text: &str, home: &str) -> Vec<String> {
+    let Some(words) = plain_words_in(text, home) else { return Vec::new() };
+    let Some(verb) = words.first().filter(|v| *v == "mkdir" || *v == "touch") else { return Vec::new() };
+    let mut paths = Vec::new();
+    for w in &words[1..] {
+        if w.starts_with('-') {
+            if verb == "mkdir" && ["-p", "-v", "-pv", "-vp"].contains(&w.as_str()) {
+                continue;
+            }
+            return Vec::new();
+        }
+        if !w.starts_with('/') || is_system_path_in(w, home) {
+            return Vec::new();
+        }
+        paths.push(normpath(w));
+    }
+    paths
+}
+
+pub fn created_paths(text: &str) -> Vec<String> {
+    created_paths_in(text, &home())
+}
+
+fn inside(p: &str, c: &str) -> bool {
+    p == c || p.strip_prefix(c).is_some_and(|r| r.starts_with('/'))
+}
+
+/// The normalized targets of an `rm` that [`own_delete`] allows, else empty.
+pub fn own_delete_targets_in(text: &str, created: &BTreeSet<String>, home: &str) -> Vec<String> {
+    let Some(words) = plain_words_in(text, home) else { return Vec::new() };
+    if words.first().map(String::as_str) != Some("rm") || created.is_empty() {
+        return Vec::new();
+    }
+    let mut targets = Vec::new();
+    let mut flags_done = false;
+    for w in &words[1..] {
+        if !flags_done && w == "--" {
+            flags_done = true;
+            continue;
+        }
+        if !flags_done && w.starts_with('-') {
+            if !found(&RM_FLAGS, w) {
+                return Vec::new();
+            }
+            continue;
+        }
+        targets.push(w);
+    }
+    let mut out = Vec::new();
+    for t in targets {
+        if !t.starts_with('/') || is_system_path_in(t, home) {
+            return Vec::new();
+        }
+        let p = normpath(t);
+        if !created.iter().any(|c| inside(&p, c)) {
+            return Vec::new();
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// True when `text` is one plain `rm` whose every target is a path in
+/// `created` (or inside one) and none is a system location.
+pub fn own_delete_in(text: &str, created: &BTreeSet<String>, home: &str) -> bool {
+    !created.is_empty() && !own_delete_targets_in(text, created, home).is_empty()
+}
+
+pub fn own_delete(text: &str, created: &BTreeSet<String>) -> bool {
+    own_delete_in(text, created, &home())
+}
+
 fn set<'a>(keys: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
     keys.into_iter().collect()
 }
@@ -260,6 +510,15 @@ pub struct SafetyGate {
     pub frontmost: Option<FrontmostFn>,
     pub held: BTreeSet<String>,
     pub platform: Platform,
+    /// Full access: deleting a path the AI created is not a hard deny.
+    pub full_access: bool,
+    /// Paths the AI created (typed `mkdir`/`touch` into a terminal). The
+    /// caller keeps it across tasks; Python saves it to created-paths.json.
+    pub created: BTreeSet<String>,
+    /// False when the client runs on another machine: nothing is recorded.
+    pub local_files: bool,
+    /// The home folder for the path rules; None is the real one.
+    pub home: Option<String>,
 }
 
 impl Default for SafetyGate {
@@ -278,11 +537,51 @@ impl Default for SafetyGate {
             frontmost: None,
             held: BTreeSet::new(),
             platform: Platform::current(),
+            full_access: false,
+            created: BTreeSet::new(),
+            local_files: true,
+            home: None,
         }
     }
 }
 
 impl SafetyGate {
+    /// A gate for a session's permission mode (None: no mode, the old behaviour).
+    pub fn with_permissions(permissions: Option<Permissions>) -> Self {
+        SafetyGate { full_access: permissions == Some(Permissions::FullAccess), ..Default::default() }
+    }
+
+    fn home_dir(&self) -> String {
+        self.home.as_deref().map(normpath).unwrap_or_else(home)
+    }
+
+    /// Full access on a POSIX system and `text` deletes only the AI's own files.
+    fn own(&self, text: &str) -> bool {
+        self.full_access && self.platform != Platform::Windows && own_delete_in(text, &self.created, &self.home_dir())
+    }
+
+    /// Remember paths a typed `mkdir`/`touch` will create: only into a
+    /// terminal, only on this machine, only paths that do not exist yet. An
+    /// own delete forgets what it removed.
+    pub fn record_created(&mut self, text: &str) {
+        if !self.local_files || !self.in_terminal() {
+            return;
+        }
+        let home = self.home_dir();
+        if self.full_access && self.platform != Platform::Windows {
+            let gone = own_delete_targets_in(text, &self.created, &home);
+            if !gone.is_empty() {
+                self.created.retain(|c| !gone.iter().any(|p| inside(c, p)));
+                return;
+            }
+        }
+        for p in created_paths_in(text, &home) {
+            if Path::new(&p).symlink_metadata().is_err() {
+                self.created.insert(p);
+            }
+        }
+    }
+
     pub fn in_terminal(&self) -> bool {
         is_terminal(self.frontmost.as_ref().and_then(|f| f()).as_deref())
     }
@@ -296,9 +595,10 @@ impl SafetyGate {
             let text = cmd.str_arg("text");
             // The Windows check reads the raw text: normalize_for_deny drops
             // backslashes, which are path separators on Windows.
-            if found(&DENY_TEXT, &normalize_for_deny(text))
-                || (self.platform == Platform::Windows && found(&WINDOWS_DENY_TEXT, text))
-            {
+            if self.platform == Platform::Windows && found(&WINDOWS_DENY_TEXT, text) {
+                return Some(Verdict::new(Action::Deny, "dangerous shell text"));
+            }
+            if found(&DENY_TEXT, &normalize_for_deny(text)) && !self.own(text) {
                 return Some(Verdict::new(Action::Deny, "dangerous shell text"));
             }
             if text.contains('\n') || text.contains('\r') {
@@ -451,6 +751,9 @@ impl SafetyGate {
             }
         }
         if v.action != Action::Deny {
+            if TEXT_VERBS.contains(&cmd.verb.as_str()) {
+                self.record_created(cmd.str_arg("text"));
+            }
             let key = cmd.str_arg("key").to_string();
             if cmd.verb == "hold" {
                 self.held.insert(key);

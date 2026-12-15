@@ -300,6 +300,61 @@ def clock_cases():
     return out
 
 
+OWN_HOME = "/Users/me"
+OWN_CREATED = {"/Users/me/new", "/tmp/made", "/Users/me/Library/made", "/Users/me/ﬁles"}
+OWN_PATHS = [
+    "/Users/me", "/Users/me/", "/Users/me/new", "/Users/me/new/a.txt", "/Users/me/newer", "/Users/me/Library/x",
+    "/Users/me/library/x", "/Users/me/LIBRARY", "/Users/me/.ssh/id", "/Users/me/.ſsh/id", "/Users/me/.AWS/x",
+    "/Users/me/.git-credentials", "/Users/me/.kube", "/Users/me/ﬁles", "/Users/me/ﬁles/x", "/Users/me/Documents/x",
+    "/tmp/x", "/tmp/made", "/tmp/made/y", "/private/tmp/x", "/tmp", "/etc/hosts", "/", "//Users/me/new", "///tmp/made",
+    "/Users/me/./new", "/Users/me/a/../new", "/Users/me/new/..", "/Users/me/../me/new", "/Users/meX/new", "/Library/made",
+    "/Users/me/Library/made", "rel/x", "./x", "", ".", "/Users/me/new/./b/../c", "/Users/me/ new", "~/new", "~", "~x",
+]
+OWN_VERBS = ["mkdir", "mkdir -p", "mkdir -pv", "mkdir -x", "touch", "touch -a", "rm", "rm -rf", "rm -r -f", "rm -rfv --",
+             "rm -- -rf", "rm -x", "rm --recursive --force", "rmdir", "ls"]
+
+
+def own_cases(texts):
+    """Full access: plain-word lines, paths mkdir/touch create, and the rm
+    the AI may run on its own files, with HOME fixed to /Users/me."""
+    old = os.environ.get("HOME")
+    os.environ["HOME"] = OWN_HOME
+    try:
+        paths = [{"path": p, "system": G.is_system_path(p)} for p in OWN_PATHS if p]
+        lines = [f"{v} {p}".strip() for v in OWN_VERBS for p in OWN_PATHS]
+        lines += [f"rm -rf {a} {b}" for a in OWN_PATHS[:12] for b in ("/Users/me/new", "/tmp/made")]
+        lines += ["", "   ", "rm /tmp/made\n", "rm /tmp/made\n/tmp/made/evil", "rm\t/tmp/made", "rm /tmp/made; ls",
+                  "rm '/tmp/made'", "rm /tmp/made*", "rm $HOME/new", "rm /tmp/made/../x", "RM /tmp/made"]
+        lines += [t for t in texts if len(t) <= 120][:400]
+        out = []
+        for t in lines:
+            out.append({"text": t, "words": G._plain_words(t), "created": G.created_paths(t),
+                        "targets": G.own_delete_targets(t, OWN_CREATED), "own": G.own_delete(t, OWN_CREATED),
+                        "own_empty": G.own_delete(t, set())})
+        gate = []
+        for platform, sysname in PLATFORMS.items():
+            saved = sys.platform
+            sys.platform = sysname
+            try:
+                for t in ["rm -rf /Users/me/new", "rm -rf /tmp/made/y", "rm -rf /Library/made", "rm -rf /Users/me/Library/made",
+                          "rm -rf /Users/me/newer", "rm -rf /tmp/made; ls", "rm -rf /tmp/made\nls", "sudo rm /tmp/made",
+                          "rm -r -f /Users/me/ﬁles", "rm -rf ~/new", "rm -v -rf /tmp/made", "echo hi"]:
+                    cmd = C.parse_line(C.quote(t).join(["type ", ""]))
+                    for full in (False, True):
+                        g = G.SafetyGate(None, frontmost=lambda: "Terminal", full_access=full, created=set(OWN_CREATED))
+                        rule = g.rule_check(cmd)
+                        gate.append({"platform": platform, "text": t, "full_access": full,
+                                     "rule": None if rule is None else [rule.action, rule.reason]})
+            finally:
+                sys.platform = saved
+        return {"paths": paths, "lines": out, "gate": gate, "home": OWN_HOME, "created": sorted(OWN_CREATED)}
+    finally:
+        if old is None:
+            del os.environ["HOME"]
+        else:
+            os.environ["HOME"] = old
+
+
 def element_cases():
     out = []
     for data in [ELEMENTS, *BAD_TABLES]:
@@ -338,6 +393,7 @@ def main() -> None:
         "clock": clock_cases(),
         **misc_cases(lits + HAND_LINES + HAND_REDACT + HAND_INSTANT),
         "element_table": ELEMENTS,
+        "own": own_cases(lits + HAND_LINES),
     }
     path = ROOT / "clients" / "brain" / "fixtures" / "golden.json"
     path.write_text(json.dumps(golden, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
