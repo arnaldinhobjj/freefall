@@ -484,6 +484,9 @@ async def _run_async(args, cfg: Config) -> int:
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
         decider_spec = "local"
     decider = get_decider(decider_spec, cfg)
+    stt_note = local_stt_note(cfg)
+    if stt_note:
+        out(stt_note)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
     tele.event("session", version=__version__, live=live, provider=provider.name, decider=decider_spec,
                config={k: v for k, v in cfg.public_dict().items() if k not in {"key_envs", "base_urls"}})
@@ -863,12 +866,30 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+# Speech-to-text for a planner on a local Ollama server when the configured
+# speech-to-text has no key: Ollama's /v1/audio/transcriptions, same server.
+LOCAL_STT = "ollama:gemma4:e2b"
+
+
+def local_stt_note(cfg: Config) -> str | None:
+    """With a local Ollama planner and no key for the cloud speech-to-text,
+    switch push to talk to the same Ollama server. Returns what changed."""
+    if split_spec(cfg.provider)[0] != "ollama" or not cfg.stt or _vendor_has_key(cfg, cfg.stt):
+        return None
+    old, cfg.stt = cfg.stt, LOCAL_STT
+    return (f"speech-to-text {old} has no key, using {LOCAL_STT} on the local Ollama server "
+            "(run `ollama pull gemma4:e2b` once, or set stt to another local model)")
+
+
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
+    stt_note = local_stt_note(cfg)
+    if stt_note:
+        notes.append(stt_note)
     from_app = os.environ.get(APP_KEYS_ENV)
     key_vendor = _key_vendor(cfg.provider)
     if not _vendor_has_key(cfg, cfg.provider):

@@ -844,7 +844,12 @@ pub fn parse_all(text: &str, width: Option<i64>, height: Option<i64>, space: Spa
     Ok(out)
 }
 
+/// Model families that point on a 0-1000 grid. Qwen3-VL (e.g. Ollama's
+/// qwen3-vl:8b) was trained on 0-1000 coordinates; Qwen2.5-VL writes pixels.
+pub const NORM1000_MODELS: [&str; 2] = ["gemini", "qwen3-vl"];
+
 /// Convention by model id, for adapters that serve many vendors' models.
 pub fn model_space(model: &str) -> Space {
-    if model.to_lowercase().contains("gemini") { Space::Norm1000 } else { Space::Pixels }
+    let name = model.to_lowercase();
+    if NORM1000_MODELS.iter().any(|m| name.contains(m)) { Space::Norm1000 } else { Space::Pixels }
 }
