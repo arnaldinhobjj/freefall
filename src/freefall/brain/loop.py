@@ -166,6 +166,8 @@ class Brain:
         self.space = coordinate_space(provider, (config or BrainConfig()).coordinate_space)
         self.executor = executor
         self.gate = gate
+        if gate is not None and getattr(gate, "frontmost", None) is None:
+            gate.frontmost = self.frontmost_app  # terminal rule (safety/gate.py)
         self.clock = clock
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
