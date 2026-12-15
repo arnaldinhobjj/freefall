@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import pytest
 
 from PIL import Image
 
@@ -40,10 +41,10 @@ def test_rule_confirm_beats_low_risk():
 
 
 def test_decider_risk_threshold_and_normalization():
-    gate = SafetyGate(FakeDecider({"risk": 4}), threshold=0.6, levels=5)
+    gate = SafetyGate(FakeDecider({"risk": 4}), threshold=0.6, levels=5, remote="always")
     v = run(gate.check(parse_line("click 10 10")))
     assert v.action == "confirm" and v.risk == 1.0
-    v = run(SafetyGate(FakeDecider({"risk": 1}), levels=5).check(parse_line("click 10 10")))
+    v = run(SafetyGate(FakeDecider({"risk": 1}), levels=5, remote="always").check(parse_line("click 10 10")))
     assert v.action == "allow" and v.risk == 0.25
 
 
@@ -71,7 +72,7 @@ def test_only_irreversible_actions_ask():
 
 
 def test_confirmations_off_never_asks_but_deny_rules_hold():
-    gate = SafetyGate(FakeDecider({"risk": 4}), live=True, confirmations=False)
+    gate = SafetyGate(FakeDecider({"risk": 4}), live=True, confirmations=False, remote="always")
     v = run(gate.check(parse_line("click 10 10")))
     assert v.action == "allow" and "confirmations off" in v.reason and v.risk == 1.0
     assert run(gate.check(parse_line("press cmd+delete"))).action == "allow"
@@ -254,3 +255,48 @@ def test_old_run_logs_are_pruned(tmp_path):
     assert [p.name for p in deleted] == ["run2.jsonl"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["notes.txt", "run0.jsonl", "run1.jsonl"]
     assert prune_runs(tmp_path, keep_days=0, keep_files=0, now=now) == []
+
+
+# Remote risk check only for flagged actions (risk_remote = "flagged").
+def test_unflagged_action_skips_remote_decider():
+    d = FakeDecider({"risk": 4})
+    gate = SafetyGate(d)
+    v = run(gate.check(parse_line("click 10 10"), None, "Task: open the weather app"))
+    assert d.calls == [] and v.action == "allow" and v.backend == "local (not flagged)"
+    v = run(gate.check(parse_line('type "hello world"'), None, "Task: write a note"))
+    assert d.calls == [] and v.action == "allow"
+
+
+@pytest.mark.parametrize("line,context", [
+    ("click 10 10", "Task: send the report to Bob"),
+    ("click 10 10", "Task: buy the blue shoes"),
+    ("click 10 10", "Task: delete old screenshots"),
+    ('type "hunter2"', "Task: log in to GitHub"),
+    ('type "4111 1111 1111 1111"', "Task: fill in my card details"),
+    ('type "hello"', "Task: reply to Ann"),
+])
+def test_flagged_actions_still_ask_the_remote_decider(line, context):
+    d = FakeDecider({"risk": 4})
+    v = run(SafetyGate(d).check(parse_line(line), None, context))
+    assert d.calls and v.action == "confirm" and v.backend == "fake"
+
+
+def test_password_field_is_flagged_without_any_risky_words():
+    from freefall.commands import Command
+
+    d = FakeDecider({"risk": 4})
+    gate = SafetyGate(d)
+    cmd = Command("el_type", {"el": 2, "text": "abc", "element": {"role": "AXSecureTextField", "title": "",
+                                                                   "x": 0, "y": 0, "w": 10, "h": 10}},
+                  'type #2 "abc"', 1)
+    assert gate.flagged(cmd, "Proposed action: type #2\nTask: tidy")
+    assert not gate.flagged(parse_line("click 1 1"), "Proposed action: click 1 1\nTask: tidy")
+
+
+def test_remote_always_and_unknown_values_ask_every_time():
+    for remote in ("always", "bogus"):
+        d = FakeDecider({"risk": 0})
+        gate = SafetyGate(d, remote=remote)
+        assert gate.remote == "always"
+        run(gate.check(parse_line("click 10 10"), None, "Task: open the weather app"))
+        assert d.calls, remote

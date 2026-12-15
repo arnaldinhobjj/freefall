@@ -249,7 +249,7 @@ def test_wire_gate_still_asks_in_live_modes_with_risk_check_off(mode):
             return False
 
         gate.confirm = confirm
-        verdict = asyncio.run(gate.check(parse_line('click 10 10')))
+        verdict = asyncio.run(gate.check(parse_line('click 10 10'), None, "Task: send the report to Bob"))
         assert decider.calls and asked == ["click 10 10"]
         assert verdict.action == "deny" and "not confirmed" in verdict.reason
     finally:
@@ -624,3 +624,45 @@ def test_port_probes_do_not_log_handshake_tracebacks(monkeypatch):
             asyncio.run(run())
     finally:
         log.removeHandler(handler)
+
+
+def test_push_to_talk_warms_model_connections_once(monkeypatch):
+    from freefall.providers import _http
+    from freefall.server import session as session_mod
+
+    assert _http.LIMITS.keepalive_expiry == _http.KEEPALIVE_S >= 60
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    warmed = []
+
+    async def fake_warm(url, timeout=5.0):
+        warmed.append(url)
+        return True
+
+    monkeypatch.setattr(session_mod, "http_warm", fake_warm)
+    s = Session(Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="openai:gpt-6-luna",
+                       stt="openai:gpt-4o-mini-transcribe"))
+
+    async def run():
+        s.media(HEADER.pack(2, 0, 1) + bytes(160))  # first audio of a push to talk
+        s.media(HEADER.pack(2, 0, 2) + bytes(160))  # more audio: no second warm-up
+        await s.warming
+        s.audio.clear()
+        s.media(HEADER.pack(2, 0, 3) + bytes(160))  # next push to talk within a minute
+        await asyncio.sleep(0)
+
+    try:
+        asyncio.run(run())
+    finally:
+        s.tasks.close()
+    assert warmed == ["https://openrouter.ai/api/v1", "https://api.openai.com/v1"]
+
+
+def test_warm_up_skips_vendors_without_a_key(monkeypatch):
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    s = Session(Config(provider="openrouter:x", decider="fake", stt="fake:hello"))
+    try:
+        assert s.warm_urls() == []
+    finally:
+        s.tasks.close()

@@ -63,7 +63,7 @@ CONFIG_PATHS = [
 # The user config and an explicit --config path keep full trust; environment
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
-    "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
+    "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
     "confirmations",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
 })
@@ -132,6 +132,10 @@ class Config:
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
     risk_timeout_s: float = 2.5
     risk_check: str = "mutating"  # "mutating" | "off"
+    # "flagged": the remote decider judges only actions the offline check
+    # flags (send, delete, pay, credentials); the rest run at once.
+    # "always": every checked action waits for the remote decider.
+    risk_remote: str = "flagged"
     # Ask before irreversible, high-risk actions (send, delete, pay,
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
@@ -154,6 +158,10 @@ class Config:
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"
+    # Push to talk: stream audio to this realtime transcriber while the talk
+    # keys are held ("" = off). Any failure falls back to `stt` on the same audio.
+    stt_stream: str = "openai-realtime:gpt-live-transcribe"
+    stt_stream_timeout_s: float = 2.5
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)

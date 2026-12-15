@@ -72,7 +72,7 @@ flowchart LR
 - **Spoken replies.** Every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. ⌃Space or Esc stops it at once.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
-- **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete.
+- **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete. In the app, push-to-talk audio streams to OpenAI realtime transcription while you hold ⌃Space (`stt_stream`, needs an OpenAI key), so the request is ready right after you let go; if that fails, the whole clip goes to `stt` as before.
 - **Instant commands, no model.** "Scroll down", "next tab", "zoom in", "press cmd+t", "click", "type hello", "open Safari", and "again" or "a little more" after a scroll run in about a millisecond with no model call and no key, through the same safety gate and mode as everything else. Anything else goes to the model. See [Command grammar](#command-grammar).
 - **Commands run as they stream.** The planner writes one command per line (`click`, `type`, `press`, `drag`, `scroll`, ...) and each line runs the moment it is complete.
 - **Fast decision model.** Bounded questions (is this speech for me, is the step done, is this action risky, is the plan stale) go to a typed decision backend: OpenAI Decisions, structured output from any provider, TypeSafe, or an offline heuristic.
@@ -281,6 +281,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 - **Commands dispatched line by line.** The first click runs while the model is still writing the second line.
 - **Quick judgments on a decision model.** Yes/no and pick-one questions go to a model built for them instead of the planner. On one screenshot, five typed judgments took 736 ms on the OpenAI Decisions API versus 2,619 ms to first text on the Responses API (single run, not a benchmark).
 - **Risk checks overlap with streaming.** Each command is assessed as soon as its line arrives, so safety does not wait for the whole reply.
+- **The decision model judges only flagged actions.** An offline check reads the action, its target and the task first. Only a possible send, delete, payment or sign-in goes to the decision model with a screenshot; every other action runs at once. Set `risk_remote = "always"` in your config to have every click and keystroke judged by the decision model.
 
 ## Freefall compared
 
@@ -322,6 +323,7 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | zoom in, zoom out | `press cmd+=`, `press cmd+-` |
 | press cmd+t, press return | `press ...` |
 | click, double click, right click | at the pointer when you release ⌃Space |
+| click Send, press the Save button | `press #N` when exactly one element of the target app has that name; otherwise the model plans it |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
 | open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |

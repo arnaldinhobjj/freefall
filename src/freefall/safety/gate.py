@@ -7,7 +7,12 @@ Order of checks:
    typing or Return while a terminal app is in front, when the client
    reports the frontmost app).
 3. Decider `risk` score for mutating commands, with a timeout; the offline
-   heuristic answers if the decider is slow or fails. The question asks only
+   heuristic answers if the decider is slow or fails. With
+   `remote="flagged"` (the default) the remote decider is asked only when
+   the offline check sees a possible send, delete, payment or credential in
+   the action, its target element or the task; every other action runs on
+   the offline score at once, so it never waits on a network round trip.
+   `remote="always"` asks the remote decider about every checked action. The question asks only
    about irreversible, high-risk actions: sending a message or email,
    deleting, purchases and payments, entering credentials. Everything else
    (holds, drags, pastes, quitting an app, ordinary clicks and typing) runs
@@ -33,7 +38,7 @@ from typing import Awaitable, Callable
 from ..commands import Command, describe_command, element_text
 from ..decide import base as q
 from ..decide.base import Answer, Decider
-from ..decide.local import LocalDecider
+from ..decide.local import LocalDecider, risk_level
 from ..types import Frame
 
 DENY_TEXT = re.compile(
@@ -117,6 +122,14 @@ CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type"
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
 # keyboard focus inside the target app, like a move: no risk check.
 TEXT_VERBS = {"type", "el_type"}
+# Sign-in and card details: words the remote decider must see even though
+# the offline risk score leaves them out (RISKY covers send/delete/pay/password).
+CREDENTIAL_HINTS = re.compile(
+    r"\b(log\s*-?\s*in|sign\s*-?\s*in|sign\s*-?\s*up|account|secure|2fa|otp|one-time|verification\s+code|"
+    r"security\s+code|card|cvv|cvc|iban|bank|pin)\b",
+    re.I,
+)
+REMOTE_MODES = {"flagged", "always"}
 
 
 @dataclass
@@ -150,8 +163,13 @@ class SafetyGate:
         live: bool = False,
         confirmations: bool = True,
         frontmost: Callable[[], str | None] | None = None,
+        remote: str = "flagged",
     ):
         self.decider = decider
+        # "flagged": ask the remote decider only about actions the offline
+        # check flags; "always": every checked action. Anything else is
+        # treated as "always", the slower and safer choice.
+        self.remote = remote if remote in REMOTE_MODES else "always"
         self.fallback = LocalDecider()
         self.threshold = threshold
         self.timeout_s = timeout_s
@@ -221,6 +239,13 @@ class SafetyGate:
         t0 = time.perf_counter()
         answers = None
         backend = ""
+        if self.decider is not None and self.remote == "flagged" and not self.flagged(cmd, text):
+            # Nothing in the action, its element or the task hints at an
+            # irreversible step: run now on the offline score instead of
+            # waiting for the remote decider.
+            answers = await self.fallback.decide([question], text=text)
+            ms = (time.perf_counter() - t0) * 1000
+            return normalized_score(answers[0], self.levels), ms, "local (not flagged)"
         if self.decider is not None:
             try:
                 answers = await asyncio.wait_for(
@@ -240,6 +265,16 @@ class SafetyGate:
             backend = backend or "local"
         ms = (time.perf_counter() - t0) * 1000
         return normalized_score(answers[0], self.levels), ms, backend
+
+    def flagged(self, cmd: Command, text: str) -> bool:
+        """Could this action send, delete, pay or enter credentials? Reads
+        the whole question text (action, element, task and recent steps), so
+        a pixel click in a "send Bob the report" task is flagged."""
+        if risk_level(text, self.levels) > 0 or CREDENTIAL_HINTS.search(text):
+            return True
+        el = cmd.args.get("element") if isinstance(cmd.args, dict) else None
+        role = str(el.get("role") or "") if isinstance(el, dict) else ""
+        return "secure" in role.lower()  # a password field
 
     async def assess(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
