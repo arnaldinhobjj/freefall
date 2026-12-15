@@ -299,6 +299,17 @@ Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
 
+Grounder pointer lane: `pointer = "grounder"` splits the work without a separate server. The planner (a larger model) plans and writes `point "Click the Export button"`; the small, fast `grounder` model (`gemini-computer-use:gemini-3.5-flash-lite` by default, or `pointer = "grounder:<provider string>"`, including a local one) finds the target on the newest frame and Freefall clicks, double clicks, right clicks or hovers there, through the same safety gate. Drags and scrolls stay with the planner. Like Dexter, it is used only when the app shares one target app (Private mode), and the frames of that app go to the grounder's provider.
+
+### Find the fastest model that still clicks the right thing
+
+```sh
+freefall bench planners -n 10                                   # a hosted set, keys from your environment
+freefall bench planners --models ollama:qwen3-vl:8b,ollama:qwen2.5vl:7b,openrouter:google/gemini-3.1-flash-lite --json planners.json
+```
+
+Every model gets the same planner prompt and the same drawn windows (toolbar, sidebar and dialog buttons at known places, seeded), and is asked to click one named button. The bench reports how long each model takes to write its first command line, and how often that click lands on the right button, then names the fastest model that hits at least 90% (`--min-hit`). It changes nothing; put the model it names in `provider`. A warm-up request per model is not counted.
+
 ## Why it feels fast
 
 - **Continuous screen, not screenshot turns.** Frames stream in as the screen changes, so the planner always sees a recent picture without waiting for a capture step.

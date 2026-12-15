@@ -8,6 +8,9 @@ scroll). Each line goes through the safety gate and the client like any other.
     pointer = ""                          off (default)
     pointer = "dexter"                    dexter-server at FREEFALL_DEXTER_URL
     pointer = "dexter:ws://host:8765/ws"  dexter-server at that URL
+    pointer = "grounder"                  a small vision model (the `grounder`
+                                          setting) finds the target; grounder.py
+    pointer = "grounder:<provider spec>"  that model instead
 """
 from __future__ import annotations
 
@@ -58,6 +61,15 @@ def guard_for(cfg: Config) -> Callable[[bytes], None] | None:
 def get_pointer(spec: str, cfg: Config) -> Pointer | None:
     if not spec or spec.strip().lower() in ("off", "none"):
         return None
+    vendor, rest = split_spec(spec)
+    if vendor == "grounder":
+        from ..live.resolve import ProviderGrounder
+        from .grounder import GrounderPointer
+
+        model = rest or cfg.grounder
+        if not model:
+            raise PointerError("pointer grounder needs a model: set grounder, or pointer = \"grounder:<spec>\"")
+        return GrounderPointer(ProviderGrounder(model, cfg))
     from .. import __version__
 
     return DexterPointer(
