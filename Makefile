@@ -95,6 +95,7 @@ test-protocol: venv
 # (clients/brain/fixtures/golden.json). Run after changing a ported module.
 brain-golden: venv
 	$(PY) clients/brain/scripts/gen_golden.py
+	$(PY) clients/brain/scripts/gen_golden_stage2.py
 
 test-clients: venv
 	FREEFALL_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)

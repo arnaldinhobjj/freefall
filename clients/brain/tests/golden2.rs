@@ -1,0 +1,419 @@
+//! Stage 2 parity with the Python brain: providers, voice and server
+//! helpers, replayed from `fixtures/golden2.json` (made by
+//! `scripts/gen_golden_stage2.py`). Model streams are served from a local
+//! socket with the same bodies the Python run got from its mock transport.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::LazyLock;
+use std::thread;
+
+use base64::Engine;
+use freefall_brain_core::commands::{Parsed, parse_line};
+use freefall_brain_core::elements::parse_table;
+use freefall_brain_core::mapping::Frame;
+use freefall_brain_core::providers::{self, Flow, Http, Message, Provider, ProviderConfig};
+use freefall_brain_core::{server, voice};
+use serde_json::{Value, json};
+
+static GOLDEN: LazyLock<Value> = LazyLock::new(|| {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/golden2.json");
+    serde_json::from_str(&std::fs::read_to_string(path).expect("golden2.json; run scripts/gen_golden_stage2.py")).unwrap()
+});
+
+fn b64d(s: &Value) -> Vec<u8> {
+    base64::engine::general_purpose::STANDARD.decode(s.as_str().unwrap()).unwrap()
+}
+
+fn report(section: &str, total: usize, bad: Vec<String>) {
+    assert!(total > 0, "{section}: no cases");
+    if !bad.is_empty() {
+        let shown: Vec<_> = bad.iter().take(6).cloned().collect();
+        panic!("{section}: {} of {total} cases differ from Python:\n{}", bad.len(), shown.join("\n"));
+    }
+}
+
+fn messages(spec: &Value) -> Vec<Message> {
+    spec.as_array().unwrap().iter().map(|m| Message::new(m[0].as_str().unwrap(), m[1].as_str().unwrap())).collect()
+}
+
+const JPEG: &[u8] = b"\xff\xd8\xff\xe0fake-jpeg\x00\x01";
+
+#[test]
+fn payloads_match_python() {
+    let frame = Frame { jpeg: JPEG.to_vec(), width: 10, height: 10, ..Default::default() };
+    let mut bad = Vec::new();
+    let cases = GOLDEN["payloads"].as_array().unwrap();
+    for c in cases {
+        let m = messages(&c["messages"]);
+        let imgs: Vec<&Frame> = (0..c["images"].as_u64().unwrap()).map(|_| &frame).collect();
+        let got = json!({
+            "chat": providers::openai_compatible_payload("m-1", &m, &imgs, 300),
+            "openrouter": providers::openrouter_payload("google/gemini-x", &m, &imgs, 300),
+            "anthropic": providers::anthropic_payload("claude-x", &m, &imgs, 300),
+            "gemini": providers::gemini_payload(&m, &imgs, 300, None),
+            "gemini_thinking": providers::gemini_payload(&m, &imgs, 300, Some(&json!({"thinkingLevel": "minimal"}))),
+            "responses": providers::responses_inputs(&m, &imgs),
+        });
+        for k in ["chat", "openrouter", "anthropic", "gemini", "gemini_thinking", "responses"] {
+            if got[k] != c[k] {
+                bad.push(format!("{k} {} images={}\n  python: {}\n  rust:   {}", c["messages"], c["images"], c[k], got[k]));
+            }
+        }
+    }
+    report("payloads", cases.len(), bad);
+}
+
+#[test]
+fn config_helpers_match_python() {
+    let mut bad = Vec::new();
+    for c in GOLDEN["thinking"].as_array().unwrap() {
+        let m = c[0].as_str().unwrap();
+        let got = json!(providers::default_thinking(m.strip_prefix("models/").unwrap_or(m)));
+        if got != c[1] {
+            bad.push(format!("thinking {m}: python {} rust {got}", c[1]));
+        }
+    }
+    for c in GOLDEN["errors"].as_array().unwrap() {
+        let got = providers::safe_error_text(&b64d(&c[0]), 400);
+        if got != c[1].as_str().unwrap() {
+            bad.push(format!("error {:?}: python {:?} rust {got:?}", String::from_utf8_lossy(&b64d(&c[0])), c[1]));
+        }
+    }
+    for c in GOLDEN["split_spec"].as_array().unwrap() {
+        let (v, m) = providers::split_spec(c[0].as_str().unwrap());
+        if json!([v, m]) != c[1] {
+            bad.push(format!("split_spec {}: python {} rust {v:?} {m:?}", c[0], c[1]));
+        }
+    }
+    for c in GOLDEN["urls"].as_array().unwrap() {
+        let got = providers::check_base_url(c[0].as_str().unwrap(), c[1].as_str().unwrap(), c[2].as_bool().unwrap()).err();
+        if json!(got) != c[3] {
+            bad.push(format!("check_base_url {} allow={}: python {} rust {got:?}", c[1], c[2], c[3]));
+        }
+    }
+    report("config helpers", 1, bad);
+}
+
+/// Serve `body` with `status` to every connection until the test ends.
+fn serve(status: u16, body: String) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut req = vec![0; len];
+            let _ = reader.read_exact(&mut req);
+            let head = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    });
+    port
+}
+
+#[test]
+fn provider_streams_match_python() {
+    let mut bad = Vec::new();
+    let cases = GOLDEN["streams"].as_array().unwrap();
+    for c in cases {
+        let kind = c["kind"].as_str().unwrap();
+        let port = serve(c["status"].as_u64().unwrap() as u16, c["body"].as_str().unwrap().to_string());
+        let (spec, vendor) = match kind {
+            "chat" => ("ollama:m", "ollama"),
+            "anthropic" => ("anthropic:claude", "anthropic"),
+            "gemini" => ("gemini:gemini-2.5-flash", "gemini"),
+            _ => ("openai:gpt", "openai"),
+        };
+        let config = ProviderConfig {
+            env: vec![
+                ("ANTHROPIC_API_KEY".into(), "k".into()),
+                ("GEMINI_API_KEY".into(), "k".into()),
+                ("OPENAI_API_KEY".into(), "k".into()),
+            ],
+            base_urls: vec![(vendor.into(), format!("http://127.0.0.1:{port}/v1"))],
+            ..Default::default()
+        };
+        let mut p = providers::get_provider(spec, &config, Http::default()).unwrap();
+        let mut deltas: Vec<String> = Vec::new();
+        let r = p.stream(&[Message::new("user", "go")], &[], 50, &mut |t| {
+            deltas.push(t.to_string());
+            Flow::Continue
+        });
+        let t = p.timing();
+        let got = json!({"deltas": deltas, "error": r.err().map(|e| e.0), "input": t.input_tokens,
+                         "output": t.output_tokens, "thinking": p.thinking});
+        let want = json!({"deltas": c["deltas"], "error": c["error"], "input": c["input"], "output": c["output"],
+                          "thinking": c["thinking"]});
+        if got != want {
+            bad.push(format!("{kind} {} {:?}\n  python: {want}\n  rust:   {got}", c["status"], c["body"]));
+        }
+    }
+    report("provider streams", cases.len(), bad);
+}
+
+#[test]
+fn stopping_a_stream_early_ends_the_request() {
+    let port = serve(200, "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n".into());
+    let config = ProviderConfig { base_urls: vec![("ollama".into(), format!("http://127.0.0.1:{port}/v1"))], ..Default::default() };
+    let mut p = providers::get_provider("ollama:m", &config, Http::default()).unwrap();
+    let mut seen = Vec::new();
+    p.stream(&[Message::new("user", "go")], &[], 50, &mut |t| {
+        seen.push(t.to_string());
+        Flow::Stop
+    })
+    .unwrap();
+    assert_eq!(seen, ["a"]);
+    assert!(p.timing().first_token_at.is_some() && p.timing().headers_at.is_some());
+}
+
+#[test]
+fn unported_vendors_and_missing_keys_are_refused() {
+    let config = ProviderConfig::default();
+    assert!(providers::get_provider("chatgpt:x", &config, Http::default()).is_err());
+    assert!(providers::get_provider("anthropic:", &config, Http::default()).is_err());
+    let mut p = providers::get_provider("anthropic:claude", &config, Http::default()).unwrap();
+    let err = p.stream(&[Message::new("user", "go")], &[], 5, &mut |_| Flow::Continue).unwrap_err();
+    assert_eq!(err.0, "no Anthropic API key (set ANTHROPIC_API_KEY)");
+    let config = ProviderConfig { env: vec![("FREEFALL_OLLAMA_BASE_URL".into(), "http://10.1.1.1/v1".into())], ..Default::default() };
+    assert!(providers::get_provider("ollama:m", &config, Http::default()).err().unwrap().contains("cleartext"));
+}
+
+#[test]
+fn vad_matches_python() {
+    let mut bad = Vec::new();
+    let cases = GOLDEN["vad"].as_array().unwrap();
+    // The PCM is regenerated in Python's order, so the Rust test replays
+    // recorded chunk sizes and loudness through the same arithmetic: it
+    // rebuilds each chunk from the recorded amplitude with a fixed sine and
+    // compares event kinds, sizes and times.
+    for c in cases {
+        let mut vad = voice::EnergyVad::default();
+        let mut events = Vec::new();
+        let chunks = c["chunks"].as_array().unwrap();
+        let mut rng = PyRandom::new(7, c["name"].as_str().unwrap(), cases);
+        for (i, amp) in chunks.iter().enumerate() {
+            let amp = amp.as_f64().unwrap();
+            let n = if i % 3 != 0 { 320 } else { 321 };
+            let mut pcm = Vec::with_capacity(n * 2);
+            for k in 0..n {
+                let v = amp * 32767.0 * (k as f64 / 3.0).sin() + rng.uniform(-30.0, 30.0);
+                pcm.extend_from_slice(&(v.clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+            }
+            for e in vad.feed(&pcm) {
+                events.push(json!([i, e.kind, e.pcm.len(), (e.t * 1e9).round() / 1e9]));
+            }
+        }
+        for e in vad.flush() {
+            events.push(json!([-1, e.kind, e.pcm.len(), (e.t * 1e9).round() / 1e9]));
+        }
+        let got = Value::Array(events);
+        if got != c["events"] {
+            bad.push(format!("{}\n  python: {}\n  rust:   {}", c["name"], c["events"], got));
+        }
+    }
+    report("VAD", cases.len(), bad);
+}
+
+/// CPython's `random.Random(seed).uniform`, enough to rebuild the VAD input:
+/// Mersenne Twister seeded by `init_by_array([seed])`, 53-bit doubles.
+struct PyRandom {
+    mt: [u32; 624],
+    i: usize,
+}
+
+impl PyRandom {
+    /// One generator is shared by every VAD case in Python, in order: skip
+    /// the draws of the cases before `name`.
+    fn new(seed: u32, name: &str, cases: &[Value]) -> Self {
+        let mut r = PyRandom { mt: [0; 624], i: 624 };
+        r.init_by_array(&[seed]);
+        for c in cases {
+            if c["name"] == name {
+                break;
+            }
+            for (i, _) in c["chunks"].as_array().unwrap().iter().enumerate() {
+                for _ in 0..(if i % 3 != 0 { 320 } else { 321 }) {
+                    r.random();
+                }
+            }
+        }
+        r
+    }
+
+    fn init_genrand(&mut self, s: u32) {
+        self.mt[0] = s;
+        for i in 1..624 {
+            self.mt[i] = 1812433253u32.wrapping_mul(self.mt[i - 1] ^ (self.mt[i - 1] >> 30)).wrapping_add(i as u32);
+        }
+        self.i = 624;
+    }
+
+    fn init_by_array(&mut self, key: &[u32]) {
+        self.init_genrand(19650218);
+        let (mut i, mut j) = (1usize, 0usize);
+        for _ in 0..624.max(key.len()) {
+            self.mt[i] = (self.mt[i] ^ (self.mt[i - 1] ^ (self.mt[i - 1] >> 30)).wrapping_mul(1664525))
+                .wrapping_add(key[j])
+                .wrapping_add(j as u32);
+            i += 1;
+            j += 1;
+            if i >= 624 {
+                self.mt[0] = self.mt[623];
+                i = 1;
+            }
+            if j >= key.len() {
+                j = 0;
+            }
+        }
+        for _ in 0..623 {
+            self.mt[i] = (self.mt[i] ^ (self.mt[i - 1] ^ (self.mt[i - 1] >> 30)).wrapping_mul(1566083941)).wrapping_sub(i as u32);
+            i += 1;
+            if i >= 624 {
+                self.mt[0] = self.mt[623];
+                i = 1;
+            }
+        }
+        self.mt[0] = 0x8000_0000;
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        if self.i >= 624 {
+            for k in 0..624 {
+                let y = (self.mt[k] & 0x8000_0000) | (self.mt[(k + 1) % 624] & 0x7fff_ffff);
+                self.mt[k] = self.mt[(k + 397) % 624] ^ (y >> 1) ^ if y & 1 != 0 { 0x9908_b0df } else { 0 };
+            }
+            self.i = 0;
+        }
+        let mut y = self.mt[self.i];
+        self.i += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c_5680;
+        y ^= (y << 15) & 0xefc6_0000;
+        y ^ (y >> 18)
+    }
+
+    fn random(&mut self) -> f64 {
+        let a = (self.next_u32() >> 5) as f64;
+        let b = (self.next_u32() >> 6) as f64;
+        (a * 67108864.0 + b) * (1.0 / 9007199254740992.0)
+    }
+
+    fn uniform(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.random()
+    }
+}
+
+#[test]
+fn stt_helpers_match_python() {
+    let s = &GOLDEN["stt"];
+    let pcm = b64d(&s["pcm"]);
+    assert_eq!(voice::pcm_to_wav(&pcm, 16000), b64d(&s["wav"]));
+    for c in s["rms"].as_array().unwrap() {
+        let got = voice::rms_dbfs(&b64d(&c[0]));
+        assert!((got - c[1].as_f64().unwrap()).abs() < 1e-9, "rms: python {} rust {got}", c[1]);
+    }
+    let resp = json!({"candidates": [{"content": {"parts": [{"text": " hello", "thought": false}, {"text": "plan", "thought": true}, {"text": " world "}]}}]});
+    assert_eq!(voice::gemini_stt_text(&resp), s["gemini_text"][0].as_str().unwrap());
+    assert_eq!(voice::GEMINI_STT_DEFAULT, s["gemini_model"].as_str().unwrap());
+    let mut fake = voice::FakeStt { text: "open the downloads folder please".into(), calls: 0 };
+    use voice::Stt;
+    for c in s["fake"].as_array().unwrap() {
+        let n = c[0].as_u64().unwrap() as usize;
+        assert_eq!(fake.transcribe(&vec![0; n], 16000).unwrap(), c[1].as_str().unwrap(), "fake STT for {n} bytes");
+    }
+    let payload = voice::gemini_stt_payload(&pcm, 16000);
+    assert_eq!(payload["contents"][0]["parts"][0]["inline_data"]["data"], json!(s["wav"]));
+}
+
+#[test]
+fn transcription_requests_reach_the_server() {
+    let port = serve(200, "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\" open mail \"}]}}]}".into());
+    let config = ProviderConfig {
+        env: vec![("GEMINI_API_KEY".into(), "k".into()), ("OPENAI_API_KEY".into(), "k".into())],
+        base_urls: vec![("gemini".into(), format!("http://127.0.0.1:{port}/v1")), ("openai".into(), format!("http://127.0.0.1:{port}/v1"))],
+        ..Default::default()
+    };
+    let mut stt = voice::make_stt("gemini:", &config, Http::default()).unwrap();
+    assert_eq!(stt.name(), "gemini:gemini-3.5-flash-lite");
+    assert_eq!(stt.transcribe(&[0, 0, 1, 0], 16000).unwrap(), "open mail");
+    let port = serve(200, "{\"text\": \" hi there \"}".into());
+    let config = ProviderConfig {
+        env: vec![("OPENAI_API_KEY".into(), "k".into())],
+        base_urls: vec![("openai".into(), format!("http://127.0.0.1:{port}/v1"))],
+        ..Default::default()
+    };
+    let mut stt = voice::make_stt("openai:gpt-4o-mini-transcribe", &config, Http::default()).unwrap();
+    assert_eq!(stt.transcribe(&[0, 0, 1, 0], 16000).unwrap(), "hi there");
+    let form = voice::transcription_form("m", b"WAV", "B");
+    assert!(String::from_utf8_lossy(&form).contains("name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\nWAV\r\n--B--"));
+}
+
+#[test]
+fn server_helpers_match_python() {
+    let s = &GOLDEN["server"];
+    let mut bad = Vec::new();
+    for c in s["auth"].as_array().unwrap() {
+        let token = c["token"].as_str();
+        let ok = server::authorized(c["header"].as_str(), token);
+        let proof = server::proof_header(token, c["nonce"].as_str(), c["status"].as_u64().unwrap() as u16).map(|(_, p)| p);
+        if json!(ok) != c["ok"] || json!(proof) != c["proof"] {
+            bad.push(format!("auth {c}: rust ok={ok} proof={proof:?}"));
+        }
+    }
+    for c in s["proofs"].as_array().unwrap() {
+        let got = server::brain_proof(c[0].as_str().unwrap(), c[1].as_str().unwrap());
+        if got != c[2].as_str().unwrap() {
+            bad.push(format!("proof {c}: rust {got}"));
+        }
+    }
+    let table = parse_table(&json!({"table": "t", "frame_seq": 1, "frame": [100, 100],
+        "elements": [{"n": 1, "role": "AXButton", "title": "Send", "x": 10, "y": 10, "w": 7, "h": 5}]}))
+    .unwrap();
+    for c in s["targets"].as_array().unwrap() {
+        let Some(Parsed::Command(cmd)) = parse_line(c["line"].as_str().unwrap(), Some(100), Some(100), 0, Some(&table)) else {
+            panic!("{}", c["line"])
+        };
+        let got = json!(server::target(&cmd, c["meta"].as_object().unwrap()));
+        if got != c["out"] {
+            bad.push(format!("target {}: python {} rust {got}", c["line"], c["out"]));
+        }
+    }
+    for c in s["scripted"].as_array().unwrap() {
+        if json!(server::scripted(c[0].as_str())) != c[1] {
+            bad.push(format!("scripted {}", c[0]));
+        }
+    }
+    for c in s["points"].as_array().unwrap() {
+        let got = server::point(&c[0]).map(|(x, y)| json!({"x": x, "y": y}));
+        if json!(got) != c[1] {
+            bad.push(format!("point {}: python {} rust {got:?}", c[0], c[1]));
+        }
+    }
+    for c in s["yes"].as_array().unwrap() {
+        if json!(voice::is_yes(c[0].as_str().unwrap())) != c[1] {
+            bad.push(format!("is_yes {:?}: python {}", c[0], c[1]));
+        }
+    }
+    assert!(server::check_control_token(json!({"op": "x", "token": "t"}), Some("t")).is_ok_and(|v| v == json!({"op": "x"})));
+    assert!(server::check_control_token(json!({"op": "x"}), Some("t")).is_err());
+    assert!(server::loopback_peer(None) && server::loopback_peer(Some("::1")) && !server::loopback_peer(Some("10.0.0.2")));
+    report("server helpers", s["auth"].as_array().unwrap().len(), bad);
+}

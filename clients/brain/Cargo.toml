@@ -9,5 +9,11 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# Key order as received, so messages built from JSON match Python's dicts.
+serde_json = { workspace = true, features = ["preserve_order"] }
 fancy-regex.workspace = true
+ureq.workspace = true
+rustls.workspace = true
+base64.workspace = true
+hmac.workspace = true
+sha2.workspace = true
