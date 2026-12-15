@@ -12,6 +12,11 @@ from ..redact import redact
 from .base import ProviderError, StreamTiming
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
+# Keep idle connections for two minutes, not httpx's default 5 s: voice use
+# has pauses longer than 5 s, and every request after one would otherwise pay
+# a new TCP and TLS handshake to the model.
+KEEPALIVE_S = 120.0
+LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=KEEPALIVE_S)
 USER_AGENT = "freefall/0.1"
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
@@ -35,6 +40,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
             timeout=DEFAULT_TIMEOUT,
+            limits=LIMITS,
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
         )
@@ -42,6 +48,19 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     else:
         c = entry[1]
     return c
+
+
+async def warm(base_url: str, timeout: float = 5.0) -> bool:
+    """Open a pooled connection to `base_url` ahead of the first real request,
+    so that request skips the TCP and TLS handshake. Sends no credentials and
+    no content: a bare HEAD whose answer (often 404) is ignored."""
+    if not base_url:
+        return False
+    try:
+        await client(base_url).head(base_url, timeout=timeout)
+        return True
+    except Exception:
+        return False
 
 
 async def aclose_all() -> None:

@@ -67,10 +67,8 @@ def test_grammar_matches(text, kind, extra):
         "open the file in Preview",
         "type a reply to Anna",
         "type thanks, see you then",
-        "press the blue button",
         "scroll down and click buy",
         "scroll down 500",
-        "click the Send button",
         "again",  # no scroll yet
         "a little more",
         "",
@@ -373,3 +371,63 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+# ------------------------------------------------- click an element by name
+from freefall.elements import parse_table  # noqa: E402
+
+TABLE = parse_table({
+    "table": "t1", "frame_seq": 1, "frame": [640, 400],
+    "elements": [
+        {"n": 1, "role": "AXButton", "title": "Send", "x": 10, "y": 10, "w": 60, "h": 20},
+        {"n": 2, "role": "AXButton", "title": "Save…", "x": 80, "y": 10, "w": 60, "h": 20},
+        {"n": 3, "role": "AXLink", "title": "Save…", "x": 80, "y": 50, "w": 60, "h": 20},
+        {"n": 4, "role": "AXButton", "title": "Archive", "x": 150, "y": 10, "w": 60, "h": 20, "enabled": False},
+        {"n": 5, "role": "AXStaticText", "title": "Inbox", "x": 10, "y": 90, "w": 60, "h": 20},
+        {"n": 6, "role": "AXButton", "title": "Inbox", "x": 10, "y": 130, "w": 60, "h": 20},
+        {"n": 7, "role": "AXButton", "title": "OK", "x": 10, "y": 170, "w": 60, "h": 20},
+        {"n": 8, "role": "AXButton", "title": "OK", "x": 80, "y": 170, "w": 60, "h": 20},
+    ],
+})
+
+
+@pytest.mark.parametrize("text,name,role", [
+    ("click Send", "Send", ""),
+    ("click the Send button", "Send", "button"),
+    ("press the blue button", "blue", "button"),
+    ('click "Add to cart"', "Add to cart", ""),
+    ("tap on Sign in", "Sign in", ""),
+    ("please click Save link", "Save", "link"),
+])
+def test_named_clicks_are_candidates(text, name, role):
+    m = instant.match(text)
+    assert m is not None and m.kind == "named" and m.text == name and m.role == role
+
+
+@pytest.mark.parametrize("text", ["click here", "press cmd+t", "press enter", "click it"])
+def test_named_never_takes_pointer_clicks_or_key_chords(text):
+    assert instant.match(text).kind in {"click", "press"}
+
+
+@pytest.mark.parametrize("text,element", [
+    ("click Send", 1),
+    ("click the save button", 2),  # case and the trailing ellipsis do not matter
+    ("click the Save link", 3),
+    ("click Inbox", 6),  # the button wins over static text of the same name
+])
+def test_named_resolves_to_exactly_one_element(text, element):
+    r = instant.resolve(instant.match(text), TABLE)
+    assert r is not None and r.kind == "element" and r.element == element
+    assert instant.plan(r, 640, 400) == [f"press #{element}"]
+
+
+@pytest.mark.parametrize("text", [
+    "click Save",  # a button and a link: ambiguous
+    "click OK",  # two buttons
+    "click Archive",  # disabled
+    "click Reply",  # not on screen
+    "press the blue button",
+])
+def test_named_falls_back_to_the_model(text):
+    assert instant.resolve(instant.match(text), TABLE) is None
+    assert instant.resolve(instant.match("click Send"), None) is None  # no table
