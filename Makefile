@@ -11,7 +11,7 @@ help:
 	@echo "make open        open app/build/Freefall.app"
 	@echo "make doctor      check permissions, keys and models, with fixes in plain words"
 	@echo "make demo        safe dry run in the terminal with the scripted demo model (no key)"
-	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts one by itself)"
+	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts its own; to use this one, turn off Settings > Brain > Start the brain automatically)"
 	@echo "make test        Python tests and Swift tests"
 	@echo "make lint        ruff and mypy on the Python brain"
 	@echo "make lock        rewrite requirements*.lock (with hashes) after changing a pin"
