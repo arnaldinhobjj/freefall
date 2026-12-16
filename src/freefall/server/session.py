@@ -103,6 +103,31 @@ def _point(value):
     return {"x": float(x), "y": float(y)}
 
 
+
+def words_after(partial: str, final: str, min_words: int = 2) -> str:
+    """The words `final` adds after `partial` when it starts with the same
+    words (case and punctuation aside); "" when it does not or adds fewer
+    than `min_words`."""
+    def norm(w: str) -> str:
+        return "".join(ch for ch in w.lower() if ch.isalnum())
+
+    head = [norm(w) for w in partial.split()]
+    words = final.split()
+    head = [w for w in head if w]
+    got = [norm(w) for w in words]
+    i = j = 0
+    while i < len(head) and j < len(got):
+        if not got[j]:
+            j += 1
+            continue
+        if got[j] != head[i]:
+            return ""
+        i, j = i + 1, j + 1
+    if i < len(head):
+        return ""
+    rest = words[j:]
+    return " ".join(rest) if sum(1 for w in rest if norm(w)) >= min_words else ""
+
 class Session:
     def __init__(self, cfg, ws=None):
         self.ws = ws
@@ -169,6 +194,7 @@ class Session:
         self.talking = False  # push to talk: audio is arriving
         self.partial_watch = None  # task transcribing the audio so far (start_on_partial)
         self.early_brain = None  # the brain started from a partial transcript
+        self.early_text = ""  # the partial transcript it started from
         self.prewarming = None  # planner cache warm-up for the current push to talk
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
@@ -491,6 +517,12 @@ class Session:
                 # whole request. A task that already ended is not run again.
                 if text.strip() and self.job and not self.job.done():
                     early.add_utterance(text)
+                    return
+                # It already finished: run only what the user said after the
+                # partial ("open Mail" ... "and search for the invoice").
+                rest = words_after(self.early_text, text)
+                if rest and not self.guard_tripped():
+                    await self.start(rest, ask=True)
                 return
             if self.answer_readback(text):
                 return
@@ -769,6 +801,7 @@ class Session:
         if partial:
             b.task_from_partial = True
             self.early_brain = b
+            self.early_text = text
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if t is None:
             self.mode = previous
@@ -932,7 +965,8 @@ class Session:
                 grounder = None
         ax = self.ax_query if "ax.query" in self.capabilities else None
         decider = get_decider(cfg.decider, cfg)
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
+        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider,
+                            changed_seq=lambda: self.ring.last_changed_seq)
         agent = LiveAgent(self, backend, resolver, decider, video=getattr(cfg, "live_video", "continuous"))
         try:
             await agent.start()
@@ -1003,6 +1037,14 @@ class Session:
     async def stop(self, notify=True):
         self.stopping = True
         self.audio.clear()
+        # A partial-transcript watcher holds its own copy of the audio: end
+        # the utterance so it cannot start the cancelled request afterwards.
+        self.talking = False
+        self.early_brain = None
+        watch, self.partial_watch = self.partial_watch, None
+        if watch is not None and not watch.done() and watch != asyncio.current_task():
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
         if self.live is not None:
             self.live.cancel_tools()
         self.fresh_after = self.clock.now()

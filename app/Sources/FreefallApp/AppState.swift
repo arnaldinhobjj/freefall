@@ -564,7 +564,12 @@ final class AppState: ObservableObject {
 
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
-    func setLive(_ on: Bool) {
+    /// UserDefaults key: the user has turned Live on themselves at least once.
+    /// Starting in Live at launch needs it, so the microphone never opens on
+    /// its own for someone who only agreed to push-to-talk.
+    static let liveOptInKey = "liveOptedIn"
+
+    func setLive(_ on: Bool, byUser: Bool = true) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // The Live model's company must be in what the user accepted; if it
@@ -587,21 +592,24 @@ final class AppState: ObservableObject {
             return
         }
         live = true
+        if byUser { defaults.set(true, forKey: Self.liveOptInKey) }
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
 
     /// Once per launch: Live by default for streaming models, only when its
-    /// key is saved and the consent already covers the live provider (never
-    /// a disclosure prompt out of nowhere).
+    /// key is saved, the consent already covers the live provider (never a
+    /// disclosure prompt out of nowhere) and the user has turned Live on
+    /// themselves before (the consent alone does not say "always-on mic").
     func startLiveByDefault() {
         guard liveByDefault, !liveAutoTried, !live, demo != .running else { return }
         liveAutoTried = true
         let spec = LiveProviders.forApp(liveProvider)
         guard let account = BrainLaunch.liveKeyAccount(spec), KeychainStore.has(account: account),
-              consent.covers(recipients(includeLive: true)) else { return }
-        setLive(true)
+              consent.covers(recipients(includeLive: true)),
+              defaults.bool(forKey: Self.liveOptInKey) else { return }
+        setLive(true, byUser: false)
     }
 
     func endLive(notify: Bool) {

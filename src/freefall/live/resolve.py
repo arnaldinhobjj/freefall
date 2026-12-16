@@ -195,12 +195,16 @@ class Resolver:
         frame: Callable[[], Frame | None],
         chooser=None,
         max_choices: int = 40,
+        changed_seq: Callable[[], int | None] | None = None,
     ):
         self.ax_query = ax_query
         self.grounder = grounder
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
+        # Sequence of the newest changed frame (FrameRing.last_changed_seq):
+        # an unchanged frame after a change must not hide that change.
+        self.changed_seq = changed_seq
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
@@ -239,6 +243,9 @@ class Resolver:
 
     def moved_since(self, found: Found) -> bool:
         """Has a changed frame arrived since `found` was located?"""
+        if self.changed_seq is not None:
+            s = self.changed_seq()
+            return s is not None and s > found.seq
         f = self.frame()
         return f is not None and f.seq > found.seq and bool(getattr(f, "changed", True))
 

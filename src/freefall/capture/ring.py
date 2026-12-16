@@ -14,6 +14,7 @@ class FrameRing:
         self._lock = threading.Lock()
         self._seq = 0
         self.last_changed_t: float | None = None
+        self.last_changed_seq: int | None = None
 
     def push(self, frame: Frame, *, seq: int | None = None) -> Frame:
         with self._lock:
@@ -22,6 +23,7 @@ class FrameRing:
             self._frames.append(frame)
             if frame.changed:
                 self.last_changed_t = frame.t
+                self.last_changed_seq = frame.seq
         return frame
 
     def latest(self, n: int = 1) -> list[Frame]:

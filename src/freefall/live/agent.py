@@ -260,8 +260,10 @@ class LiveAgent:
         seconds (the backend's fps while the user talks or the agent acts,
         one frame per `idle_gap_s` otherwise), changed or not."""
         ring = self.s.ring
-        if await ring.wait_first(timeout=30) is None:
-            return
+        # Capture may start long after Live (Private mode waits for its app
+        # to open): keep waiting until it does or Live is cancelled.
+        while await ring.wait_first(timeout=30) is None:
+            pass
         last_sent = -1e9
         while True:
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
