@@ -834,6 +834,7 @@ class Brain:
             text="".join(text_parts),
             prose=parser.prose[-5:],
             ttft_ms=ttft,
+            model=getattr(self.provider, "name", None),
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
         )

@@ -203,6 +203,8 @@ class Session:
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
+        self.request_t: float | None = None  # end of the latest request (speech end or typed), until its first action
+        self.request_source = ""
         self.warming = None  # task opening model connections at push to talk
         self.warmed_at = None  # brain clock of the last warm-up
         self.stt_stream = None  # realtime transcription of the current push to talk
@@ -219,7 +221,20 @@ class Session:
                                        keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
                                        zero_retention=getattr(cfg, "zero_retention", False))
 
+    def mark_request(self, source: str) -> None:
+        """The user just finished asking (speech end or typed request): the
+        next action sent closes the request-to-first-action clock."""
+        self.request_t, self.request_source = self.clock.now(), source
+
     async def emit(self, kind, **data):
+        if kind == "computer.commands" and getattr(self, "request_t", None) is not None:
+            # The one number behind the 200 ms goal: from the end of the
+            # request to the first action on its way to the app.
+            first_ms = round((self.clock.now() - self.request_t) * 1000, 1)
+            self.request_t = None
+            log.debug("request to first action: %.1f ms (%s)", first_ms, self.request_source)
+            if self.telemetry:
+                self.telemetry.event("first_action", ms=first_ms, source=self.request_source)
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -597,6 +612,7 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
+                self.mark_request("speech")
                 stream, self.stt_stream = self.stt_stream, None
                 self.talking = False
                 watch, self.partial_watch = self.partial_watch, None
@@ -608,6 +624,7 @@ class Session:
                 if self.answer_readback(d["text"]):
                     return
                 self.request_pointer = _point(d.get("pointer"))
+                self.mark_request("text")
                 await self.start(d["text"], ask=True)
             case "client.state":
                 held = d.get("held", [])

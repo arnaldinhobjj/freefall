@@ -238,6 +238,9 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+    # `freefall stats` cost: provider string -> [USD per million input
+    # tokens, USD per million output tokens]. Prices change, so none are built in.
+    prices: dict[str, list[float]] = field(default_factory=dict)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -347,6 +350,14 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, 
                 cfg.set_key_env(vendor, str(env_name))
         elif key == "base_urls" and isinstance(value, dict):
             cfg.base_urls.update({k: str(v) for k, v in value.items()})
+        elif key == "prices":
+            if not isinstance(value, dict) or not all(
+                isinstance(v, list) and len(v) == 2 and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                            and x >= 0 for x in v)
+                for v in value.values()
+            ):
+                raise ValueError('prices must map provider strings to [input, output] USD per million tokens')
+            cfg.prices.update({str(k): [float(v[0]), float(v[1])] for k, v in value.items()})
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
 

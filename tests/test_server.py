@@ -800,3 +800,20 @@ def test_stale_check_sees_a_change_at_the_target_only():
     click = parse_line("click 100 100", width=640, height=400)
     assert stale(click, old, at_target, now=5.0)
     assert not stale(click, old, elsewhere, now=5.0)
+
+
+def test_request_to_first_action_is_logged(monkeypatch, tmp_path):
+    planner = FakeProvider(script=["click 2 3\n", 'done "ok"'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client() as (ws, s):
+            events = []
+            s.telemetry = type("T", (), {"event": lambda self, kind, **kw: events.append((kind, kw))})()
+            await send(ws, "input.text.append", text="test")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            firsts = [kw for kind, kw in events if kind == "first_action"]
+            assert len(firsts) == 1 and firsts[0]["source"] == "text" and firsts[0]["ms"] >= 0
+
+    asyncio.run(run())

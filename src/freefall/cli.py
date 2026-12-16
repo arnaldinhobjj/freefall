@@ -770,13 +770,11 @@ def cmd_diagnostics(args) -> int:
 def cmd_stats(args) -> int:
     from .stats import collect, report, run_files
 
-    if args.runs:
-        path = Path(args.runs)
-    else:
-        try:
-            path = Path(load_config().runs_dir).expanduser()
-        except ConfigError:
-            path = Path(Config().runs_dir)
+    try:
+        cfg = load_config()
+    except ConfigError:
+        cfg = Config()
+    path = Path(args.runs) if args.runs else Path(cfg.runs_dir).expanduser()
     files = run_files(path, args.last) if path.exists() else []
     if not files:
         print(f"no runs in {path}")
@@ -784,7 +782,7 @@ def cmd_stats(args) -> int:
     spans, counts, notes = collect(files)
     for note in notes:
         print(note, file=sys.stderr)
-    print(report(spans, counts))
+    print(report(spans, counts, cfg.prices or None))
     return 0
 
 
