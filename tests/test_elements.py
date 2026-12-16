@@ -376,3 +376,12 @@ def test_element_table_stays_inside_its_prompt_budget():
     assert sum(len(line) + 1 for line in lines) <= 23_000  # 22.4k today
     golden = t.lines("pixels")[0]
     assert golden == f'#1 textfield "{"N" * PROMPT_VALUE_CHARS}" = "{"V" * PROMPT_VALUE_CHARS}" @6,6'
+
+
+def test_table_drops_slivers_and_nameless_layout_nodes():
+    sliver = dict(n=6, role="AXButton", title="Hidden", x=10, y=10, w=1, h=30)
+    group = dict(n=7, role="AXGroup", x=10, y=10, w=200, h=200)
+    named_group = dict(n=8, role="AXGroup", label="Toolbar", x=10, y=10, w=200, h=40)
+    bare_button = dict(n=9, role="AXButton", x=50, y=50, w=20, h=20)
+    t = table(FIELD, sliver, group, named_group, bare_button)
+    assert sorted(t.elements) == [1, 8, 9]

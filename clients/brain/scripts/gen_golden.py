@@ -91,6 +91,7 @@ ELEMENTS = {
         {"n": 5, "role": "AXGroup", "x": 0, "y": 0, "w": 10, "h": 10},
         {"n": 6, "role": "AXButton", "title": "Off screen", "x": 900, "y": 10, "w": 40, "h": 20},
         {"n": 7, "role": "AXStaticText", "value": "line\tone\u200b two", "x": 1, "y": 500, "w": 5, "h": 5},
+        {"n": 10, "role": "AXButton", "title": "Sliver", "x": 20, "y": 20, "w": 1, "h": 30},
     ],
 }
 

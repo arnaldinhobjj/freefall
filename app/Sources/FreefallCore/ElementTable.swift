@@ -63,13 +63,23 @@ public struct ElementEntry<Ref> {
 
 public enum ElementOrdering {
     public static let defaultLimit = 150
+    /// Points: a thinner element is collapsed or hidden.
+    public static let minSide = 2
+
+    /// False for slivers and for nameless layout nodes (a group with no
+    /// text): they cost prompt tokens and give the model nothing to act on.
+    public static func worthListing(_ info: AXElementInfo, actionable: Bool) -> Bool {
+        guard info.w >= minSide, info.h >= minSide else { return false }
+        if actionable { return true }
+        return [info.title, info.label, info.placeholder, info.id, info.value].contains { !($0 ?? "").isEmpty }
+    }
 
     /// Visible and actionable first (enabled controls, then disabled ones,
     /// then text and images), each group in reading order; capped at `limit`
     /// and numbered from 1. Returns the entries and whether any were cut.
     public static func numbered<Ref>(_ items: [ElementEntry<Ref>], limit: Int = defaultLimit) -> ([ElementEntry<Ref>], Bool) {
         func group(_ e: ElementEntry<Ref>) -> Int { e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2 }
-        let sorted = items.enumerated().sorted { a, b in
+        let sorted = items.filter { worthListing($0.info, actionable: $0.actionable) }.enumerated().sorted { a, b in
             let ka = (group(a.element), a.element.info.y / 8, a.element.info.x, a.offset)
             let kb = (group(b.element), b.element.info.y / 8, b.element.info.x, b.offset)
             return ka < kb
@@ -79,7 +89,7 @@ public enum ElementOrdering {
             out[i].info.n = i + 1
             out[i].info.enabled = out[i].snapshot.enabled ? nil : false
         }
-        return (out, items.count > out.count)
+        return (out, sorted.count > out.count)
     }
 
     /// Same elements, same names, same rects: the brain's table still holds.
