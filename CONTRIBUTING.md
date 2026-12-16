@@ -67,6 +67,9 @@ technology choice and the first tasks per OS: `clients/MONOREPO.md`.
 | `make brain-golden` | after changing a Python module that is ported to Rust (`clients/brain`); it re-records the fixtures the Rust parity tests compare against. CI re-records them and fails when Rust no longer matches Python (`make brain-golden-check`) |
 | `make test-clients` | after changing anything under `clients/` or `protocol/`; also run `cargo fmt` and `cargo clippy --all-targets -- -D warnings` in `clients/` |
 | `make test-swift` | after changing the app (macOS only) |
+| `make coverage` | before a large change: CI fails if the brain drops under 78% line coverage, or the safety gate, planner loop, command parser and pointer lane together under 88% (`make coverage-floor`) |
+
+Optional: `.pre-commit-config.yaml` runs ruff, mypy, `cargo fmt --check`, a JSON parse check and the protocol spec test on each commit, using the tools already in `.venv`. Install it with `uvx pre-commit install` (or `pipx run pre-commit install`).
 
 ## Style
 

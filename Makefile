@@ -78,7 +78,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: brain-golden brain-golden-check coverage lint-rust venv test-all test-brain test-protocol test-clients test-windows test-linux test-macos build-clients
+.PHONY: brain-golden brain-golden-check coverage coverage-floor lint-rust venv test-all test-brain test-protocol test-clients test-windows test-linux test-macos build-clients
 
 venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
@@ -109,8 +109,14 @@ lint-rust:
 	cargo fmt --manifest-path $(CLIENTS) --all -- --check
 	cargo clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets -- -D warnings
 
+# The floors sit a few points under today's numbers (81% and 91%), so a
+# change that drops tests for the safety gate, the planner loop, the command
+# parser or the pointer lane fails CI.
+CORE_COVERAGE = src/freefall/safety/*,src/freefall/brain/*,src/freefall/commands.py,src/freefall/point/*,src/freefall/redact.py
+
 coverage: venv
 	$(PY) -m pytest -p no:cacheprovider --cov=freefall --cov-report=term-missing:skip-covered
+	$(MAKE) coverage-floor
 	FREEFALL_PYTHON=$(abspath $(PY)) cargo llvm-cov --locked --manifest-path $(CLIENTS) --workspace --summary-only
 
 test-clients: venv
@@ -128,3 +134,7 @@ test-macos:
 build-clients:
 	cargo build --locked --release --manifest-path $(CLIENTS)
 
+
+coverage-floor:
+	$(PY) -m coverage report --fail-under=78 > /dev/null
+	$(PY) -m coverage report --include='$(CORE_COVERAGE)' --fail-under=88
