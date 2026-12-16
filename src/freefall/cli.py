@@ -338,11 +338,14 @@ def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for the pointer lane. Sends no frames."""
     if not cfg.pointer or cfg.pointer.strip().lower() in ("off", "none"):
         return "off (optional: FREEFALL_POINTER=dexter and FREEFALL_DEXTER_URL=ws://host:port/ws)", None
-    from .point import PointerError, pointer_url
+    from .point import PointerError, is_grounder, pointer_url, pointer_where
     from .point.dexter import cleartext_remote
     from .point.dexter import probe as dexter_probe
 
     try:
+        if is_grounder(cfg.pointer):
+            # Its model is checked like any provider (keys above); nothing to probe.
+            return f"ok: {pointer_where(cfg.pointer, cfg)}", None
         url = pointer_url(cfg.pointer, cfg)
     except PointerError as exc:
         return f"MISCONFIGURED: {exc}", f"The pointer lane is on but {exc}."
@@ -475,7 +478,8 @@ async def _run_async(args, cfg: Config) -> int:
     live = bool(args.live)
     clock = SessionClock()
     out = Printer(clock)
-    tele = Telemetry(cfg.runs_dir, clock, keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
+    tele = Telemetry(cfg.runs_dir, clock, keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
+                     zero_retention=cfg.zero_retention)
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
@@ -515,7 +519,8 @@ async def _run_async(args, cfg: Config) -> int:
                       remote=cfg.risk_remote,
                       confirm=terminal_confirm, live=live,
                       confirmations=cfg.confirmations and not getattr(args, "no_confirm", False))
-    tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    tasks = TaskStore(":memory:" if cfg.zero_retention else Path(cfg.data_dir) / "tasks.sqlite",
+                      session=tele.session_id)
     from .act.ax import element_chain
 
     brain = Brain(
@@ -772,6 +777,16 @@ def cmd_bench(args) -> int:
     if args.target == "live" and sys.platform == "win32":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
+    if args.target == "planners":
+        from .bench_planners import DEFAULT_MODELS, bench_planners
+
+        cfg = _config_from_args(args)
+        models = [m.strip() for m in (args.models or ",".join(DEFAULT_MODELS)).split(",") if m.strip()]
+        try:
+            return asyncio.run(bench_planners(models, cfg, n=args.n, seed=args.seed, min_hit=args.min_hit,
+                                              out=Path(args.json) if args.json else None))
+        except KeyboardInterrupt:
+            return 130
     if args.target == "live":
         from .bench_live import bench_live
 
@@ -801,7 +816,7 @@ def cmd_bench(args) -> int:
         grabs.append((t1 - t0) * 1000)
         encs.append((t2 - t1) * 1000)
         sizes.append(len(jpeg))
-    med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
+    med = lambda xs: sorted(xs)[len(xs) // 2]
     print(f"capture {backend.name}: {img.width}x{img.height}, grab median {med(grabs):.1f} ms, "
           f"jpeg q{cfg.jpeg_quality} median {med(encs):.1f} ms, {med(sizes) // 1024} KB")
     if args.provider:
@@ -863,12 +878,17 @@ def build_parser() -> argparse.ArgumentParser:
     bg.add_argument("--reset", action="store_true", help="delete the counts")
     bg.set_defaults(func=cmd_bg_stats)
 
-    b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
+    b = sub.add_parser("bench", help="measure capture and provider latency, compare planner models (bench planners), "
+                                     "or Live mode vs the planner (bench live)")
     common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
+    b.add_argument("target", nargs="?", default="capture", choices=["capture", "planners", "live"])
     b.add_argument("-n", type=int, default=10)
     b.add_argument("--provider", help="also ping this provider")
     b.add_argument("--provider-n", type=int, default=3)
+    pb = b.add_argument_group("bench planners (drawn scenes, same prompt for every model; -n scenes per model)")
+    pb.add_argument("--models", help="comma list of provider specs (default: a hosted set; add ollama:... for local)")
+    pb.add_argument("--min-hit", type=float, default=0.9, help="hit rate a model needs to be picked")
+    pb.add_argument("--seed", type=int, default=1)
     lb = b.add_argument_group("bench live (FixtureApp, background mode, scripted WAV request)")
     lb.add_argument("--runs", type=int, default=10)
     lb.add_argument("--modes", default="live,planner", help="comma list: live, planner")
@@ -961,8 +981,21 @@ def exit_with_app(stdin=None) -> None:
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
 
+def setup_logging() -> None:
+    """Log lines go to stderr (the app keeps them in brain.log). Level from
+    FREEFALL_LOG_LEVEL (DEBUG, INFO, WARNING (default), ERROR); DEBUG adds
+    the brain's step-by-step trace, which holds the text the AI types."""
+    import logging
+
+    name = os.environ.get("FREEFALL_LOG_LEVEL", "WARNING").strip().upper()
+    level = logging.getLevelNamesMapping().get(name, logging.WARNING)
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
 def cmd_serve(args):
     from .server import serve, take_token
+
+    setup_logging()
 
     token = take_token()  # before anything can start a child process that would inherit it
     cfg = _config_from_args(args)
@@ -973,10 +1006,10 @@ def cmd_serve(args):
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
         exit_with_app()
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
-        from .point import PointerError, pointer_url
+        from .point import PointerError, pointer_where
 
         try:
-            print(f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
+            print(f"pointer lane: {cfg.pointer} at {pointer_where(cfg.pointer, cfg)} "
                   "(used only by clients with a target app)", flush=True)
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)

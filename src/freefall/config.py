@@ -12,13 +12,15 @@ works without the key touching disk.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
-import sys
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+log = logging.getLogger(__name__)
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -63,7 +65,7 @@ CONFIG_PATHS = [
 # The user config and an explicit --config path keep full trust; environment
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
-    "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
+    "zero_retention", "openrouter_privacy", "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
     "confirmations",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
 })
@@ -135,6 +137,14 @@ class Config:
     # OpenRouter: try the model's hosts fastest first ("latency"), or
     # "throughput", "price"; "" = OpenRouter's default routing.
     openrouter_sort: str = "latency"
+    # Guide mode coaching: show one step, wait for the user to do it (up to
+    # guide_coach_wait_s), then show the next. False: answer once and stop.
+    guide_coach: bool = True
+    guide_coach_wait_s: float = 90.0
+    # OpenRouter data retention: "zdr" = only hosts with zero data retention,
+    # "deny" = only hosts that neither store prompts nor train on them,
+    # "" = any host. docs/PROVIDERS-DATA.md lists what each provider keeps.
+    openrouter_privacy: str = "zdr"
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
 
@@ -154,7 +164,7 @@ class Config:
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
     # FREEFALL_DEXTER_URL set these from the environment.
-    pointer: str = ""  # "" | "dexter" | "dexter:ws://host:port/ws"
+    pointer: str = ""  # "" | "dexter" | "dexter:ws://host:port/ws" | "grounder" | "grounder:<provider spec>"
     dexter_url: str = ""
     pointer_max_seconds: float = 20.0
     # When the screen does not show the effect, Dexter presses again. Cap it.
@@ -172,12 +182,22 @@ class Config:
     # keys are held ("" = off). Any failure falls back to `stt` on the same audio.
     stt_stream: str = "openai-realtime:gpt-live-transcribe"
     stt_stream_timeout_s: float = 2.5
+    # Push to talk in Full access, Guide and Dry-run: transcribe the audio so
+    # far every partial_every_s and start planning and acting as soon as the
+    # decider judges it a complete request (p >= partial_threshold). The
+    # final transcript then updates the running task. Needs a decider key.
+    start_on_partial: bool = True
+    partial_threshold: float = 0.7
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    # "continuous": a steady low-frame-rate video of the whole screen (about 1
+    # fps while you talk or it acts, one frame every 3 s when idle);
+    # "changes": only changed frames, small changes as crops (fewer tokens).
+    live_video: str = "continuous"
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual
@@ -193,6 +213,12 @@ class Config:
     runs_keep_days: int = 30  # delete logs older than this; 0 = keep forever
     runs_keep_files: int = 500  # keep at most this many logs; 0 = no limit
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
+    # Zero retention: nothing the user said or typed, no prompt and no model
+    # reply is written to disk. Run logs keep only timings, counts and fixed
+    # labels; the task list lives in memory; Full access forgets the files
+    # it created when the brain stops. Typed text and keys are scrubbed from
+    # run logs either way (telemetry.scrub).
+    zero_retention: bool = False
     data_dir: str = str(Path.home() / ".freefall")
 
     # Background mode reliability (server/bgverify.py). After an
@@ -309,9 +335,8 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
     """Drop keys a working-directory config may not set, and say which."""
     dropped = [k for k in data if str(k).replace("-", "_") in CWD_CONFIG_UNTRUSTED]
     if dropped:
-        print(f"warning: ignoring {', '.join(dropped)} from ./freefall.toml (a working-directory "
-              "config may not change keys, endpoints or safety checks; use the user config or --config)",
-              file=sys.stderr, flush=True)
+        log.warning("ignoring %s from ./freefall.toml (a working-directory config may not change keys, "
+                    "endpoints or safety checks; use the user config or --config)", ", ".join(dropped))
     return {k: v for k, v in data.items() if k not in dropped}
 
 

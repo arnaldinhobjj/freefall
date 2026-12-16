@@ -11,7 +11,7 @@ import logging
 import sys
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
 
 from ..safety.killswitch import KillSwitch
 from .quartz import OUR_TAG
@@ -140,7 +140,7 @@ class UserInputMonitor:
         self._ready.set()
         Q.CFRunLoopRun()
 
-    def start(self) -> "UserInputMonitor":
+    def start(self) -> UserInputMonitor:
         self._thread = threading.Thread(target=self._run, name="freefall-input-tap", daemon=True)
         self._thread.start()
         if not self._ready.wait(2.0):

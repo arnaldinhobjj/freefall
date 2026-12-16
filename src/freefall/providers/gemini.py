@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import re
-from typing import AsyncIterator, Literal, Sequence
+from typing import Literal
+from collections.abc import AsyncIterator, Sequence
 
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import math
 import re
 import struct
@@ -16,6 +17,7 @@ from PIL import Image
 from .. import instant
 from . import bgverify
 from ..audio.stt import make_stt, make_stt_stream
+from ..audio.voice import intent_ready
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -24,6 +26,7 @@ from ..config import split_spec
 from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..redact import redact
 from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
 from ..tasks import TaskStore
 from ..elements import ElementStore
@@ -31,6 +34,15 @@ from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
+# The brain's step-by-step trace (commands, gate verdicts, provider errors),
+# with keys redacted. Off unless FREEFALL_LOG_LEVEL=DEBUG: it holds the text
+# the AI types.
+BRAIN_TRACE = logging.getLogger("freefall.brain")
+
+
+def _trace(line: str) -> None:
+    if BRAIN_TRACE.isEnabledFor(logging.DEBUG):
+        BRAIN_TRACE.debug("%s", redact(str(line)))
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Connections stay open for providers._http.KEEPALIVE_S; warming more often
@@ -42,8 +54,9 @@ WARM_EVERY_S = 60.0
 PERMISSIONS = {"default", "full_access"}
 READBACK_S = 30  # how long a read-back waits for the user's answer
 YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "confirm",
-             "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí"}
-NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao"}
+             "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí", "oui", "ouais", "d'accord", "ja", "jawohl"}
+NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao",
+             "non", "attends", "nein", "nicht", "warte"}
 
 
 def is_yes(text):
@@ -83,10 +96,38 @@ def _point(value):
     if not isinstance(value, dict):
         return None
     x, y = value.get("x"), value.get("y")
-    if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
+    # int or float, not bool (a bool is an int to isinstance)
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or not isinstance(y, (int, float)) or isinstance(y, bool):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
         return None
     return {"x": float(x), "y": float(y)}
 
+
+
+def words_after(partial: str, final: str, min_words: int = 2) -> str:
+    """The words `final` adds after `partial` when it starts with the same
+    words (case and punctuation aside); "" when it does not or adds fewer
+    than `min_words`."""
+    def norm(w: str) -> str:
+        return "".join(ch for ch in w.lower() if ch.isalnum())
+
+    head = [norm(w) for w in partial.split()]
+    words = final.split()
+    head = [w for w in head if w]
+    got = [norm(w) for w in words]
+    i = j = 0
+    while i < len(head) and j < len(got):
+        if not got[j]:
+            j += 1
+            continue
+        if got[j] != head[i]:
+            return ""
+        i, j = i + 1, j + 1
+    if i < len(head):
+        return ""
+    rest = words[j:]
+    return " ".join(rest) if sum(1 for w in rest if norm(w)) >= min_words else ""
 
 class Session:
     def __init__(self, cfg, ws=None):
@@ -131,8 +172,9 @@ class Session:
         # Full access: paths the AI created (SafetyGate), kept across
         # restarts in the data folder. Only for a client on this machine:
         # those paths are this machine's files.
-        self.created_paths = CreatedPaths(
-            Path(cfg.data_dir) / CREATED_FILE if self.same_machine and getattr(cfg, "data_dir", "") else None)
+        # Zero retention: kept in memory only, forgotten when the brain stops.
+        keep = self.same_machine and getattr(cfg, "data_dir", "") and not getattr(cfg, "zero_retention", False)
+        self.created_paths = CreatedPaths(Path(cfg.data_dir) / CREATED_FILE if keep else None)
         # Background mode: per-app success counts (bgverify), and the gate's
         # last verdict, which decides whether a silent AX press may be retried.
         path = bgverify.stats_path(cfg)
@@ -156,13 +198,18 @@ class Session:
         self.warming = None  # task opening model connections at push to talk
         self.warmed_at = None  # brain clock of the last warm-up
         self.stt_stream = None  # realtime transcription of the current push to talk
+        self.talking = False  # push to talk: audio is arriving
+        self.partial_watch = None  # task transcribing the audio so far (start_on_partial)
+        self.early_brain = None  # the brain started from a partial transcript
+        self.early_text = ""  # the partial transcript it started from
         self.prewarming = None  # planner cache warm-up for the current push to talk
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id,
-                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
+                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
+                                       zero_retention=getattr(cfg, "zero_retention", False))
 
     async def emit(self, kind, **data):
         if self.ws is not None:
@@ -341,6 +388,9 @@ class Session:
             except Exception as exc:
                 self.last_error = f"stt stream: {type(exc).__name__}: {exc}"[:300]
                 self.stt_stream = None
+        self.talking = True
+        if self.early_start_allowed() and (self.partial_watch is None or self.partial_watch.done()):
+            self.partial_watch = loop.create_task(self.watch_partial())
         if getattr(self.cfg, "prewarm_planner", False) and (self.prewarming is None or self.prewarming.done()):
             self.prewarming = loop.create_task(self.prewarm())
         now = self.clock.now()
@@ -400,6 +450,48 @@ class Session:
     async def warm(self):
         await asyncio.gather(*(http_warm(u) for u in self.warm_urls()), return_exceptions=True)
 
+    def early_start_allowed(self):
+        """Start on a partial transcript only where nothing is read back
+        first (Full access, Guide, Dry-run): a read-back needs the whole
+        request. Off with start_on_partial = false or without a decider key."""
+        if not getattr(self.cfg, "start_on_partial", True) or self.live is not None:
+            return False
+        if not (self.permissions == "full_access" or self.mode in ("dry-run", "guide")):
+            return False
+        vendor, _ = split_spec(self.cfg.decider or "")
+        return vendor not in ("", "local") and bool(self.cfg.api_key(vendor) or vendor == "fake")
+
+    async def watch_partial(self):
+        """While the talk keys are held: transcribe the audio so far every
+        `partial_every_s`. Once it is a complete request addressed to
+        Freefall (the decider says p >= `partial_threshold`), start planning
+        and acting on it; the final transcript then upgrades the task
+        (Brain.add_utterance) instead of starting a new one."""
+        cfg = self.cfg
+        every = max(0.3, float(getattr(cfg, "partial_every_s", 1.0)))
+        try:
+            decider = get_decider(cfg.decider, cfg)
+            stt = make_stt(cfg.stt, cfg)
+            while self.talking:
+                await asyncio.sleep(every)
+                pcm = bytes(self.audio)
+                if not self.talking or len(pcm) < 24000 * 2 * 0.8 or (self.job and not self.job.done()):
+                    continue
+                text = (await stt.transcribe(pcm, 24000)).strip()
+                if len(text.split()) < 4 or not self.talking:
+                    continue
+                if instant.match(text, last_scroll=self.last_scroll, now=self.clock.now()) is not None:
+                    continue  # instant commands run in milliseconds after release anyway
+                p = await intent_ready(decider, text)
+                if p is None or p < getattr(cfg, "partial_threshold", 0.7) or not self.talking:
+                    continue
+                if self.answer_readback(text) or self.guard_tripped() or (self.job and not self.job.done()):
+                    return
+                await self.start(text, ask=True, partial=True)
+                return
+        except Exception as exc:
+            self.last_error = f"partial: {type(exc).__name__}: {exc}"[:300]
+
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
@@ -426,6 +518,19 @@ class Session:
     async def listen(self, pcm, stream=None):
         try:
             text = await self.transcribe(pcm, stream)
+            early, self.early_brain = self.early_brain, None
+            if early is not None:
+                # Already started on the partial: hand the running task the
+                # whole request. A task that already ended is not run again.
+                if text.strip() and self.job and not self.job.done():
+                    early.add_utterance(text)
+                    return
+                # It already finished: run only what the user said after the
+                # partial ("open Mail" ... "and search for the invoice").
+                rest = words_after(self.early_text, text)
+                if rest and not self.guard_tripped():
+                    await self.start(rest, ask=True)
+                return
             if self.answer_readback(text):
                 return
             if text.strip() and not self.guard_tripped():
@@ -462,14 +567,18 @@ class Session:
             case "input.audio.end":
                 if (
                     not self.audio
-                    or self.transcription
-                    and not self.transcription.done()
+                    or (self.transcription
+                    and not self.transcription.done())
                 ):
                     raise ValueError("missing audio or busy")
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 stream, self.stt_stream = self.stt_stream, None
+                self.talking = False
+                watch, self.partial_watch = self.partial_watch, None
+                if watch is not None and not watch.done():
+                    watch.cancel()
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), stream))
                 self.audio.clear()
             case "input.text.append":
@@ -512,7 +621,8 @@ class Session:
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
-                if not self.tasks.get(key):
+                task = self.tasks.get(key)
+                if not task:
                     raise ValueError("unknown task")
                 if self.current == key or (
                     event["type"] == "task.activate"
@@ -521,7 +631,7 @@ class Session:
                 ):
                     await self.stop()
                 if event["type"] == "task.activate":
-                    await self.start(self.tasks.get(key).title, key=key, ask=True)
+                    await self.start(task.title, key=key, ask=True)
                 else:
                     self.tasks.done(key)
                     if event["type"] == "task.dismiss":
@@ -586,7 +696,7 @@ class Session:
             clock=self.clock,
             tasks=self.tasks,
             gate=WireGate(self, decision),
-            printer=lambda _: None,
+            printer=_trace,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             telemetry=self.telemetry,
@@ -600,6 +710,8 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
+                coach=guide and getattr(cfg, "guide_coach", True),
+                coach_wait_s=getattr(cfg, "guide_coach_wait_s", 90.0),
                 background=self.mode == "background",
             ),
         )
@@ -613,7 +725,7 @@ class Session:
         return b
 
     def idle(self):
-        if self.stopping or self.job and not self.job.done():
+        if self.stopping or (self.job and not self.job.done()):
             raise ValueError("busy, stop the active task first")
 
     def answer_readback(self, text):
@@ -664,9 +776,11 @@ class Session:
         await self.label("Thinking")
         return True
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, ask=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, ask=False, partial=False):
         """ask=True: a request from the user (voice, typed, a task picked
-        from the list), read back or announced per `permissions` first."""
+        from the list), read back or announced per `permissions` first.
+        partial=True: `text` is a partial transcript; the final one is handed
+        to the same brain (listen)."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -691,9 +805,16 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if partial:
+            b.task_from_partial = True
+            self.early_brain = b
+            self.early_text = text
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        if t is None:
+            self.mode = previous
+            raise ValueError("unknown task")
         if self.telemetry:
-            self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+            self.telemetry.event("task_start", task_id=t.id, mode=self.mode, partial=partial)
         self.stopped.discard(t.id)
         self.current = t.id
         self.job = asyncio.create_task(self.plan(b, t, ask=ask))
@@ -720,7 +841,13 @@ class Session:
             if ask and not await self.permitted(t.title):
                 return await self.not_confirmed(t)
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            # Coaching waits for the user between steps; the brain keeps that
+            # time off its own budget, so the deadline here allows for it too.
+            limit = self.cfg.max_seconds
+            bc = getattr(b, "cfg", None)
+            if bc is not None and bc.guide and bc.coach:
+                limit += bc.coach_max_steps * bc.coach_wait_s
+            async with asyncio.timeout(limit):
                 await self.fresh()
                 result = await b.run(t.title)
             if b.cfg.guide:
@@ -732,11 +859,12 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message="Task ended without verification",
-                )
+                message = "Task ended without verification"
+                if "openrouter_privacy" in (result.error or ""):
+                    # A fixed sentence, not the provider's error text.
+                    message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
+                               "model, or set openrouter_privacy = \"deny\" or \"\" in the config.")
+                await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
@@ -844,8 +972,9 @@ class Session:
                 grounder = None
         ax = self.ax_query if "ax.query" in self.capabilities else None
         decider = get_decider(cfg.decider, cfg)
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider)
-        agent = LiveAgent(self, backend, resolver, decider)
+        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider,
+                            changed_seq=lambda: self.ring.last_changed_seq)
+        agent = LiveAgent(self, backend, resolver, decider, video=getattr(cfg, "live_video", "continuous"))
         try:
             await agent.start()
         except Exception as exc:
@@ -894,7 +1023,8 @@ class Session:
     async def stop_for_guard(self):
         """The frame guard tripped: end Live and any running task now, so no
         further model call happens in this session."""
-        self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
+        tripped = self.frame_guard.tripped if self.frame_guard else None
+        self.last_error = f"frame guard tripped: {tripped}"
         await self.live_stop()
         await self.stop(False)
 
@@ -914,6 +1044,14 @@ class Session:
     async def stop(self, notify=True):
         self.stopping = True
         self.audio.clear()
+        # A partial-transcript watcher holds its own copy of the audio: end
+        # the utterance so it cannot start the cancelled request afterwards.
+        self.talking = False
+        self.early_brain = None
+        watch, self.partial_watch = self.partial_watch, None
+        if watch is not None and not watch.done() and watch != asyncio.current_task():
+            watch.cancel()
+            await asyncio.gather(watch, return_exceptions=True)
         if self.live is not None:
             self.live.cancel_tools()
         self.fresh_after = self.clock.now()
@@ -974,6 +1112,8 @@ class Session:
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
                 f = self.ring.newest()
+                if f is None:
+                    raise ValueError("no screen frame")
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
@@ -1007,7 +1147,8 @@ class Session:
                 try:
                     return await self.job
                 except asyncio.CancelledError:
-                    if asyncio.current_task().cancelling():
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
                         raise
                     raise ValueError("interrupted") from None
                 finally:

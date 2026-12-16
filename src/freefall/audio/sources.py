@@ -6,7 +6,7 @@ import array
 import asyncio
 import wave
 from pathlib import Path
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
 
 CHUNK_MS = 30
 

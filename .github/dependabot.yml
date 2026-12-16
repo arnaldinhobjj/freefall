@@ -1,0 +1,33 @@
+# Weekly pull requests when a pinned dependency or action has a newer
+# version, security fixes included. Every pin here is exact on purpose, so
+# each update is one reviewed change.
+#
+# pip: Dependabot edits the pins in pyproject.toml; run `make lock` on its
+# branch (tests/test_lockfile.py fails until the lock files match).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: "/clients"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      rust:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

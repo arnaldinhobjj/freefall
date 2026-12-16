@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from ..decide import base as dq
 from ..decide.base import Decider
@@ -28,6 +28,21 @@ INTENT_COMPLETE = dq.Question(
         "assistant could start acting now without waiting for the rest?"
     ),
 )
+
+
+async def intent_ready(decider: Decider | None, text: str, timeout: float = 3.0) -> float | None:
+    """P(a partial transcript is already a complete request addressed to the
+    agent): the smaller of addressed_to_agent and intent_complete, or None
+    when there is no decider or it failed."""
+    if decider is None:
+        return None
+    try:
+        answers = await asyncio.wait_for(
+            decider.decide([dq.addressed_to_agent(), INTENT_COMPLETE], text=text), timeout)
+    except Exception:
+        return None
+    probs = [a.probability for a in answers if a.probability is not None]
+    return min(probs) if len(probs) == 2 else None
 
 
 @dataclass

@@ -97,7 +97,8 @@ class WireGate(SafetyGate):
         return approved is True
 
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+        # The plan check runs before the event, so the app shows a plan block.
+        v = self.planned_verdict(cmd, v)
         s = self.s
         await s.emit(
             "computer.safety.finished",
@@ -106,12 +107,17 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        v = await super().finalize(cmd, v)
+        v = await self.settle(cmd, v)
         # The sink may repeat a press that changed nothing (bgverify): only
         # one this verdict allowed outright.
         self.s.last_verdict = v
         self.s.last_gate = self
         return v
+
+
+# How long a callout stays up (the client fades it at the end): long enough
+# to read a sentence while doing the step.
+CALLOUT_TTL_MS = 12_000
 
 
 class DryRunOnly(ValueError):
@@ -150,6 +156,17 @@ class WireSink(Executor):
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb in ("task", "note"):
             await s.publish_tasks()
+        if cmd.verb == "callout":
+            # Drawn by the brain, not run by the client: a text box next to
+            # X Y on the overlay (ClientSession.ink, shape "callout").
+            if frame is not None and stale(cmd, frame, s.ring.newest(), s.clock.now()):
+                return ExecResult(cmd, error="stale_target")  # the screen moved under it
+            a = cmd.args
+            await s.emit("ink.draw", shape="callout",
+                         params={"x": a["x"], "y": a["y"], "w": 1, "h": 1, "text": a["text"],
+                                 "size": a["size"], "side": a["side"]},
+                         color=a["color"], ttl_ms=CALLOUT_TTL_MS)
+            return ExecResult(cmd, posted_t=s.clock.now())
         if s.local:
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:
@@ -236,6 +253,8 @@ class WireSink(Executor):
 
 
 class SessionBrain(Brain):
+    executor: WireSink  # always a WireSink here: it carries the session (.s)
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -310,15 +329,16 @@ class SessionBrain(Brain):
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
-        commands = [
+        parsed = [
             parse_line(line, width=frame.width, height=frame.height, elements=table)
             for line in lines
         ]
         if any(
             not isinstance(c, Command) or "\n" in line or "\r" in line
-            for c, line in zip(commands, lines)
+            for c, line in zip(parsed, lines)
         ):
             raise ValueError("invalid command batch")
+        commands = [c for c in parsed if isinstance(c, Command)]  # all of them, checked above
         self.task = "Direct commands"
         for i, cmd in enumerate(commands, 1):
             t = self.clock.now()

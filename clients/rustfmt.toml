@@ -1,0 +1,3 @@
+# Lines up to 130 columns, as the code was written; CI runs cargo fmt --check.
+max_width = 130
+use_small_heuristics = "Max"

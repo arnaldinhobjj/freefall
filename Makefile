@@ -15,6 +15,8 @@ help:
 	@echo "make test        Python tests and Swift tests"
 	@echo "make lint        ruff and mypy on the Python brain"
 	@echo "make lock        rewrite requirements*.lock (with hashes) after changing a pin"
+	@echo "make coverage    Python and Rust test coverage (Rust needs cargo-llvm-cov)"
+	@echo "make lint-rust   cargo fmt --check and cargo clippy -D warnings on the Rust clients"
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make clean       remove .venv and build output"
 
@@ -66,6 +68,7 @@ lint: $(PY)
 lock:
 	uv pip compile -q pyproject.toml --universal --generate-hashes --python-version 3.11 --no-header -o requirements.lock
 	uv pip compile -q pyproject.toml --extra dev --extra lint --universal --generate-hashes --python-version 3.11 --no-header -o requirements-dev.lock
+	uv pip compile -q requirements-audit.in --universal --generate-hashes --python-version 3.11 --no-header -o requirements-audit.lock
 
 clean:
 	rm -rf .venv app/build app/.build
@@ -75,7 +78,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: brain-golden venv test-all test-brain test-protocol test-clients test-windows test-linux test-macos build-clients
+.PHONY: brain-golden brain-golden-check coverage lint-rust venv test-all test-brain test-protocol test-clients test-windows test-linux test-macos build-clients
 
 venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
@@ -96,6 +99,19 @@ test-protocol: venv
 brain-golden: venv
 	$(PY) clients/brain/scripts/gen_golden.py
 	$(PY) clients/brain/scripts/gen_golden_stage2.py
+
+# Rust parity against the Python brain as it is now (what CI checks):
+# re-record the fixtures, then run the Rust parity tests on them.
+brain-golden-check: brain-golden
+	cargo test --locked --manifest-path $(CLIENTS) -p freefall-brain-core --test golden --test golden2
+
+lint-rust:
+	cargo fmt --manifest-path $(CLIENTS) --all -- --check
+	cargo clippy --locked --manifest-path $(CLIENTS) --workspace --all-targets -- -D warnings
+
+coverage: venv
+	$(PY) -m pytest -p no:cacheprovider --cov=freefall --cov-report=term-missing:skip-covered
+	FREEFALL_PYTHON=$(abspath $(PY)) cargo llvm-cov --locked --manifest-path $(CLIENTS) --workspace --summary-only
 
 test-clients: venv
 	FREEFALL_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Callable
+from collections.abc import Callable
 
 from PIL import Image
 
@@ -89,7 +89,7 @@ class Capturer:
             elapsed = time.monotonic() - start
             self._stop.wait(max(0.0, period - elapsed))
 
-    def start(self) -> "Capturer":
+    def start(self) -> Capturer:
         if self._thread is None:
             self._thread = threading.Thread(target=self._run, name="freefall-capture", daemon=True)
             self._thread.start()

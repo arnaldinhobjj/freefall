@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Sequence
+from collections.abc import Sequence
 
 from ..types import Frame
 from .base import Answer, Question

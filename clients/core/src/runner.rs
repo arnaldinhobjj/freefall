@@ -144,6 +144,9 @@ mod tests {
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
-        assert_eq!(parse_args(&s(&["--mode", "background", "--private", "FixtureApp"])).unwrap().private.as_deref(), Some("FixtureApp"));
+        assert_eq!(
+            parse_args(&s(&["--mode", "background", "--private", "FixtureApp"])).unwrap().private.as_deref(),
+            Some("FixtureApp")
+        );
     }
 }

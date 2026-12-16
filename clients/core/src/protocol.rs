@@ -44,14 +44,38 @@ pub mod ev {
 }
 
 pub const CLIENT_TO_BRAIN: [&str; 15] = [
-    ev::SESSION_CREATE, ev::INPUT_TEXT_APPEND, ev::INPUT_AUDIO_END, ev::COMMAND_RESULTS, ev::INPUT_NACK,
-    ev::TASK_ACTIVATE, ev::TASK_DISMISS, ev::TASK_FINISH, ev::CONFIRM_REPLY, ev::CLIENT_STATE, ev::FRAME_META,
-    ev::LIVE_START, ev::LIVE_STOP, ev::AX_RESULT, ev::AX_ELEMENTS,
+    ev::SESSION_CREATE,
+    ev::INPUT_TEXT_APPEND,
+    ev::INPUT_AUDIO_END,
+    ev::COMMAND_RESULTS,
+    ev::INPUT_NACK,
+    ev::TASK_ACTIVATE,
+    ev::TASK_DISMISS,
+    ev::TASK_FINISH,
+    ev::CONFIRM_REPLY,
+    ev::CLIENT_STATE,
+    ev::FRAME_META,
+    ev::LIVE_START,
+    ev::LIVE_STOP,
+    ev::AX_RESULT,
+    ev::AX_ELEMENTS,
 ];
 pub const BRAIN_TO_CLIENT: [&str; 15] = [
-    ev::SESSION_CREATED, ev::LABEL_UPDATED, ev::COMMANDS, ev::SAFETY_STARTED, ev::SAFETY_FINISHED,
-    ev::CONFIRM_REQUEST, ev::INK_DRAW, ev::SAY, ev::TASK_UPDATED, ev::CLOCK_REPORT, ev::ERROR, ev::LIVE_STATE,
-    ev::LIVE_TRANSCRIPT, ev::LIVE_ACTIVITY, ev::AX_QUERY,
+    ev::SESSION_CREATED,
+    ev::LABEL_UPDATED,
+    ev::COMMANDS,
+    ev::SAFETY_STARTED,
+    ev::SAFETY_FINISHED,
+    ev::CONFIRM_REQUEST,
+    ev::INK_DRAW,
+    ev::SAY,
+    ev::TASK_UPDATED,
+    ev::CLOCK_REPORT,
+    ev::ERROR,
+    ev::LIVE_STATE,
+    ev::LIVE_TRANSCRIPT,
+    ev::LIVE_ACTIVITY,
+    ev::AX_QUERY,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
