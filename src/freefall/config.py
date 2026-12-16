@@ -238,6 +238,9 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+    # Offline: this process reaches only localhost (offline.py). Local models
+    # only; cloud providers fail with an offline-mode error.
+    offline: bool = False
     # `freefall stats` cost: provider string -> [USD per million input
     # tokens, USD per million output tokens]. Prices change, so none are built in.
     prices: dict[str, list[float]] = field(default_factory=dict)
@@ -440,7 +443,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             explicit.add(name)
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None}, explicit)
-    return apply_latency(cfg, explicit)
+    cfg = apply_latency(cfg, explicit)
+    if cfg.offline:
+        from . import offline
+
+        offline.enable()
+    return cfg
 
 
 def split_spec(spec: str) -> tuple[str, str]:
