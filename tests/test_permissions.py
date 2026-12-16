@@ -91,6 +91,31 @@ def test_default_overlay_button_approves(monkeypatch):
     asyncio.run(run())
 
 
+def test_a_yes_faster_than_the_cooldown_counts_as_no(monkeypatch):
+    from freefall.server.session import Session
+
+    planner(monkeypatch)
+    monkeypatch.setattr(Session, "CONFIRM_COOLDOWN_S", 0.5)
+
+    async def run(wait):
+        async with client("background", permissions="default") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="write a note")
+            q = await until(ws, "confirm.request", read_back=True)
+            await asyncio.sleep(wait)
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            if wait:
+                await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            else:
+                assert (await until(ws, "say"))["text"] == "Okay, I won't."
+                await until(ws, "task.updated", state="stopped")
+                await s.job
+            assert not s.asked_at
+
+    asyncio.run(run(0))
+    asyncio.run(run(0.6))
+
+
 def test_default_runs_quick_commands_without_a_read_back():
     async def run():
         async with client("background", permissions="default") as (ws, s):
