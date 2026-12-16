@@ -123,8 +123,19 @@ pub const RETURN_KEYS: &[&str] = &["return", "enter"];
 /// Password managers and the keychain: never clicked or typed in. Matched as
 /// name prefixes, so "1Password 7" and "Bitwarden Desktop" count.
 pub const SENSITIVE_APPS: &[&str] = &[
-    "1password", "bitwarden", "lastpass", "dashlane", "keeper", "keepassxc", "keepassx", "enpass",
-    "nordpass", "proton pass", "roboform", "keychain access", "passwords",
+    "1password",
+    "bitwarden",
+    "lastpass",
+    "dashlane",
+    "keeper",
+    "keepassxc",
+    "keepassx",
+    "enpass",
+    "nordpass",
+    "proton pass",
+    "roboform",
+    "keychain access",
+    "passwords",
 ];
 /// Settings apps: every acting step asks first.
 pub const SETTINGS_APPS: &[&str] = &["system settings", "system preferences", "settings", "control panel"];
