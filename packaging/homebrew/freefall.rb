@@ -18,6 +18,7 @@ cask "freefall" do
   end
 
   auto_updates true
+  depends_on arch: :arm64 # the release workflow builds Apple silicon only
   depends_on macos: ">= :sonoma"
 
   app "Freefall.app"

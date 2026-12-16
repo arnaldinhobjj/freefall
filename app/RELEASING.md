@@ -16,6 +16,13 @@ A tag `vX.Y.Z` runs `.github/workflows/release.yml` on a macOS runner. It:
 `workflow_dispatch` with a version builds, signs and notarizes the same way
 but publishes nothing; the .dmg is kept as a run artifact.
 
+A tag with a suffix, such as `v0.3.0-rc.1`, is published as a GitHub
+prerelease: Sparkle's feed (`releases/latest`) skips it and the cask is not
+touched. If the job fails after the release is published (for example the tap
+push), rerun it: it keeps the published release and hashes that DMG for the
+cask. Each secret is passed only to the step that uses it, never to the app
+or brain build.
+
 ## One-time setup (needs the Apple Developer account)
 
 1. **Developer ID certificate.** In Xcode > Settings > Accounts, or at

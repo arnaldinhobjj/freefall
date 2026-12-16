@@ -36,15 +36,8 @@ jobs:
     name: Sign, notarize and publish (macOS arm64)
     runs-on: macos-latest
     timeout-minutes: 60
-    env:
-      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-      MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-      NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
-      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-      NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
-      SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
-      SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    # Each secret is given only to the step that uses it, so the app and
+    # brain build (which runs third-party build backends) never sees them.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -52,11 +45,19 @@ jobs:
         id: v
         env:
           VERSION_INPUT: ${{ inputs.version }}
+          # Only whether each is set reaches this step, never the value.
+          HAS_MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 != '' }}
+          HAS_MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
+          HAS_NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 != '' }}
+          HAS_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID != '' }}
+          HAS_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER != '' }}
+          HAS_SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
+          HAS_SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY != '' }}
         run: |
           missing=""
           for n in MACOS_CERT_P12 MACOS_CERT_PASSWORD NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER SPARKLE_ED_PRIVATE_KEY SPARKLE_PUBLIC_KEY; do
-            eval "val=\${$n:-}"
-            [ -n "$val" ] || missing="$missing $n"
+            eval "val=\${HAS_$n:-false}"
+            [ "$val" = "true" ] || missing="$missing $n"
           done
           if [ -n "$missing" ]; then
             echo "::error::Missing release secrets or variables:$missing (see the top of .github/workflows/release.yml)"
@@ -70,12 +71,24 @@ jobs:
           case "$version" in
             *[!0-9A-Za-z.-]*|"") echo "::error::bad version '$version'"; exit 1 ;;
           esac
+          # Only X.Y.Z is stable. A tag like v0.3.0-rc.1 is published as a
+          # GitHub prerelease (not served by releases/latest, so Sparkle skips
+          # it) and does not touch the Homebrew cask.
+          if printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            stable=1
+          else
+            stable=0
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
       - name: Import the Developer ID certificate
         id: cert
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
           KC="$RUNNER_TEMP/release.keychain-db"
           KC_PASS="$(uuidgen)"
@@ -113,6 +126,9 @@ jobs:
         working-directory: app
         env:
           FREEFALL_SIGN_ID: ${{ steps.cert.outputs.id }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
         run: |
           scripts/make-dmg.sh "${{ steps.v.outputs.version }}"
           echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
@@ -121,6 +137,8 @@ jobs:
 
       - name: Sparkle appcast
         working-directory: app
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           V="${{ steps.v.outputs.version }}"
           DMG="build/Freefall-$V.dmg"
@@ -163,17 +181,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           V="${{ steps.v.outputs.version }}"
+          # A rerun after a later step failed finds the release already there:
+          # keep it (its DMG is what users download) and go on to the cask.
+          if gh release view "v$V" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release v$V already exists: keeping its assets"
+            exit 0
+          fi
+          PRE=""
+          [ "${{ steps.v.outputs.stable }}" = "1" ] || PRE="--prerelease"
           gh release create "v$V" "app/build/Freefall-$V.dmg" app/build/appcast.xml \
-            --repo "${{ github.repository }}" --title "Freefall $V" --generate-notes
+            --repo "${{ github.repository }}" --title "Freefall $V" --generate-notes $PRE
 
       - name: Update the Homebrew cask
-        if: steps.v.outputs.publish == '1'
+        if: steps.v.outputs.publish == '1' && steps.v.outputs.stable == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "HOMEBREW_TAP_TOKEN not set: skipping the cask update"; exit 0
           fi
           V="${{ steps.v.outputs.version }}"
-          SHA="$(shasum -a 256 "app/build/Freefall-$V.dmg" | cut -d' ' -f1)"
+          # Hash the DMG that is actually on the release, which differs from
+          # this run's build when the release came from an earlier run.
+          gh release download "v$V" --repo "${{ github.repository }}" \
+            --pattern "Freefall-$V.dmg" --dir "$RUNNER_TEMP/published" --clobber
+          SHA="$(shasum -a 256 "$RUNNER_TEMP/published/Freefall-$V.dmg" | cut -d' ' -f1)"
           git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/arnaldinhobjj/homebrew-freefall.git" "$RUNNER_TEMP/tap"
           mkdir -p "$RUNNER_TEMP/tap/Casks"
           sed -e "s/version \"VERSION\"/version \"$V\"/" -e "s/sha256 \"SHA256\"/sha256 \"$SHA\"/" \
@@ -182,6 +215,9 @@ jobs:
           git config user.name "freefall-release"
           git config user.email "freefall-release@users.noreply.github.com"
           git add Casks/freefall.rb
+          if git diff --cached --quiet; then
+            echo "Cask already at $V"; exit 0
+          fi
           git commit -m "freefall $V"
           git push
 
