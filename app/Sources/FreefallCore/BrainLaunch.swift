@@ -209,12 +209,24 @@ public enum BrainLaunch {
             .deletingLastPathComponent().path
     }
 
-    /// Pick the command: recorded venv Python, then the venv next to the app,
-    /// then `uv run` in the repo. `exists` is injected for tests.
+    /// The Python the release build ships inside the app (app/scripts/bundle-brain.sh).
+    public static func bundledPython(bundlePath: String) -> String {
+        bundlePath + "/Contents/Resources/brain/bin/python3"
+    }
+
+    /// Pick the command: the brain bundled in the app (release builds), then
+    /// the recorded venv Python, then the venv next to the app, then `uv run`
+    /// in the repo. `exists` is injected for tests.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String,
                                exists: (String) -> Bool) throws -> Command {
         let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
+        let bundled = bundledPython(bundlePath: bundlePath)
+        if exists(bundled) {
+            // -I: isolated, so PYTHONPATH, user site-packages and the working
+            // folder cannot put other code in front of the bundled brain.
+            return Command(executable: bundled, arguments: ["-I"] + serve)
+        }
         let nearRoot = rootNextTo(bundlePath: bundlePath)
         let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
         let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }

@@ -16,6 +16,13 @@ let testSwift: [SwiftSetting] = v5 + (hasCLTTesting
     ? [.unsafeFlags(["-F", cltFrameworks, "-Xfrontend", "-disable-cross-import-overlays"])] : [])
 let testLink: [LinkerSetting] = hasCLTTesting ? [.unsafeFlags(["-F", cltFrameworks, "-Xlinker", "-rpath", "-Xlinker", cltFrameworks])] : []
 
+// Release builds add Sparkle (auto-update) with FREEFALL_SPARKLE=1
+// (scripts/bundle.sh). Without it the app builds with no network dependency
+// and the "Check for Updates" item is hidden.
+let sparkle = ProcessInfo.processInfo.environment["FREEFALL_SPARKLE"] == "1"
+let appDeps: [Target.Dependency] = ["FreefallCore", "FreefallClient"]
+    + (sparkle ? [.product(name: "Sparkle", package: "Sparkle")] : [])
+
 let package = Package(
     name: "Freefall",
     platforms: [.macOS(.v14)],
@@ -26,6 +33,7 @@ let package = Package(
         .executable(name: "freefall-client", targets: ["freefall-client"]),
         .executable(name: "FixtureApp", targets: ["FixtureApp"]),
     ],
+    dependencies: sparkle ? [.package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0")] : [],
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
         .target(name: "FreefallCore", swiftSettings: v5),
@@ -44,7 +52,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "FreefallApp",
-            dependencies: ["FreefallCore", "FreefallClient"],
+            dependencies: appDeps,
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security")]
         ),
