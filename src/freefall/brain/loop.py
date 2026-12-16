@@ -22,11 +22,12 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
     GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, element_name,
-    parse_line, quote,
+    element_role, parse_line, quote,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..providers.base import Message, Provider
+from ..safety import injection
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -35,6 +36,9 @@ from ..types import Frame
 from .images import for_model
 from .prompt import build_context, system_prompt
 
+# Clicks the repeat breaker counts (BrainConfig.max_repeats). Scrolling and
+# key presses repeat on purpose (page down, next item) and are not counted.
+REPEAT_VERBS = {"click", "double", "el_press"}
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
 
@@ -78,6 +82,10 @@ class BrainConfig:
     # here with feedback to use `open "App"`, and the rest of that turn is
     # skipped: its typing would land in the target app instead.
     background: bool = False
+    # The same click (same line, same target) this many times in a row with
+    # no other action between is refused, and the planner is told to try
+    # something else or ask: a stuck loop clicking a dead button. 0 = off.
+    max_repeats: int = 3
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -181,6 +189,8 @@ class Brain:
         self.gate = gate
         if gate is not None and getattr(gate, "frontmost", None) is None:
             gate.frontmost = self.frontmost_app  # terminal rule (safety/gate.py)
+        if gate is not None and getattr(gate, "target_app", None) is None and hasattr(gate, "target_app"):
+            gate.target_app = self.target_app  # app rules see where Background input goes
         self.clock = clock
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
@@ -204,6 +214,8 @@ class Brain:
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
+        self._last_act = ""  # the last mutating line run, for the repeat breaker
+        self._repeats = 0
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
@@ -387,7 +399,18 @@ class Brain:
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
-        verdict: Verdict = await self.gate.finalize(cmd, await assessment)
+        verdict: Verdict
+        if repeat := self._repeat_check(cmd):
+            # Refused before the gate, so the user is never asked about it.
+            assessment.cancel()
+            verdict = Verdict("deny", repeat)
+            # Not a safety denial: the planner gets the feedback and another try.
+            timing.extra["recoverable"] = True
+            self.feedback.append(f"{cmd.as_written} was refused: it already ran {self.cfg.max_repeats} times in a row "
+                                 "without the task moving on. Try another way, or say what is blocking you.")
+            self._log("repeat_blocked", raw=cmd.raw, repeats=self._repeats)
+        else:
+            verdict = await self.gate.finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
         if verdict.reason:
             # Which rule fired ("types a command into a terminal", ...): no
@@ -425,6 +448,27 @@ class Brain:
         elif getattr(res, "note", None):
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         self._finish_timing(timing)
+
+    def _repeat_check(self, cmd: Command) -> str:
+        """The deny reason when `cmd` would be the same click once too often
+        in a row; any other mutating step starts the count again."""
+        if cmd.verb not in MUTATING:
+            return ""
+        if cmd.verb not in REPEAT_VERBS or self.cfg.max_repeats <= 0:
+            self._last_act, self._repeats = "", 0
+            return ""
+        key = cmd.as_written
+        if cmd.verb == "el_press":
+            # Tables are numbered afresh each frame: #1 on the next screen of a
+            # dialog is another button. Compare what the number points at.
+            el = self.table.get(cmd.args["el"]) if self.table is not None else None
+            if el is not None:
+                key = "el_press " + repr((element_role(el), element_name(el), el.get("x"), el.get("y")))
+        self._repeats = self._repeats + 1 if key == self._last_act else 1
+        self._last_act = key
+        if self._repeats > self.cfg.max_repeats:
+            return f"same click {self._repeats} times in a row"
+        return ""
 
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:
         """Hand one instruction to the pointer lane; gate and run each line it returns."""
@@ -584,6 +628,7 @@ class Brain:
         """The planner request for this turn: (context text, messages, images).
         Consumes the pending feedback and extra images."""
         cursor_px = self._cursor_px(frame)
+        self._injection_check(table)
         a = self.tasks.active()
         context = build_context(
             task=self.task,
@@ -611,6 +656,22 @@ class Brain:
         self.extra_images = []
         messages = [Message("system", self.planner_prompt(table)), Message("user", context)]
         return context, messages, images
+
+    def _injection_check(self, table) -> None:
+        """Screen text that reads like orders to the AI: warn the planner
+        once, and make the gate ask before every acting step from now on."""
+        if not table:
+            return
+        hits = injection.scan(injection.element_texts(table.elements))
+        if not hits:
+            return
+        line = injection.warning(hits)
+        if line not in self.hints:
+            self.hints.append(line)
+            self._log("injection_suspected", where=[w for w, _ in hits[:10]])
+            self.print(f"screen text looks like instructions to the AI: {', '.join(w for w, _ in hits[:5])}")
+        if self.gate is not None:
+            self.gate.suspicious = True
 
     def planner_prompt(self, table) -> str:
         lane: bool | str = self.pointer is not None and not self.cfg.guide
@@ -856,6 +917,10 @@ class Brain:
 
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
+        return None
+
+    def target_app(self) -> str | None:
+        """The app this session's input goes to, when it has one."""
         return None
 
     def _app_check(self) -> str | None:

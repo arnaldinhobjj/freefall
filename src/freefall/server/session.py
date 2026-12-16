@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import struct
+import time
 import uuid
 from contextlib import AsyncExitStack
 from dataclasses import asdict
@@ -38,6 +39,7 @@ HEADER = struct.Struct(">BdI")
 # with keys redacted. Off unless FREEFALL_LOG_LEVEL=DEBUG: it holds the text
 # the AI types.
 BRAIN_TRACE = logging.getLogger("freefall.brain")
+log = logging.getLogger(__name__)
 
 
 def _trace(line: str) -> None:
@@ -130,6 +132,11 @@ def words_after(partial: str, final: str, min_words: int = 2) -> str:
     return " ".join(rest) if sum(1 for w in rest if norm(w)) >= min_words else ""
 
 class Session:
+    # A "yes" that comes back sooner than this after a confirmation was asked
+    # counts as "no": a buffered key press or a double click must not approve
+    # something the user has not had time to read.
+    CONFIRM_COOLDOWN_S = 0.5
+
     def __init__(self, cfg, ws=None):
         self.ws = ws
         self.local = ws is None
@@ -143,6 +150,7 @@ class Session:
         self.consent = False
         self.serial = 0
         self.pending = {}
+        self.asked_at: dict[str, float] = {}  # confirm id -> when it was asked (monotonic)
         self.audio = bytearray()
         self.job = None
         self.current = None
@@ -243,11 +251,23 @@ class Session:
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
             await self.emit(kind, **data)
+            if kind == "confirm.request":
+                self.asked_at[key] = time.monotonic()
             return await asyncio.wait_for(future, timeout)
         except TimeoutError:
             return None
         finally:
             self.pending.pop(key, None)
+            self.asked_at.pop(key, None)
+
+    def too_soon(self, key) -> bool:
+        """Did the answer to confirmation `key` come before the cooldown?"""
+        asked = self.asked_at.get(key)
+        if asked is None or time.monotonic() - asked >= self.CONFIRM_COOLDOWN_S:
+            return False
+        log.warning("confirmation %s answered after %.0f ms: counted as no", key,
+                    (time.monotonic() - asked) * 1000)
+        return True
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -602,7 +622,7 @@ class Session:
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
-                    self.resolve(d["confirm_id"], d["approved"] is True)
+                    self.resolve(d["confirm_id"], d["approved"] is True and not self.too_soon(d["confirm_id"]))
             case "computer.input.nack":
                 await self.stop()
                 if d.get("scope") == "escape":

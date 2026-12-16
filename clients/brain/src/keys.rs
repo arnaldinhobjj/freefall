@@ -198,6 +198,9 @@ pub fn parse_combo(combo: &str) -> Option<Vec<&'static str>> {
     parse_combo_for(combo, Platform::current())
 }
 
+/// The longest real shortcut: four modifiers, fn and a key.
+pub const MAX_COMBO_KEYS: usize = 6;
+
 pub fn parse_combo_for(combo: &str, platform: Platform) -> Option<Vec<&'static str>> {
     let text = crate::py::strip(combo);
     if text == "+" {
@@ -215,7 +218,11 @@ pub fn parse_combo_for(combo: &str, platform: Platform) -> Option<Vec<&'static s
         if p.is_empty() {
             return None;
         }
-        keys.push(normalize_key_for(p, platform)?);
+        let key = normalize_key_for(p, platform)?;
+        if keys.contains(&key) || keys.len() >= MAX_COMBO_KEYS {
+            return None;
+        }
+        keys.push(key);
     }
     if keys.is_empty() { None } else { Some(keys) }
 }

@@ -64,5 +64,8 @@ jobs:
           curl -sSfLo "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" gitleaks
-      - name: Scan the full history
-        run: '"$RUNNER_TEMP/gitleaks" detect --source . --no-banner --redact --exit-code 1'
+      # Only the history of the commit under test (for a PR, main plus that
+      # PR), not every branch fetched: another branch's fake test key must
+      # not fail this one.
+      - name: Scan the full history of this commit
+        run: '"$RUNNER_TEMP/gitleaks" detect --source . --no-banner --redact --exit-code 1 --log-opts=HEAD'

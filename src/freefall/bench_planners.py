@@ -66,7 +66,7 @@ def _font(size: int):
 def make_scene(seed: int) -> Scene:
     """A window with buttons in a toolbar, a sidebar and a dialog; one of
     them is the target. Deterministic for a seed."""
-    rnd = random.Random(seed)
+    rnd = random.Random(seed)  # noqa: S311 (test images, not secrets)
     img = Image.new("RGB", (W, H), (236, 238, 242))
     d = ImageDraw.Draw(img)
     f, small = _font(18), _font(15)

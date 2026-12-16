@@ -1,6 +1,7 @@
 """No TCP, external services or real OS input. Exercise actual WebSocket frames."""
 
 import asyncio
+import os
 import json
 import sys
 from contextlib import asynccontextmanager
@@ -387,6 +388,8 @@ def test_sdk_tools():
             client() as (ws, s),
             create_connected_server_and_client_session(build(s)) as c,
         ):
+            from freefall import __version__
+            assert build(s)._mcp_server.create_initialization_options().server_version == __version__
             tools = (await c.list_tools()).tools
             assert len(tools) == 9 and all(
                 t.description and t.inputSchema for t in tools
@@ -666,3 +669,108 @@ def test_warm_up_skips_vendors_without_a_key(monkeypatch):
         assert s.warm_urls() == []
     finally:
         s.tasks.close()
+
+
+def test_mcp_http_makes_up_a_token_when_none_is_set(monkeypatch):
+    from freefall.mcp import ensure_token
+
+    monkeypatch.delenv("FREEFALL_MCP_TOKEN", raising=False)
+    made = ensure_token()
+    assert made and len(made) == 64 and os.environ["FREEFALL_MCP_TOKEN"] == made
+    assert ensure_token() is None  # set now: kept
+    build(http=True).streamable_http_app()  # the new token passes the length check
+
+
+def test_mcp_http_refuses_other_hosts_and_origins(monkeypatch):
+    """DNS rebinding: a web page that points its own name at 127.0.0.1 sends
+    its own Host and Origin, and is refused even with the right token."""
+    import httpx
+    import secrets
+
+    token = secrets.token_hex(32)
+    monkeypatch.setenv("FREEFALL_MCP_TOKEN", token)
+
+    async def run():
+        app = build(http=True).streamable_http_app()
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8766") as c,
+        ):
+            base = {"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json"}
+            body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            ok = await c.post("/mcp", headers=base, json=body)
+            assert ok.status_code == 200
+            from freefall import __version__
+            assert ok.headers["x-freefall-version"] == __version__ and ok.headers["x-freefall-api"] == "1"
+            denied = await c.post("/mcp", json=body)
+            assert denied.status_code == 401 and denied.headers["x-freefall-api"] == "1"
+            evil_host = await c.post("/mcp", headers={**base, "Host": "evil.example:8766"}, json=body)
+            assert evil_host.status_code in (403, 421)
+            evil_origin = await c.post("/mcp", headers={**base, "Origin": "http://evil.example"}, json=body)
+            assert evil_origin.status_code == 403
+            local_origin = await c.post("/mcp", headers={**base, "Origin": "http://localhost:3000"}, json=body)
+            assert local_origin.status_code == 200
+
+    asyncio.run(run())
+
+
+def test_concurrent_mcp_calls_run_one_task_at_a_time():
+    """Two agents call at once: one task starts, the other is told the
+    session is busy; read-only calls keep working while it runs."""
+    async def run():
+        async with (
+            client() as (ws, s),
+            create_connected_server_and_client_session(build(s)) as c,
+        ):
+            results = await asyncio.gather(
+                *(c.call_tool("freefall_run_task", {"text": f"task {i}"}) for i in range(4)))
+            ok = [r for r in results if not r.isError]
+            busy = [r for r in results if r.isError]
+            assert len(ok) == 1 and len(busy) == 3
+            assert all("busy" in r.content[0].text for r in busy)
+            reads = await asyncio.gather(c.call_tool("freefall_tasks", {}), c.call_tool("freefall_tasks", {}))
+            assert not any(r.isError for r in reads)
+            await until(ws, "computer.commands")
+            assert not (await c.call_tool("freefall_stop", {})).isError
+
+    asyncio.run(run())
+
+
+def test_mcp_config_prints_working_snippets(capsys):
+    import tomllib
+    from freefall import cli
+
+    configs = cli.mcp_configs("/Users/me/my apps/freefall")
+    assert configs["claude"] == "claude mcp add freefall -- '/Users/me/my apps/freefall' mcp"
+    assert tomllib.loads(configs["codex"])["mcp_servers"]["freefall"] == {
+        "command": "/Users/me/my apps/freefall", "args": ["mcp"]}
+    cursor = json.loads(configs["cursor"].split("\n", 1)[1])
+    assert cursor["mcpServers"]["freefall"]["args"] == ["mcp"]
+    assert cli.main(["mcp-config", "codex"]) == 0
+    assert "[mcp_servers.freefall]" in capsys.readouterr().out
+
+
+def test_repeat_refusal_does_not_stop_the_session(monkeypatch):
+    # The repeat breaker hands the planner feedback; in an app session it must
+    # not trip the kill switch the way a safety denial does.
+    class Planner(FakeProvider):
+        async def stream(self, *a, **kw):
+            yield "click 4 6\n" * 4 + 'done "ok"\n'
+
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="test")
+            for _ in range(3):
+                await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            blocked = await until(ws, "computer.safety.finished", outcome="block")
+            assert blocked["reason"] == "same click 4 times in a row"
+            # The run goes on: the done line after the refusal still reaches the app.
+            nxt = (await until(ws, "computer.commands"))["cmds"][0]
+            assert nxt["line"] == 'done "ok"'
+            await ack(ws, nxt)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())

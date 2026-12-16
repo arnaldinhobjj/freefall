@@ -69,3 +69,17 @@ def test_answers_keeps_a_valid_answer():
         [Q], [{"name": "done", "type": "predicate", "probability": 0.25}], "fixture", 0.0
     )
     assert answer.probability == 0.25
+
+
+@pytest.mark.parametrize("raw", ["", "not json", '{"answers": "nope"}', '{"answers": [{"name": "risk"}]}',
+                                 '{"answers": [{"name": "risk", "score": "high"}]}'])
+def test_safety_gate_fails_closed_on_a_malformed_risk_answer(raw):
+    """The risk model's reply is garbage: the offline check answers instead,
+    so a click in a payment task still asks the user."""
+    from freefall.commands import parse_line
+    from freefall.safety.gate import SafetyGate
+
+    gate = SafetyGate(StructuredDecider(Reply(raw)), timeout_s=1)
+    v = asyncio.run(gate.check(parse_line("click 500 300", width=1280, height=800), None,
+                               "Task: pay the electricity bill"))
+    assert v.backend.startswith("local") and v.action != "allow"

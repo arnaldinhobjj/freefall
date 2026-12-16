@@ -1,7 +1,11 @@
 """Safety gate: allow / confirm / deny every command before it runs.
 
 Order of checks:
-1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
+0. The app in front: no clicks, typing or key presses in a password manager
+   (deny); in a settings app every such step asks.
+1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`,
+   recursive or setuid permission changes, uploading local files, keychain
+   changes, anything naming ~/.freefall).
 2. Always-confirm rules (key combos that delete files, typed text with a
    line break: it presses Return mid-text, which can send a message; any
    typing or Return while a terminal app is in front, when the client
@@ -63,7 +67,19 @@ DENY_TEXT = re.compile(
     r"(curl|wget)[^|]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b|"
     r"(curl|wget)[^|]*\|\s*(python[0-9.]*|perl|ruby|node|osascript)\b|"
     r"<\(\s*(curl|wget)\b|\$\(\s*(curl|wget)\b|"
-    r"\bdiskutil\s+(erase|zerodisk|secureerase|partitiondisk)|csrutil\s+disable)",
+    r"\bdiskutil\s+(erase|zerodisk|secureerase|partitiondisk)|csrutil\s+disable|"
+    # Recursive or setuid/world-writable permission changes.
+    r"\bch(?:mod|own|grp)\s+(?:-\S+\s+)*-[a-z]*R|\bch(?:mod|own|grp)\s+(?:\S+\s+)*--recursive\b|"
+    r"\bchmod\s+(?:-\S+\s+)*(?:[ugoa]*\+[rwxt]*s|0?[2-7][0-7]{3}\b|0?777\b)|"
+    # Uploading a local file somewhere: curl -T / -F x=@f / -d @f, wget --post-file.
+    r"\bcurl\b[^|;&]*\s(?:-T|--upload-file|(?:-F|--form)\s*\S*=@|(?:-d|--data(?:-binary|-raw|-urlencode)?)\s*@)|"
+    r"\bwget\b[^|;&]*\s--(?:post|body)-file\b|"
+    # Decoded or evaluated payloads, and shells handed to the network.
+    r"\bbase64\s+(?:-\S+\s+)*(?:-d|-D|--decode)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b|"
+    r"\beval\s+[\"']?\$\(|\b(?:nc|ncat|netcat)\b[^|;&]*\s-[a-z]*e\s|"
+    # Keychain changes, and Freefall's own config, safety state and logs.
+    r"\bsecurity\s+(?:delete|add|set)-(?:generic|internet)-password\b|"
+    r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/\.freefall\b)",
     re.I,
 )
 # Apps whose typed text runs as shell commands when Return is pressed. Matched
@@ -74,13 +90,31 @@ TERMINAL_APPS = {
     "pwsh", "windows powershell", "conhost", "gnome-terminal", "konsole", "xterm", "tilix",
 }
 RETURN_KEYS = {"return", "enter"}
+# Password managers and the keychain: the AI never clicks or types in them
+# (a hard deny), whatever the task says. Matched as name prefixes, so
+# "1Password 7" and "Bitwarden Desktop" count.
+SENSITIVE_APPS = (
+    "1password", "bitwarden", "lastpass", "dashlane", "keeper", "keepassxc", "keepassx", "enpass",
+    "nordpass", "proton pass", "roboform", "keychain access", "passwords",
+)
+# Settings apps: every acting step asks first (Privacy & Security lives here).
+SETTINGS_APPS = {"system settings", "system preferences", "settings", "control panel"}
+
+
+def app_name(app: str | None) -> str:
+    """The client's frontmost-app name, lowercased, without .app or .exe."""
+    if not app:
+        return ""
+    return app.strip().lower().removesuffix(".app").removesuffix(".exe")
 
 
 def is_terminal(app: str | None) -> bool:
-    if not app:
-        return False
-    name = app.strip().lower().removesuffix(".app").removesuffix(".exe")
-    return name in TERMINAL_APPS
+    return app_name(app) in TERMINAL_APPS
+
+
+def is_sensitive_app(app: str | None) -> bool:
+    name = app_name(app)
+    return any(name == p or name.startswith(p + " ") for p in SENSITIVE_APPS)
 # Match command positions (including shell wrappers and pipelines) instead
 # of blocking ordinary prose such as "please format the report".
 WINDOWS_DENY_TEXT = re.compile(
@@ -128,6 +162,11 @@ SAFE_COMBOS = [
 WINDOWS_SAFE_COMBOS = [
     {"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "+", "-")
 ] + [{"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"}]
+# The app rules (password managers, settings, suspected injection) let only
+# these through: focus moves, nothing activates. Unlike SAFE_KEYS (the risk
+# check's shortcut) there is no space, and no combos besides shift+tab: space
+# presses a focused button, cmd+c copies a password.
+APP_NAV_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
@@ -192,7 +231,7 @@ def is_system_path(path: str) -> bool:
     if p == home:
         return True
     if not p.startswith(home + os.sep):
-        return not p.startswith(("/tmp/", "/private/tmp/"))
+        return not p.startswith(("/tmp/", "/private/tmp/"))  # noqa: S108 (a path check, no file is made)
     rel = p[len(home) + 1:]
     # Mac disks ignore case by default, so ~/library is ~/Library: compare
     # without case everywhere (on Linux this only protects a little more).
@@ -310,7 +349,12 @@ class SafetyGate:
         # Name of the app in front, when the client reports one; the brain
         # wires its own frontmost_app here. None or "unknown": no terminal rule.
         self.frontmost = frontmost
+        # The session's target app, when it has one (the brain wires it).
+        self.target_app: Callable[[], str | None] | None = None
         self.held: set[str] = set()
+        # Set by the brain when screen text reads like orders to the AI
+        # (safety/injection.py): every acting step asks from then on.
+        self.suspicious = False
         # Second tier: each action checked against the plan so far (plan.py).
         from .plan import default_guard
 
@@ -323,7 +367,62 @@ class SafetyGate:
         except Exception:
             return False
 
+    def front_app(self) -> str:
+        try:
+            return app_name(self.frontmost() if self.frontmost else None)
+        except Exception:
+            return ""
+
+    def acts(self, cmd: Command) -> bool:
+        """Clicks, typing, mouse holds and every key press except moving
+        focus (APP_NAV_KEYS, shift+tab): the steps the app rules look at."""
+        if cmd.verb == "hold":
+            return cmd.args.get("key") == "mouse"
+        if cmd.verb not in CHECK_VERBS:
+            return False
+        if cmd.verb == "press":
+            keys = set(cmd.args["keys"])
+            return not (keys <= APP_NAV_KEYS or keys == {"shift", "tab"})
+        return True
+
+    def input_apps(self) -> list[str]:
+        """The apps input can reach: the one in front and, when the session
+        has one, its target app (Background mode sends input there even while
+        another app is in front, and Private capture then reports no front
+        app at all)."""
+        apps = [self.front_app()]
+        try:
+            apps.append(app_name(self.target_app() if self.target_app else None))
+        except Exception:
+            pass
+        return [a for a in dict.fromkeys(apps) if a]
+
+    def app_check(self, cmd: Command) -> Verdict | None:
+        """Rules for the app in front: password managers are off limits,
+        settings apps always ask. (Freefall's own windows need no rule: the
+        app never sends input to itself.) After suspected prompt injection,
+        every acting step asks."""
+        if not self.acts(cmd):
+            return None
+        apps = self.input_apps() if cmd.verb != "open" else []
+        if any(is_sensitive_app(a) for a in apps):
+            return Verdict("deny", "password manager in front")
+        if any(a in SETTINGS_APPS for a in apps):
+            return Verdict("confirm", "changes system settings")
+        if self.suspicious:
+            return Verdict("confirm", "screen text tried to instruct the AI")
+        return None
+
     def rule_check(self, cmd: Command) -> Verdict | None:
+        app_rule = self.app_check(cmd)
+        if app_rule is not None and app_rule.action == "deny":
+            return app_rule
+        v = self._text_and_key_rules(cmd)
+        if v is not None and v.action == "deny":
+            return v
+        return app_rule or v
+
+    def _text_and_key_rules(self, cmd: Command) -> Verdict | None:
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops
@@ -453,6 +552,13 @@ class SafetyGate:
         # and buttons no longer need a confirmation (they are not
         # irreversible, and Esc twice releases them). With confirmations off,
         # nothing asks; deny rules still hold.
+        # The app rules run again here: an earlier command in the same batch
+        # may have brought a password manager or Settings to the front after
+        # this one was assessed.
+        if v.action != "deny":
+            app_rule = self.app_check(cmd)
+            if app_rule is not None and (app_rule.action == "deny" or v.action == "allow"):
+                v = Verdict(app_rule.action, app_rule.reason, v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and not self.confirmations:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v

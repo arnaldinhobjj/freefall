@@ -259,7 +259,7 @@ def test_old_run_logs_are_pruned(tmp_path):
     now = time.time()
     for i, age_days in enumerate([0, 1, 2, 40, 50]):
         p = tmp_path / f"run{i}.jsonl"
-        p.write_text("{}\n")
+        p.write_text('{"t": 0, "type": "start"}\n')
         os.utime(p, (now - age_days * 86400, now - age_days * 86400))
     (tmp_path / "notes.txt").write_text("keep")
     deleted = prune_runs(tmp_path, keep_days=30, keep_files=0, now=now)

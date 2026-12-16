@@ -1,0 +1,37 @@
+# Local hooks only: they run the tools already pinned in requirements-dev.lock
+# and the Rust toolchain, so nothing new is downloaded. Install with
+#   uvx pre-commit install
+# or run the same checks by hand with `make lint lint-rust`.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff
+        entry: .venv/bin/python -m ruff check --force-exclude
+        language: system
+        types: [python]
+        files: ^(src|tests)/
+      - id: mypy
+        name: mypy
+        entry: .venv/bin/python -m mypy
+        language: system
+        types: [python]
+        files: ^src/
+        pass_filenames: false
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --manifest-path clients/Cargo.toml --all -- --check
+        language: system
+        files: ^clients/.*\.rs$
+        pass_filenames: false
+      - id: json
+        name: protocol and fixture JSON parse
+        entry: .venv/bin/python -c "import json, sys; [json.load(open(f, encoding='utf-8')) for f in sys.argv[1:]]"
+        language: system
+        types: [json]
+      - id: protocol-spec
+        name: protocol spec matches the code
+        entry: .venv/bin/python -m pytest -p no:cacheprovider -q tests/test_protocol_spec.py
+        language: system
+        files: ^(protocol/|src/freefall/server/|tests/test_protocol_spec\.py)
+        pass_filenames: false

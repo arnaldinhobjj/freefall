@@ -4,7 +4,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import json
 import os
+import shlex
+import shutil
 import sys
 import time
 from contextlib import aclosing
@@ -685,6 +688,131 @@ def cmd_run(args) -> int:
 
 
 # ---------------------------------------------------------------------- replay
+def _captured(fn, *a) -> str:
+    """What fn(*a) prints (stdout and stderr), or the error it raised."""
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            fn(*a)
+    except BaseException as exc:  # a report must not die on one broken section
+        buf.write(f"\n[{type(exc).__name__}: {exc}]")
+    return buf.getvalue()
+
+
+def _no_url_userinfo(value):
+    """Copy of `value` with any user:password@ taken out of URL strings.
+    redact() only knows configured key values, and a base URL can carry
+    its own credentials (load_config keeps them; providers refuse them)."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    if isinstance(value, dict):
+        return {k: _no_url_userinfo(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_no_url_userinfo(v) for v in value]
+    if isinstance(value, str) and "@" in value and "://" in value:
+        try:
+            parts = urlsplit(value)
+        except ValueError:
+            return "[unparsable URL removed]"
+        if "@" in parts.netloc:
+            host = parts.netloc.rsplit("@", 1)[1]
+            return urlunsplit(parts._replace(netloc="[credentials removed]@" + host))
+    return value
+
+
+def cmd_diagnostics(args) -> int:
+    """Zip what a maintainer needs to reproduce a problem. Every file is run
+    through redact(); run logs are listed by name and size, never copied."""
+    import dataclasses
+    import platform
+    import zipfile
+
+    from .redact import redact
+
+    try:
+        cfg = load_config()
+        cfg_note = ""
+    except ConfigError as exc:
+        cfg, cfg_note = Config(), f"config error: {exc}\n"
+    runs = Path(cfg.runs_dir).expanduser()
+    logs = sorted(runs.glob("*.jsonl")) if runs.is_dir() else []
+    versions = [f"freefall {__version__}", f"python {sys.version.split()[0]} ({sys.executable})",
+                f"platform {platform.platform()}", f"machine {platform.machine()}"]
+    for pkg in ("mcp", "httpx", "numpy", "pillow", "websockets"):
+        try:
+            from importlib.metadata import version
+            versions.append(f"{pkg} {version(pkg)}")
+        except Exception:
+            versions.append(f"{pkg} not installed")
+    files = {
+        "versions.txt": "\n".join(versions) + "\n",
+        "config.json": cfg_note + json.dumps(_no_url_userinfo(dataclasses.asdict(cfg)), indent=2, default=str),
+        "doctor.txt": _captured(cmd_doctor, build_parser().parse_args(["doctor"])),
+        "runs.txt": "".join(f"{p.name}\t{p.stat().st_size} bytes\n" for p in logs) or "no run logs\n",
+    }
+    if logs:
+        from .stats import collect, report
+
+        spans, counts, notes = collect(logs[-50:])
+        files["stats.txt"] = report(spans, counts) + "\n" + "".join(n + "\n" for n in notes)
+    out = Path(args.output or f"freefall-diagnostics-{time.strftime('%Y%m%d-%H%M%S')}.zip")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            z.writestr(name, redact(text))
+    print(f"wrote {out} ({', '.join(files)}). Look it over before you share it: it holds your settings and the "
+          "doctor report, never key values, screenshots or what you typed.")
+    return 0
+
+
+def cmd_stats(args) -> int:
+    from .stats import collect, report, run_files
+
+    if args.runs:
+        path = Path(args.runs)
+    else:
+        try:
+            path = Path(load_config().runs_dir).expanduser()
+        except ConfigError:
+            path = Path(Config().runs_dir)
+    files = run_files(path, args.last) if path.exists() else []
+    if not files:
+        print(f"no runs in {path}")
+        return 1
+    spans, counts, notes = collect(files)
+    for note in notes:
+        print(note, file=sys.stderr)
+    print(report(spans, counts))
+    return 0
+
+
+def cmd_purge(args) -> int:
+    """Delete all run logs (Freefall's *.jsonl directly in runs_dir); nothing else."""
+    from .telemetry import prune_runs, run_logs
+
+    try:
+        d = Path(load_config().runs_dir).expanduser()
+    except ConfigError:
+        d = Path(Config().runs_dir)
+    logs = run_logs(d) if d.is_dir() else []
+    if not logs:
+        print(f"no run logs in {d}")
+        return 0
+    if not args.yes:
+        try:
+            answer = input(f"Delete {len(logs)} run log(s) in {d}? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in {"y", "yes"}:
+            print("nothing deleted")
+            return 1
+    deleted = prune_runs(d, keep_days=0, keep_files=0, now=None, everything=True)
+    print(f"deleted {len(deleted)} run log(s) from {d}")
+    return 0 if len(deleted) == len(logs) else 1
+
+
 def cmd_bg_stats(args) -> int:
     """Background mode success per app, from data_dir/background-stats.json."""
     import json
@@ -871,6 +999,20 @@ def build_parser() -> argparse.ArgumentParser:
                     help="run file or runs directory (latest); default: runs_dir (~/.freefall/runs)")
     rp.set_defaults(func=cmd_replay)
 
+    dg = sub.add_parser("diagnostics", help="zip a report to attach to a bug: doctor, versions, config, latency stats "
+                                             "(no screenshots, run contents or key values)")
+    dg.add_argument("-o", "--output", default=None, help="zip file to write (default: ./freefall-diagnostics-TIME.zip)")
+    dg.set_defaults(func=cmd_diagnostics)
+
+    st = sub.add_parser("stats", help="latency percentiles (p50/p95/p99) and token totals across recorded runs")
+    st.add_argument("runs", nargs="?", default=None, help="run file or runs directory; default: runs_dir")
+    st.add_argument("--last", type=int, default=0, metavar="N", help="only the N newest runs")
+    st.set_defaults(func=cmd_stats)
+
+    pg = sub.add_parser("purge", help="delete every recorded run log in runs_dir (~/.freefall/runs)")
+    pg.add_argument("--yes", action="store_true", help="do not ask first")
+    pg.set_defaults(func=cmd_purge)
+
     bg = sub.add_parser("bg-stats", help="background mode success per app (counts only)")
     bg.add_argument("--config", help="TOML config path")
     bg.add_argument("--min-actions", type=int, default=1, help="hide apps with fewer actions")
@@ -912,6 +1054,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
+    mc = sub.add_parser("mcp-config", help="print ready-to-paste MCP setup for Claude Code, Codex and Cursor")
+    mc.add_argument("client", nargs="?", choices=["claude", "codex", "cursor", "all"], default="all")
+    mc.set_defaults(func=cmd_mcp_config)
+
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -1029,6 +1175,36 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def mcp_command() -> str:
+    """The absolute path of this `freefall` command, for MCP client configs
+    (agents often start servers without your shell's PATH)."""
+    found = shutil.which("freefall")
+    if found:
+        return str(Path(found).resolve())
+    argv0 = Path(sys.argv[0])
+    return str(argv0.resolve()) if argv0.name.startswith("freefall") and argv0.exists() else "freefall"
+
+
+def mcp_configs(command: str) -> dict[str, str]:
+    q = json.dumps(command)
+    return {
+        "claude": f"claude mcp add freefall -- {shlex.quote(command)} mcp",
+        "codex": f"# ~/.codex/config.toml\n[mcp_servers.freefall]\ncommand = {q}\nargs = [\"mcp\"]",
+        "cursor": "// .cursor/mcp.json\n" + json.dumps(
+            {"mcpServers": {"freefall": {"command": command, "args": ["mcp"]}}}, indent=2),
+    }
+
+
+def cmd_mcp_config(args) -> int:
+    configs = mcp_configs(mcp_command())
+    names = list(configs) if args.client == "all" else [args.client]
+    for i, name in enumerate(names):
+        if len(names) > 1:
+            print(("\n" if i else "") + {"claude": "Claude Code:", "codex": "Codex:", "cursor": "Cursor:"}[name])
+        print(configs[name])
+    return 0
 
 
 def cmd_mcp(args):

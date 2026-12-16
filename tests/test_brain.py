@@ -299,3 +299,45 @@ def test_a_question_after_some_work_still_hands_over():
                                  dry_run=False, app_response_timeout_s=0.01)
     result = asyncio.run(brain.run("open the result"))
     assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
+
+
+def test_the_same_click_too_often_in_a_row_is_refused():
+    script = "click 10 10\n" * 5 + 'done "ok"\n'
+    brain, provider, backend, _ = make(script, max_repeats=3)
+    result = asyncio.run(brain.run("test"))
+    verdicts = [t.extra.get("verdict") for t in result.timings[:5]]
+    assert verdicts == ["allow", "allow", "allow", "deny", "deny"]
+    assert result.timings[3].extra["reason"] == "same click 4 times in a row"
+    assert [e.kind for e in backend.posted].count("mouse_down") == 3
+    assert any("Try another way" in f for f in brain.feedback)
+
+
+def test_other_actions_reset_the_repeat_count_and_zero_turns_it_off():
+    script = "click 10 10\nclick 10 10\nscroll 10 10 0 3\nclick 10 10\nclick 10 10\npress down\nclick 10 10\n" + 'done "ok"\n'
+    brain, _, backend, _ = make(script, max_repeats=2)
+    asyncio.run(brain.run("test"))
+    assert [e.kind for e in backend.posted].count("mouse_down") == 5
+    brain, _, backend, _ = make("click 10 10\n" * 6 + 'done "ok"\n', max_repeats=0)
+    asyncio.run(brain.run("test"))
+    assert [e.kind for e in backend.posted].count("mouse_down") == 6
+
+
+def test_press_number_repeat_compares_the_element_not_the_number():
+    # Each frame's table is numbered afresh: #1 on the next dialog page is
+    # another button, so it does not count as the same click.
+    from freefall.commands import Command
+    from freefall.elements import ElementTable
+
+    brain, _, _, _ = make('done "ok"\n', max_repeats=2)
+
+    def table(name):
+        return ElementTable("t", 1, 100, 100, {1: {"role": "AXButton", "title": name, "x": 10, "y": 10, "w": 20,
+                                                   "h": 10}})
+
+    press = Command("el_press", {"el": 1, "table": "t"}, "press #1", 0)
+    for name in ("Next", "Continue", "Install", "Agree"):
+        brain.table = table(name)
+        assert brain._repeat_check(press) == "", name
+    brain.table = table("Agree")
+    assert brain._repeat_check(press) == ""
+    assert brain._repeat_check(press) == "same click 3 times in a row"
