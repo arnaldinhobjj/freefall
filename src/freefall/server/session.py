@@ -611,6 +611,8 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
+                coach=guide and getattr(cfg, "guide_coach", True),
+                coach_wait_s=getattr(cfg, "guide_coach_wait_s", 90.0),
                 background=self.mode == "background",
             ),
         )
@@ -734,7 +736,13 @@ class Session:
             if ask and not await self.permitted(t.title):
                 return await self.not_confirmed(t)
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            # Coaching waits for the user between steps; the brain keeps that
+            # time off its own budget, so the deadline here allows for it too.
+            limit = self.cfg.max_seconds
+            bc = getattr(b, "cfg", None)
+            if bc is not None and bc.guide and bc.coach:
+                limit += bc.coach_max_steps * bc.coach_wait_s
+            async with asyncio.timeout(limit):
                 await self.fresh()
                 result = await b.run(t.title)
             if b.cfg.guide:

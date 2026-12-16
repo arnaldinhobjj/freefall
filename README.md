@@ -205,7 +205,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 | Dry-run | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
 | Background (app default) | Acts in the app it is working on through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
-| Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight or draw an arrow. Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
+| Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight, draw an arrow or float a text callout that explains the step. For a task with several steps it coaches: it shows one step, waits for you to do it, then shows the next (`guide_coach`, on by default). Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
 
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
@@ -354,6 +354,9 @@ press #N            type #N "text"      focus #N             (accessibility elem
 open "Safari"       open "Downloads"                        (open an app or a folder)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
+circle #N           highlight #N                             (ink around element N)
+callout X Y "text" [small|medium|large] [above|below|left|right] [blue|green|orange|red|purple|yellow|#rrggbb]
+callout #N "text" [...]                                      (a floating text box)
 ```
 
 **Instant commands.** These requests skip the model: the brain matches them first and sends the lines above through the same safety gate and mode.

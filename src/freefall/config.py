@@ -137,6 +137,10 @@ class Config:
     # OpenRouter: try the model's hosts fastest first ("latency"), or
     # "throughput", "price"; "" = OpenRouter's default routing.
     openrouter_sort: str = "latency"
+    # Guide mode coaching: show one step, wait for the user to do it (up to
+    # guide_coach_wait_s), then show the next. False: answer once and stop.
+    guide_coach: bool = True
+    guide_coach_wait_s: float = 90.0
     # OpenRouter data retention: "zdr" = only hosts with zero data retention,
     # "deny" = only hosts that neither store prompts nor train on them,
     # "" = any host. docs/PROVIDERS-DATA.md lists what each provider keeps.

@@ -66,6 +66,13 @@ class BrainConfig:
     # refused here before the safety gate or the client sees it. A turn that
     # does not ask to inspect ends the run: the user acts next.
     guide: bool = False
+    # Guide coaching: after a turn that shows a step without `done`, wait for
+    # the user to do it (a screen change, up to coach_wait_s), then plan the
+    # next step on the new screen. Time spent waiting for the user does not
+    # count against max_seconds; up to coach_max_steps turns.
+    coach: bool = False
+    coach_wait_s: float = 90.0
+    coach_max_steps: int = 15
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, the app switcher) never reach the system. They are refused
     # here with feedback to use `open "App"`, and the rest of that turn is
@@ -202,6 +209,8 @@ class Brain:
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        self._user_acted = False  # guide coaching: the screen changed while waiting
+        self._shown_t: float | None = None  # guide coaching: when this turn first showed a step
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -353,6 +362,8 @@ class Brain:
             self._refuse(cmd, timing, assessment)
             return
         self._showed = True
+        if self._shown_t is None:
+            self._shown_t = self.clock.now()
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
@@ -588,6 +599,7 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
+            coach=self.cfg.guide and self.cfg.coach,
             background=self.cfg.background,
         )
         self.feedback = []
@@ -798,6 +810,27 @@ class Brain:
             return False
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
+    async def _wait_for_user(self) -> float:
+        """Coaching: wait until the screen changes (the user did the step),
+        then until it is still for a moment. Returns the seconds waited and
+        sets `_user_acted`."""
+        t0 = self.clock.now()
+        self._user_acted = False
+        # Watch from when the step was shown, not from the end of the stream:
+        # the user may already have done it while the turn was finishing.
+        since = self._shown_t if self._shown_t is not None else t0
+        frame = await self.ring.wait_change_after(since, self.cfg.coach_wait_s)
+        if frame is not None and not self.killswitch.stopped:
+            self._user_acted = True
+            # Let the app finish reacting (a menu opening, a page loading).
+            last = frame.t
+            while not self.killswitch.stopped and self.clock.now() - t0 < self.cfg.coach_wait_s:
+                nxt = await self.ring.wait_change_after(last, 0.6)
+                if nxt is None:
+                    break
+                last = nxt.t
+        return self.clock.now() - t0
+
     async def _settle(self) -> None:
         """Wait (bounded) until the screen shows a reaction to our last action."""
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
@@ -895,7 +928,9 @@ class Brain:
             await self.ground_target(task, first)
         result = RunResult("max_turns")
         turn = 0
-        while turn < self.cfg.max_turns:
+        coaching = self.cfg.guide and self.cfg.coach
+        max_turns = max(self.cfg.max_turns, self.cfg.coach_max_steps) if coaching else self.cfg.max_turns
+        while turn < max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
@@ -928,6 +963,7 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
+            self._shown_t = None
             self._turn_verbs = set()
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None and hold is not None and threshold is not None:
@@ -962,6 +998,19 @@ class Brain:
                 # Nothing changed on screen, so there is nothing to verify.
                 # A turn whose lines were all refused gets another turn, with
                 # the refusals as feedback.
+                if coaching and self._done_summary is None and turn < max_turns:
+                    waited = await self._wait_for_user()
+                    start += waited  # waiting for the user is not the model's time
+                    if waited >= 0 and self._user_acted:
+                        self.feedback.append(
+                            "Coaching: the user did something; the screenshot shows the screen now. If the last "
+                            "step is done, show the next one. If it is not, show it again more clearly. Write "
+                            'done "summary" when the whole task is complete.')
+                        continue
+                    result.status = "done"
+                    result.summary = " ".join(self.said[-2:]) or "waiting for the user"
+                    self._log("coach_idle", turn=turn, waited_s=round(waited, 1))
+                    break
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break

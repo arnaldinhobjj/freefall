@@ -28,6 +28,18 @@ from test_elements import FIELD, RESULT, SEARCH, SEND, W, H, client, payload, ta
 from test_server import frame, send, until
 
 
+@pytest.fixture(autouse=True)
+def no_coach_wait(monkeypatch):
+    """Sessions coach by default (guide_coach): here the user never acts, so
+    the run ends after the first answer instead of waiting 90 s."""
+
+    async def idle(self):
+        self._user_acted = False
+        return 0.0
+
+    monkeypatch.setattr(Brain, "_wait_for_user", idle)
+
+
 # ----------------------------------------------------------------- grammar
 def test_point_lines_parse():
     p = parse_line('point 40 18 "Search box"', width=W, height=H)
