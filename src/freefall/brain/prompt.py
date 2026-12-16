@@ -65,6 +65,13 @@ point "Click the \\"Apply\\" button"   (one short mouse step: click, double clic
 - Prefer point over guessing coordinates for small or hard-to-find targets. One target per point line. Type and press keys yourself.
 """
 
+GROUNDER_POINT_PROMPT = """
+Pointer lane (available in this session):
+point "Click the \\"Apply\\" button"   (one click, double click, right click or hover; a fast pointer model finds the target and acts)
+- Prefer point over guessing coordinates for small or hard-to-find targets. One target per point line.
+- Write drag and scroll lines yourself (coordinates), and type and press keys yourself: the lane does not do those.
+"""
+
 
 ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
@@ -115,7 +122,7 @@ COACH_NOTE = (
 )
 
 
-def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False) -> str:
+def system_prompt(space: str = "pixels", *, pointer: bool | str = False, elements: bool = False, guide: bool = False) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     pointer: add the `point "..."` line. Its instruction carries no
@@ -130,7 +137,8 @@ def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: boo
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
     if guide:
         return prompt + (GUIDE_ELEMENT_PROMPT if elements else "")
-    return prompt + (ELEMENT_PROMPT if elements else "") + (POINT_PROMPT if pointer else "")
+    lane = (GROUNDER_POINT_PROMPT if pointer == "grounder" else POINT_PROMPT) if pointer else ""
+    return prompt + (ELEMENT_PROMPT if elements else "") + lane
 
 
 def build_context(

@@ -50,8 +50,9 @@ def line_for(kind: str, x: int, y: int) -> str:
 class GrounderPointer:
     """`point "..."` -> one line from a grounding model (ProviderGrounder)."""
 
-    def __init__(self, grounder):
+    def __init__(self, grounder, guard: Callable[[bytes], None] | None = None):
         self.grounder = grounder
+        self.guard = guard  # pointer_guard_box: refuse frames lit outside it, before any upload
         self.name = f"grounder:{grounder.name}"
 
     async def point(self, instruction: str, *, frames, dispatch: Callable[[str], Awaitable[bool]],
@@ -65,6 +66,11 @@ class GrounderPointer:
         frame = frames.newest()
         if frame is None:
             return PointResult("error", "no screen frame")
+        if self.guard is not None:
+            try:
+                self.guard(frame.jpeg)
+            except Exception as exc:
+                return PointResult("error", f"frame refused by pointer_guard_box: {type(exc).__name__}")
         try:
             pt = await self.grounder.locate(target, frame)
         except Exception as exc:

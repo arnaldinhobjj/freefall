@@ -609,7 +609,10 @@ class Brain:
         return context, messages, images
 
     def planner_prompt(self, table) -> str:
-        return system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
+        lane: bool | str = self.pointer is not None and not self.cfg.guide
+        if lane and str(getattr(self.pointer, "name", "")).startswith("grounder:"):
+            lane = "grounder"  # clicks and hovers only: drags and scrolls are the planner's
+        return system_prompt(self.space, pointer=lane, elements=bool(table),
                              guide=self.cfg.guide)
 
     def model_images(self, turn: int, frames: list, table) -> list:

@@ -135,6 +135,15 @@ class ModelResult:
                 "trials": [t.__dict__ for t in self.trials]}
 
 
+def is_hit(cmd: Command, box: tuple[int, int, int, int]) -> bool:
+    """The scene asks for a click: only a single left click inside the target
+    counts (a move, scroll or right click there does not)."""
+    if cmd.verb != "click" or cmd.args.get("button", "left") != "left" or cmd.args.get("count", 1) != 1:
+        return False
+    x0, y0, x1, y1 = box
+    return x0 <= cmd.args["x"] <= x1 and y0 <= cmd.args["y"] <= y1
+
+
 async def run_trial(provider, scene: Scene, index: int, max_tokens: int = 200) -> Trial:
     """One planner request; stops reading at the first pointer command."""
     trial = Trial(getattr(provider, "name", "?"), index)
@@ -152,8 +161,7 @@ async def run_trial(provider, scene: Scene, index: int, max_tokens: int = 200) -
                     if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
                         trial.first_line_ms = (time.perf_counter() - t0) * 1000
                         trial.line = p.raw
-                        x0, y0, x1, y1 = scene.box
-                        trial.hit = x0 <= p.args["x"] <= x1 and y0 <= p.args["y"] <= y1
+                        trial.hit = is_hit(p, scene.box)
                         break
                 if trial.line:
                     break
@@ -162,8 +170,7 @@ async def run_trial(provider, scene: Scene, index: int, max_tokens: int = 200) -
                     if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
                         trial.first_line_ms = (time.perf_counter() - t0) * 1000
                         trial.line = p.raw
-                        x0, y0, x1, y1 = scene.box
-                        trial.hit = x0 <= p.args["x"] <= x1 and y0 <= p.args["y"] <= y1
+                        trial.hit = is_hit(p, scene.box)
         if not trial.line:
             trial.error = "no pointer command"
     except Exception as exc:

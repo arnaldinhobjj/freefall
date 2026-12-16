@@ -338,11 +338,14 @@ def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for the pointer lane. Sends no frames."""
     if not cfg.pointer or cfg.pointer.strip().lower() in ("off", "none"):
         return "off (optional: FREEFALL_POINTER=dexter and FREEFALL_DEXTER_URL=ws://host:port/ws)", None
-    from .point import PointerError, pointer_url
+    from .point import PointerError, is_grounder, pointer_url, pointer_where
     from .point.dexter import cleartext_remote
     from .point.dexter import probe as dexter_probe
 
     try:
+        if is_grounder(cfg.pointer):
+            # Its model is checked like any provider (keys above); nothing to probe.
+            return f"ok: {pointer_where(cfg.pointer, cfg)}", None
         url = pointer_url(cfg.pointer, cfg)
     except PointerError as exc:
         return f"MISCONFIGURED: {exc}", f"The pointer lane is on but {exc}."
@@ -971,10 +974,10 @@ def cmd_serve(args):
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
         exit_with_app()
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
-        from .point import PointerError, pointer_url
+        from .point import PointerError, pointer_where
 
         try:
-            print(f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
+            print(f"pointer lane: {cfg.pointer} at {pointer_where(cfg.pointer, cfg)} "
                   "(used only by clients with a target app)", flush=True)
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)

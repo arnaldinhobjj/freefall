@@ -126,3 +126,51 @@ def test_get_pointer_grounder(monkeypatch):
     p = get_pointer("grounder", Config())
     assert p.name.startswith("grounder:gemini-computer-use")
     assert get_pointer("grounder:fake:x", Config()).name == "grounder:fake:x"
+
+
+def test_only_a_left_click_on_the_target_is_a_hit():
+    from freefall.bench_planners import is_hit
+    from freefall.commands import parse_line
+
+    box = (10, 10, 50, 30)
+    assert is_hit(parse_line("click 20 20"), box)
+    assert not is_hit(parse_line("move 20 20"), box)
+    assert not is_hit(parse_line("click 20 20 right"), box)
+    assert not is_hit(parse_line("click 90 90"), box)
+
+
+def test_grounder_pointer_applies_the_frame_guard():
+    class G:
+        name = "g"
+
+        async def locate(self, target, frame):  # pragma: no cover - must not be called
+            raise AssertionError("frame uploaded despite the guard")
+
+    class Frames:
+        def newest(self):
+            class F:
+                jpeg = b"x"
+            return F()
+
+    def guard(jpeg):
+        raise ValueError("lit outside the box")
+
+    async def dispatch(line):  # pragma: no cover - must not be called
+        raise AssertionError(line)
+
+    r = asyncio.run(GrounderPointer(G(), guard=guard).point("Click Apply", frames=Frames(), dispatch=dispatch))
+    assert r.status == "error" and "pointer_guard_box" in r.detail
+
+
+def test_grounder_lane_starts_and_gets_its_own_prompt(monkeypatch):
+    from freefall.brain.prompt import system_prompt
+    from freefall.cli import pointer_check
+    from freefall.config import Config
+    from freefall.point import pointer_where
+
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    assert pointer_where("grounder:fake:x", Config()) == "grounder model fake:x"
+    status, fix = pointer_check(Config(pointer="grounder:fake:x"))
+    assert status.startswith("ok") and fix is None
+    lane = system_prompt(pointer="grounder")
+    assert "Write drag and scroll lines yourself" in lane and "drag or scroll" not in lane
