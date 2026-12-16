@@ -186,3 +186,17 @@ def test_wire_gate_reports_plan_block():
     outcomes = [d["outcome"] for k, d in events if k == "computer.safety.finished"]
     assert outcomes == ["allow", "block"]
     assert "plan" in events[-1][1]["reason"]
+
+
+def test_command_that_did_not_run_leaves_plan_state():
+    g = gate()
+    first = parse_line('type "r"')
+    asyncio.run(g.check(first))
+    g.not_run(first)  # e.g. stale_target: nothing was typed
+    assert g.plan.typed == ""
+    # A later command was observed: the earlier one is not undone.
+    a, b = parse_line('type "a"'), parse_line('type "b"')
+    asyncio.run(g.check(a))
+    asyncio.run(g.check(b))
+    g.not_run(a)
+    assert g.plan.typed == "ab"

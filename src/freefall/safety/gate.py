@@ -315,6 +315,7 @@ class SafetyGate:
         from .plan import default_guard
 
         self.plan = default_guard(self)
+        self._observed: tuple[Command, tuple[str, bool, bool, int]] | None = None
 
     def in_terminal(self) -> bool:
         try:
@@ -483,6 +484,7 @@ class SafetyGate:
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":
+            self._observed = (cmd, self.plan.snapshot())
             self.plan.observe(cmd)
             if cmd.verb in TEXT_VERBS:
                 self.record_created(cmd.args["text"])
@@ -494,6 +496,14 @@ class SafetyGate:
                 else:
                     self.held.discard(cmd.args["key"])
         return v
+
+    def not_run(self, cmd: Command) -> None:
+        """The executor rejected `cmd` (stale target, ...): nothing was typed
+        or pressed, so the plan forgets it, unless a later command was
+        observed since."""
+        if self._observed is not None and self._observed[0] is cmd:
+            self.plan.restore(self._observed[1])
+            self._observed = None
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:

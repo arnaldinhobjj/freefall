@@ -81,6 +81,14 @@ class PlanGuard:
                 return PlanVerdict("confirm", "erases everything selected")
         return PlanVerdict("allow")
 
+    def snapshot(self) -> tuple[str, bool, bool, int]:
+        return self.typed, self.opened_terminal, self.selected_all, len(self.history)
+
+    def restore(self, snap: tuple[str, bool, bool, int]) -> None:
+        """Undo `observe` calls made since `snapshot` (a command that did not run)."""
+        self.typed, self.opened_terminal, self.selected_all, n = snap
+        del self.history[n:]
+
     def observe(self, cmd: Command) -> None:
         self.history.append(cmd.raw)
         verb = cmd.verb

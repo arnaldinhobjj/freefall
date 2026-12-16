@@ -407,6 +407,9 @@ class Brain:
             self._opened = cmd.args["text"]
         if res.error:
             timing.extra["error"] = res.error
+            not_run = getattr(self.gate, "not_run", None)
+            if res.error == "stale_target" and not_run is not None:
+                not_run(cmd)  # refused before sending: the plan state stays as it was
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
         self._finish_timing(timing)
 
