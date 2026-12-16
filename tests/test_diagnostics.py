@@ -9,9 +9,9 @@ def test_diagnostics_zip_has_the_report_and_no_secrets(tmp_path, monkeypatch, ca
     runs = tmp_path / "runs"
     runs.mkdir()
     (runs / "s1.jsonl").write_text('{"t": 0, "type": "timing", "command": "type \\"my secret note\\""}\n')
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-diag-0123456789abcdefghijkl")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-value-for-diagnostics-test-7")
     monkeypatch.setattr(cli, "load_config", lambda: Config(runs_dir=str(runs)))
-    monkeypatch.setattr(cli, "cmd_doctor", lambda args: print("doctor ran, key sk-diag-0123456789abcdefghijkl"))
+    monkeypatch.setattr(cli, "cmd_doctor", lambda args: print("doctor ran, key fake-value-for-diagnostics-test-7"))
     out = tmp_path / "d.zip"
     assert cli.main(["diagnostics", "-o", str(out)]) == 0
     with zipfile.ZipFile(out) as z:
@@ -19,7 +19,7 @@ def test_diagnostics_zip_has_the_report_and_no_secrets(tmp_path, monkeypatch, ca
         blob = "".join(z.read(n).decode() for n in names)
     assert {"versions.txt", "config.json", "doctor.txt", "runs.txt", "stats.txt"} <= names
     assert "doctor ran" in blob and "s1.jsonl" in blob and "freefall " in blob
-    assert "0123456789abcdefghijkl" not in blob and "my secret note" not in blob
+    assert "fake-value-for-diagnostics-test-7" not in blob and "my secret note" not in blob
     assert "wrote" in capsys.readouterr().out
 
 

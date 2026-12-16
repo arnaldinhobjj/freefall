@@ -10,5 +10,10 @@ paths = [
   '''^clients/brain/fixtures/golden2?\.json$''',
   '''^clients/brain/scripts/gen_golden(_stage2)?\.py$''',  # the generators that write them
 ]
-# A fake key in a test that a later commit replaced (tests/test_logging.py).
-commits = ["be9449cefb341003007c00a3f19d4798e951e0ef"]
+# Fake keys in tests that later commits replaced (test_logging, test_chaos,
+# test_diagnostics).
+commits = [
+  "be9449cefb341003007c00a3f19d4798e951e0ef",
+  "c40462ac968487324af2d93a6e7a1ad08e89afef",
+  "ae108098a24011f1132333452a18603b6bfe6d10",
+]

@@ -45,14 +45,14 @@ def test_provider_failure_mid_reply_ends_the_run_cleanly(exc):
 
 
 def test_error_text_never_carries_a_key(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-0123456789abcdefghijklmnop")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-value-for-chaos-test-9")
     brain, _, _, _ = make("x")
     printed = []
     brain.print = printed.append
-    brain.provider = FailingProvider("", ProviderError("401 bad key sk-test-0123456789abcdefghijklmnop"))
+    brain.provider = FailingProvider("", ProviderError("401 bad key fake-value-for-chaos-test-9"))
     result = asyncio.run(brain.run("test"))
     assert result.status == "error"
-    assert all("0123456789abcdefghijklmnop" not in line for line in printed), printed
+    assert all("fake-value-for-chaos-test-9" not in line for line in printed), printed
 
 
 @pytest.mark.parametrize("garbage", [
