@@ -857,6 +857,7 @@ class Brain:
         right after our own action) triggers a `needs_replan` question."""
         checked_seq = 0
         base = self.ring.newest()  # what the planner was shown
+        base_front = self.frontmost_app()
         while True:
             await asyncio.sleep(0.1)
             f = self.ring.newest()
@@ -865,6 +866,17 @@ class Brain:
             if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
                 continue
             checked_seq = f.seq
+            shift = self._focus_shift(f, base, base_front)
+            if shift:
+                # A dialog or another app took over on its own: the rest of
+                # the plan was written for a screen that is gone. No model
+                # question needed (it would only add latency).
+                self.print(f"focus shift ({shift}): stopping this turn")
+                self._log("focus_shift", reason=shift)
+                self.feedback.append(f"{shift} while the plan ran, so the rest of it was skipped. "
+                                     "Re-plan from the new screenshot.")
+                self.interrupt("needs_replan")
+                return
             if self._small_change(f, base):
                 continue  # a caret, a counter, the pointer: not a stale plan
             plan = "; ".join(self.confirmed[-6:]) or self.task
@@ -874,6 +886,19 @@ class Brain:
                 self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")
                 self.interrupt("needs_replan")
                 return
+
+    def _focus_shift(self, f: Frame, base: Frame | None, base_front: str | None) -> str | None:
+        """Why the screen is no longer the one the plan was written for, when
+        a window opened or closed or another app came to the front (not right
+        after one of our own actions: the caller checks that). None: no shift."""
+        front = self.frontmost_app()
+        if base_front and front and not same_app(base_front, front):
+            return f'"{front}" came to the front instead of "{base_front}"'
+        if base is not None:
+            was, now = base.meta.get("windows"), f.meta.get("windows")
+            if isinstance(was, int) and isinstance(now, int) and was != now:
+                return "a window opened" if now > was else "a window closed"
+        return None
 
     def _small_change(self, f: Frame, base: Frame | None = None) -> bool:
         """True when the client says only a small region changed ([] = none).

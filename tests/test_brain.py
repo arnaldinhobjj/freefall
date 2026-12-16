@@ -374,3 +374,44 @@ def test_this_and_that_grounding_does_not_hold_up_the_first_turn():
     prompt = provider.calls[0]["messages"][-1].content
     assert "Elements under the cursor" in prompt and "Button 'Send'" in prompt
     assert any(h.startswith("User most likely means: Button 'Send'") for h in brain.hints)
+
+
+def test_focus_shift_stops_a_stale_plan_without_asking_a_model():
+    brain, *_ = make(["done \"x\"\n"])
+    base = Frame(b"", 1000, 500, 0.0)
+    base.meta["windows"] = 1
+    f = Frame(b"", 1000, 500, 1.0)
+    f.meta["windows"] = 1
+    assert brain._focus_shift(f, base, None) is None
+    f.meta["windows"] = 2
+    assert brain._focus_shift(f, base, None) == "a window opened"
+    f.meta["windows"] = 1
+    brain.frontmost_app = lambda: "SecurityAgent"
+    assert "SecurityAgent" in brain._focus_shift(f, base, "Safari")
+    assert brain._focus_shift(f, base, "SecurityAgent") is None
+
+
+
+def test_a_dialog_opening_mid_stream_skips_the_rest_of_the_turn():
+    # Planner is slow: the first click runs, then a window opens on its own
+    # (more than 1 s after our click). The second click must not run.
+    script = "click 10 10\n" + "      " * 30 + "click 20 20\n"
+    decider = FakeDecider({"risk": 0, "step_done": 0.0, "needs_replan": 0.0})
+    brain, provider, backend, _ = make([script], decider=decider, delay=0.05, app_response_timeout_s=0.05,
+                                       replan_check=True, max_turns=1)
+    brain.cfg.dry_run = False
+    brain.ring.newest().meta["windows"] = 1
+
+    async def go():
+        async def dialog():
+            await asyncio.sleep(1.3)
+            f = Frame(b"\xff\xd8jpeg", 1280, 831, brain.clock.now(), display=DISPLAY)
+            f.meta["windows"] = 2
+            brain.ring.push(f)
+        t = asyncio.create_task(dialog())
+        await brain.run("t")
+        await t
+    asyncio.run(go())
+    assert len(clicks(backend)) == 1
+    assert any("a window opened" in f for f in brain.feedback) or any(
+        "a window opened" in m.content for c in provider.calls for m in c["messages"])
