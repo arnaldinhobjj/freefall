@@ -421,6 +421,8 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
+**How do I remove it?** `scripts/uninstall.sh` quits the app and removes it, its support files, caches, preferences, Keychain items, privacy permissions and CLI links, after one question (`--dry-run` lists them first, `--keep-data` keeps `~/.freefall`). `freefall purge` deletes only the run logs.
+
 **Windows or Linux?** Early. The app is macOS 14 or later. Command-line clients for Windows and Linux, written in Rust, are in [`clients/`](clients/README.md): they use the same brain and safety checks, and their tests run on Windows and Linux in CI, but they have no app or installer yet.
 
 ## Roadmap
