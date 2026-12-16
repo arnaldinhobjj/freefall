@@ -111,12 +111,13 @@ INSTALL_HINT = ("Freefall could not find a trusted Codex CLI. Install it yoursel
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
 _SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+_SHARED_BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]  # tests empty this to stay off this machine's codex
 
 
 def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
-    dirs = [str(home / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", str(home / ".npm-global/bin"),
+    dirs = [str(home / ".local/bin"), *_SHARED_BIN_DIRS, str(home / ".npm-global/bin"),
             str(home / ".bun/bin"), str(home / ".volta/bin"), str(home / ".cargo/bin")]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
     return dirs
