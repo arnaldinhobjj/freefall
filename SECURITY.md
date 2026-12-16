@@ -22,3 +22,5 @@ Please report privately to the maintainers (open a private security advisory on 
 - `~/.freefall/runs/*.jsonl` contains the prompts, typed text and model output. Keep it private. Logs from older versions may still be in a `runs/` folder wherever you ran Freefall.
 - Exclude apps from capture with `--exclude-app <bundle id>` (for example a password manager).
 - Grant Screen Recording, Accessibility and Input Monitoring only to the terminal you run it from.
+
+See [THREAT-MODEL.md](THREAT-MODEL.md) for the trust boundaries and what stops each threat.
