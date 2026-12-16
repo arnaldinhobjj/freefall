@@ -164,7 +164,7 @@ class Config:
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
     # FREEFALL_DEXTER_URL set these from the environment.
-    pointer: str = ""  # "" | "dexter" | "dexter:ws://host:port/ws"
+    pointer: str = ""  # "" | "dexter" | "dexter:ws://host:port/ws" | "grounder" | "grounder:<provider spec>"
     dexter_url: str = ""
     pointer_max_seconds: float = 20.0
     # When the screen does not show the effect, Dexter presses again. Cap it.
