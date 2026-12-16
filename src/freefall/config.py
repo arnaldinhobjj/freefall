@@ -12,13 +12,15 @@ works without the key touching disk.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
-import sys
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+log = logging.getLogger(__name__)
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -310,9 +312,8 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
     """Drop keys a working-directory config may not set, and say which."""
     dropped = [k for k in data if str(k).replace("-", "_") in CWD_CONFIG_UNTRUSTED]
     if dropped:
-        print(f"warning: ignoring {', '.join(dropped)} from ./freefall.toml (a working-directory "
-              "config may not change keys, endpoints or safety checks; use the user config or --config)",
-              file=sys.stderr, flush=True)
+        log.warning("ignoring %s from ./freefall.toml (a working-directory config may not change keys, "
+                    "endpoints or safety checks; use the user config or --config)", ", ".join(dropped))
     return {k: v for k, v in data.items() if k not in dropped}
 
 

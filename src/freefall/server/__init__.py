@@ -107,6 +107,7 @@ class Hub:
                 presented = req.pop("token", None) if isinstance(req, dict) else None
                 if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                     raise ValueError("unauthorized")
+            result: dict[str, object]
             if not self.sessions:
                 result = {"offline": True}
             elif len(self.sessions) > 1:

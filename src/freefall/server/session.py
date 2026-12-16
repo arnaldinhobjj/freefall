@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import math
 import re
 import struct
@@ -23,6 +24,7 @@ from ..config import split_spec
 from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..redact import redact
 from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
 from ..tasks import TaskStore
 from ..elements import ElementStore
@@ -30,6 +32,15 @@ from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
+# The brain's step-by-step trace (commands, gate verdicts, provider errors),
+# with keys redacted. Off unless FREEFALL_LOG_LEVEL=DEBUG: it holds the text
+# the AI types.
+BRAIN_TRACE = logging.getLogger("freefall.brain")
+
+
+def _trace(line: str) -> None:
+    if BRAIN_TRACE.isEnabledFor(logging.DEBUG):
+        BRAIN_TRACE.debug("%s", redact(str(line)))
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Connections stay open for providers._http.KEEPALIVE_S; warming more often
@@ -41,8 +52,9 @@ WARM_EVERY_S = 60.0
 PERMISSIONS = {"default", "full_access"}
 READBACK_S = 30  # how long a read-back waits for the user's answer
 YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "confirm",
-             "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí"}
-NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao"}
+             "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí", "oui", "ouais", "d'accord", "ja", "jawohl"}
+NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao",
+             "non", "attends", "nein", "nicht", "warte"}
 
 
 def is_yes(text):
@@ -82,7 +94,10 @@ def _point(value):
     if not isinstance(value, dict):
         return None
     x, y = value.get("x"), value.get("y")
-    if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
+    # int or float, not bool (a bool is an int to isinstance)
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or not isinstance(y, (int, float)) or isinstance(y, bool):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
         return None
     return {"x": float(x), "y": float(y)}
 
@@ -457,8 +472,8 @@ class Session:
             case "input.audio.end":
                 if (
                     not self.audio
-                    or self.transcription
-                    and not self.transcription.done()
+                    or (self.transcription
+                    and not self.transcription.done())
                 ):
                     raise ValueError("missing audio or busy")
                 # Where a spoken "click" lands: the pointer when the talk keys
@@ -507,7 +522,8 @@ class Session:
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
-                if not self.tasks.get(key):
+                task = self.tasks.get(key)
+                if not task:
                     raise ValueError("unknown task")
                 if self.current == key or (
                     event["type"] == "task.activate"
@@ -516,7 +532,7 @@ class Session:
                 ):
                     await self.stop()
                 if event["type"] == "task.activate":
-                    await self.start(self.tasks.get(key).title, key=key, ask=True)
+                    await self.start(task.title, key=key, ask=True)
                 else:
                     self.tasks.done(key)
                     if event["type"] == "task.dismiss":
@@ -581,7 +597,7 @@ class Session:
             clock=self.clock,
             tasks=self.tasks,
             gate=WireGate(self, decision),
-            printer=lambda _: None,
+            printer=_trace,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             telemetry=self.telemetry,
@@ -608,7 +624,7 @@ class Session:
         return b
 
     def idle(self):
-        if self.stopping or self.job and not self.job.done():
+        if self.stopping or (self.job and not self.job.done()):
             raise ValueError("busy, stop the active task first")
 
     def answer_readback(self, text):
@@ -687,6 +703,9 @@ class Session:
             self.mode = previous
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        if t is None:
+            self.mode = previous
+            raise ValueError("unknown task")
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         self.stopped.discard(t.id)
@@ -889,7 +908,8 @@ class Session:
     async def stop_for_guard(self):
         """The frame guard tripped: end Live and any running task now, so no
         further model call happens in this session."""
-        self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
+        tripped = self.frame_guard.tripped if self.frame_guard else None
+        self.last_error = f"frame guard tripped: {tripped}"
         await self.live_stop()
         await self.stop(False)
 
@@ -969,6 +989,8 @@ class Session:
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
                 f = self.ring.newest()
+                if f is None:
+                    raise ValueError("no screen frame")
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
@@ -1002,7 +1024,8 @@ class Session:
                 try:
                     return await self.job
                 except asyncio.CancelledError:
-                    if asyncio.current_task().cancelling():
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
                         raise
                     raise ValueError("interrupted") from None
                 finally:

@@ -13,7 +13,7 @@ second result) or `fake:<anything>` with a script passed in code.
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Sequence
 
 from ..types import Frame, ToolSpec
 from .agent import voiced

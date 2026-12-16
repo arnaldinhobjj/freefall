@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Sequence
+from typing import Any
+from collections.abc import Sequence
 
 from ..types import Frame
 from .base import Answer, Question

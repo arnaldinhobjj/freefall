@@ -778,7 +778,7 @@ def cmd_bench(args) -> int:
         grabs.append((t1 - t0) * 1000)
         encs.append((t2 - t1) * 1000)
         sizes.append(len(jpeg))
-    med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
+    med = lambda xs: sorted(xs)[len(xs) // 2]
     print(f"capture {backend.name}: {img.width}x{img.height}, grab median {med(grabs):.1f} ms, "
           f"jpeg q{cfg.jpeg_quality} median {med(encs):.1f} ms, {med(sizes) // 1024} KB")
     if args.provider:
@@ -931,8 +931,21 @@ def exit_with_app(stdin=None) -> None:
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 
 
+def setup_logging() -> None:
+    """Log lines go to stderr (the app keeps them in brain.log). Level from
+    FREEFALL_LOG_LEVEL (DEBUG, INFO, WARNING (default), ERROR); DEBUG adds
+    the brain's step-by-step trace, which holds the text the AI types."""
+    import logging
+
+    name = os.environ.get("FREEFALL_LOG_LEVEL", "WARNING").strip().upper()
+    level = logging.getLevelNamesMapping().get(name, logging.WARNING)
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
 def cmd_serve(args):
     from .server import serve, take_token
+
+    setup_logging()
 
     token = take_token()  # before anything can start a child process that would inherit it
     cfg = _config_from_args(args)
