@@ -49,7 +49,8 @@ def collect(paths: Iterable[Path]) -> tuple[dict[str, list[float]], dict[str, in
             kind = ev.get("type")
             if kind == "timing":
                 counts["commands"] += 1
-                t = ActionTiming(**{k: ev.get(k) for k in fields if k in ev or k in ("turn", "index", "command")})
+                kw: dict[str, Any] = {k: ev[k] for k in fields if k in ev and k not in ("turn", "index", "command")}
+                t = ActionTiming(int(ev.get("turn") or 0), int(ev.get("index") or 0), str(ev.get("command") or ""), **kw)
                 for name, v in t.clocks().items():
                     if v is not None and name in spans:
                         spans[name].append(v)
