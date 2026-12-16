@@ -196,6 +196,11 @@ final class AppState: ObservableObject {
     @Published var live = false
     @Published var liveDetail: String?
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// Start in Live mode when the live model's key is saved and the user
+    /// already agreed to send it the screen and voice. On by default; turning
+    /// Live off in the popover turns this off too, so it stays off.
+    @Published var liveByDefault: Bool { didSet { defaults.set(liveByDefault, forKey: "liveByDefault") } }
+    private var liveAutoTried = false
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -237,6 +242,7 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        liveByDefault = d.object(forKey: "liveByDefault") as? Bool ?? true
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
@@ -461,6 +467,7 @@ final class AppState: ObservableObject {
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
             if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
+            else { self.startLiveByDefault() }
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -557,7 +564,12 @@ final class AppState: ObservableObject {
 
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
-    func setLive(_ on: Bool) {
+    /// UserDefaults key: the user has turned Live on themselves at least once.
+    /// Starting in Live at launch needs it, so the microphone never opens on
+    /// its own for someone who only agreed to push-to-talk.
+    static let liveOptInKey = "liveOptedIn"
+
+    func setLive(_ on: Bool, byUser: Bool = true) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // The Live model's company must be in what the user accepted; if it
@@ -580,9 +592,24 @@ final class AppState: ObservableObject {
             return
         }
         live = true
+        if byUser { defaults.set(true, forKey: Self.liveOptInKey) }
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
+    }
+
+    /// Once per launch: Live by default for streaming models, only when its
+    /// key is saved, the consent already covers the live provider (never a
+    /// disclosure prompt out of nowhere) and the user has turned Live on
+    /// themselves before (the consent alone does not say "always-on mic").
+    func startLiveByDefault() {
+        guard liveByDefault, !liveAutoTried, !live, demo != .running else { return }
+        liveAutoTried = true
+        let spec = LiveProviders.forApp(liveProvider)
+        guard let account = BrainLaunch.liveKeyAccount(spec), KeychainStore.has(account: account),
+              consent.covers(recipients(includeLive: true)),
+              defaults.bool(forKey: Self.liveOptInKey) else { return }
+        setLive(true, byUser: false)
     }
 
     func endLive(notify: Bool) {

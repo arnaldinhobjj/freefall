@@ -341,11 +341,14 @@ def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for the pointer lane. Sends no frames."""
     if not cfg.pointer or cfg.pointer.strip().lower() in ("off", "none"):
         return "off (optional: FREEFALL_POINTER=dexter and FREEFALL_DEXTER_URL=ws://host:port/ws)", None
-    from .point import PointerError, pointer_url
+    from .point import PointerError, is_grounder, pointer_url, pointer_where
     from .point.dexter import cleartext_remote
     from .point.dexter import probe as dexter_probe
 
     try:
+        if is_grounder(cfg.pointer):
+            # Its model is checked like any provider (keys above); nothing to probe.
+            return f"ok: {pointer_where(cfg.pointer, cfg)}", None
         url = pointer_url(cfg.pointer, cfg)
     except PointerError as exc:
         return f"MISCONFIGURED: {exc}", f"The pointer lane is on but {exc}."
@@ -877,6 +880,16 @@ def cmd_bench(args) -> int:
     if args.target == "live" and sys.platform == "win32":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
+    if args.target == "planners":
+        from .bench_planners import DEFAULT_MODELS, bench_planners
+
+        cfg = _config_from_args(args)
+        models = [m.strip() for m in (args.models or ",".join(DEFAULT_MODELS)).split(",") if m.strip()]
+        try:
+            return asyncio.run(bench_planners(models, cfg, n=args.n, seed=args.seed, min_hit=args.min_hit,
+                                              out=Path(args.json) if args.json else None))
+        except KeyboardInterrupt:
+            return 130
     if args.target == "live":
         from .bench_live import bench_live
 
@@ -975,12 +988,17 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--yes", action="store_true", help="do not ask first")
     pg.set_defaults(func=cmd_purge)
 
-    b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
+    b = sub.add_parser("bench", help="measure capture and provider latency, compare planner models (bench planners), "
+                                     "or Live mode vs the planner (bench live)")
     common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
+    b.add_argument("target", nargs="?", default="capture", choices=["capture", "planners", "live"])
     b.add_argument("-n", type=int, default=10)
     b.add_argument("--provider", help="also ping this provider")
     b.add_argument("--provider-n", type=int, default=3)
+    pb = b.add_argument_group("bench planners (drawn scenes, same prompt for every model; -n scenes per model)")
+    pb.add_argument("--models", help="comma list of provider specs (default: a hosted set; add ollama:... for local)")
+    pb.add_argument("--min-hit", type=float, default=0.9, help="hit rate a model needs to be picked")
+    pb.add_argument("--seed", type=int, default=1)
     lb = b.add_argument_group("bench live (FixtureApp, background mode, scripted WAV request)")
     lb.add_argument("--runs", type=int, default=10)
     lb.add_argument("--modes", default="live,planner", help="comma list: live, planner")
@@ -1102,10 +1120,10 @@ def cmd_serve(args):
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
         exit_with_app()
     if cfg.pointer and cfg.pointer.strip().lower() not in ("off", "none"):
-        from .point import PointerError, pointer_url
+        from .point import PointerError, pointer_where
 
         try:
-            print(f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
+            print(f"pointer lane: {cfg.pointer} at {pointer_where(cfg.pointer, cfg)} "
                   "(used only by clients with a target app)", flush=True)
         except PointerError as exc:
             print(f"error: {exc}", file=sys.stderr)

@@ -62,6 +62,8 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    target: str = ""  # what was asked for, to find it again (Resolver.relocate)
+    seq: int = 0  # the newest frame when it was found
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -193,12 +195,16 @@ class Resolver:
         frame: Callable[[], Frame | None],
         chooser=None,
         max_choices: int = 40,
+        changed_seq: Callable[[], int | None] | None = None,
     ):
         self.ax_query = ax_query
         self.grounder = grounder
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
+        # Sequence of the newest changed frame (FrameRing.last_changed_seq):
+        # an unchanged frame after a change must not hide that change.
+        self.changed_seq = changed_seq
         self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
@@ -235,9 +241,32 @@ class Resolver:
             return None
         return usable[options.index(a.choice)] if a.choice in options else None
 
+    def moved_since(self, found: Found) -> bool:
+        """Has a changed frame arrived since `found` was located?"""
+        if self.changed_seq is not None:
+            s = self.changed_seq()
+            return s is not None and s > found.seq
+        f = self.frame()
+        return f is not None and f.seq > found.seq and bool(getattr(f, "changed", True))
+
+    async def relocate(self, found: Found) -> Found | None:
+        """Just before acting: find the target again when the screen changed
+        since it was located (moving or animating UI). The same position when
+        nothing changed; None when it is gone."""
+        if not found.target or not self.moved_since(found):
+            return found
+        return await self.find(found.target, wait_s=0.3)
+
     async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
         then the grounder."""
+        frame = self.frame()
+        found = await self._find(target, wait_s=wait_s)
+        if found is not None:
+            found.target, found.seq = target, frame.seq if frame is not None else 0
+        return found
+
+    async def _find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
