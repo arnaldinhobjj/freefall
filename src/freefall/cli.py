@@ -683,6 +683,64 @@ def cmd_run(args) -> int:
 
 
 # ---------------------------------------------------------------------- replay
+def _captured(fn, *a) -> str:
+    """What fn(*a) prints (stdout and stderr), or the error it raised."""
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            fn(*a)
+    except BaseException as exc:  # a report must not die on one broken section
+        buf.write(f"\n[{type(exc).__name__}: {exc}]")
+    return buf.getvalue()
+
+
+def cmd_diagnostics(args) -> int:
+    """Zip what a maintainer needs to reproduce a problem. Every file is run
+    through redact(); run logs are listed by name and size, never copied."""
+    import dataclasses
+    import platform
+    import zipfile
+
+    from .redact import redact
+
+    try:
+        cfg = load_config()
+        cfg_note = ""
+    except ConfigError as exc:
+        cfg, cfg_note = Config(), f"config error: {exc}\n"
+    runs = Path(cfg.runs_dir).expanduser()
+    logs = sorted(runs.glob("*.jsonl")) if runs.is_dir() else []
+    versions = [f"freefall {__version__}", f"python {sys.version.split()[0]} ({sys.executable})",
+                f"platform {platform.platform()}", f"machine {platform.machine()}"]
+    for pkg in ("mcp", "httpx", "numpy", "pillow", "websockets"):
+        try:
+            from importlib.metadata import version
+            versions.append(f"{pkg} {version(pkg)}")
+        except Exception:
+            versions.append(f"{pkg} not installed")
+    files = {
+        "versions.txt": "\n".join(versions) + "\n",
+        "config.json": cfg_note + json.dumps(dataclasses.asdict(cfg), indent=2, default=str),
+        "doctor.txt": _captured(cmd_doctor, build_parser().parse_args(["doctor"])),
+        "runs.txt": "".join(f"{p.name}\t{p.stat().st_size} bytes\n" for p in logs) or "no run logs\n",
+    }
+    if logs:
+        from .stats import collect, report
+
+        spans, counts, notes = collect(logs[-50:])
+        files["stats.txt"] = report(spans, counts) + "\n" + "".join(n + "\n" for n in notes)
+    out = Path(args.output or f"freefall-diagnostics-{time.strftime('%Y%m%d-%H%M%S')}.zip")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            z.writestr(name, redact(text))
+    print(f"wrote {out} ({', '.join(files)}). Look it over before you share it: it holds your settings and the "
+          "doctor report, never key values, screenshots or what you typed.")
+    return 0
+
+
 def cmd_stats(args) -> int:
     from .stats import collect, report, run_files
 
@@ -879,6 +937,11 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default=None,
                     help="run file or runs directory (latest); default: runs_dir (~/.freefall/runs)")
     rp.set_defaults(func=cmd_replay)
+
+    dg = sub.add_parser("diagnostics", help="zip a report to attach to a bug: doctor, versions, config, latency stats "
+                                             "(no screenshots, run contents or key values)")
+    dg.add_argument("-o", "--output", default=None, help="zip file to write (default: ./freefall-diagnostics-TIME.zip)")
+    dg.set_defaults(func=cmd_diagnostics)
 
     st = sub.add_parser("stats", help="latency percentiles (p50/p95/p99) and token totals across recorded runs")
     st.add_argument("runs", nargs="?", default=None, help="run file or runs directory; default: runs_dir")

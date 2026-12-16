@@ -419,7 +419,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **Do I need Xcode?** No. The Command Line Tools build and test everything.
 
-**The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
+**The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing. To report a bug, attach the zip from `freefall diagnostics` (doctor report, versions, settings and latency stats; never key values, screenshots or run contents).
 
 **How do I remove it?** `scripts/uninstall.sh` quits the app and removes it, its support files, caches, preferences, Keychain items, privacy permissions and CLI links, after one question (`--dry-run` lists them first, `--keep-data` keeps `~/.freefall`). `freefall purge` deletes only the run logs.
 
