@@ -1123,6 +1123,26 @@ class Session:
             cleanup.push_async_callback(self.live_stop, notify=False)
             await self.stop(False)
 
+    AGENT_NOTICE_QUIET_S = 60.0
+
+    async def agent_notice(self, req) -> None:
+        """Another program asked to act through the control socket (MCP):
+        tell the user. Every task it starts; acts once per quiet minute."""
+        op = req.get("op") if isinstance(req, dict) else None
+        if op not in ("run_task", "act"):
+            return
+        now = self.clock.now()
+        last = getattr(self, "_agent_notice_t", None)
+        self._agent_notice_t = now
+        if op == "act" and last is not None and now - last < self.AGENT_NOTICE_QUIET_S:
+            return
+        if op == "run_task":
+            text = str(req.get("text") or "")[:200]
+        else:
+            lines = req.get("lines") if isinstance(req.get("lines"), list) else []
+            text = "; ".join(str(x) for x in lines[:3])[:200]
+        await self.emit("agent.notice", op=op, text=text)
+
     async def call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)

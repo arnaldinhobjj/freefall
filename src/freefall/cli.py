@@ -1058,6 +1058,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    mcp.add_argument("--profile", choices=["read-only", "guide", "full"], default=None,
+                     help="what clients may do: read-only (see and ask), guide (show, never act) or full "
+                          "(default; also FREEFALL_MCP_PROFILE)")
     mcp.set_defaults(func=cmd_mcp)
     return p
 
@@ -1207,7 +1210,7 @@ def cmd_mcp_config(args) -> int:
 
 def cmd_mcp(args):
     from .mcp import run
-    run(args.http)
+    run(args.http, args.profile)
 
 
 def main(argv: list[str] | None = None) -> int:

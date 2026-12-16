@@ -834,3 +834,38 @@ def test_confirmation_names_the_app_and_why_it_asks(monkeypatch):
             await work
 
     asyncio.run(run())
+
+
+def test_mcp_profiles_limit_what_clients_may_do(monkeypatch):
+    async def run():
+        async with client() as (ws, s):
+            async with create_connected_server_and_client_session(build(s, profile="read-only")) as c:
+                names = {t.name for t in (await c.list_tools()).tools}
+                assert names == {"freefall_observe", "freefall_task_status", "freefall_tasks",
+                                 "freefall_decide", "freefall_stop"}
+            async with create_connected_server_and_client_session(build(s, profile="guide")) as c:
+                names = {t.name for t in (await c.list_tools()).tools}
+                assert "freefall_point" not in names and "freefall_act" in names
+                refused = await c.call_tool("freefall_act", {"lines": ["click 10 10"]})
+                assert refused.isError and "profile" in refused.content[0].text
+                assert (await c.call_tool("freefall_set_mode", {"mode": "background"})).isError
+            monkeypatch.setenv("FREEFALL_MCP_PROFILE", "nope")
+            with pytest.raises(ValueError, match="profile"):
+                build(s)
+
+    asyncio.run(run())
+
+
+def test_an_agent_acting_through_mcp_is_announced(monkeypatch):
+    async def run():
+        async with client() as (ws, s):
+            await s.agent_notice({"op": "run_task", "text": "open Safari"})
+            n = await until(ws, "agent.notice")
+            assert n == {"op": "run_task", "text": "open Safari"}
+            await s.agent_notice({"op": "act", "lines": ["click 1 1"]})  # within the quiet minute: no notice
+            await s.agent_notice({"op": "observe"})  # looking is not acting
+            s._agent_notice_t -= s.AGENT_NOTICE_QUIET_S + 1
+            await s.agent_notice({"op": "act", "lines": ["click 1 1", "wait 1"]})
+            assert (await until(ws, "agent.notice")) == {"op": "act", "text": "click 1 1; wait 1"}
+
+    asyncio.run(run())

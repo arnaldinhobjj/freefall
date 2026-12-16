@@ -17,10 +17,17 @@ from starlette.responses import Response
 from pydantic import BaseModel, Field
 
 from .. import __version__
+from ..commands import GUIDE_VERBS, Command, parse_line
 from ..config import load_config
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
+# What an MCP client may do (`freefall mcp --profile`, FREEFALL_MCP_PROFILE):
+# "read-only" sees the screen and answers questions, never acts or starts a
+# task; "guide" may also run tasks, always in Guide mode (it points and
+# draws, never clicks or types); "full" is every tool.
+PROFILES = ("read-only", "guide", "full")
+READ_ONLY_TOOLS = {"freefall_observe", "freefall_task_status", "freefall_tasks", "freefall_decide", "freefall_stop"}
 # The tool API's version: bump it when a tool is removed or a parameter
 # changes meaning (adding a tool or an optional parameter does not). HTTP
 # replies carry it with the Freefall version, and MCP's serverInfo.version
@@ -125,8 +132,12 @@ class Bridge:
         return await self.local.call(op, **args)
 
 
-def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
+def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, profile: str | None = None):
     bridge = bridge or Bridge()
+    profile = profile or os.environ.get("FREEFALL_MCP_PROFILE", "") or "full"
+    if profile not in PROFILES:
+        raise ValueError(f"MCP profile must be one of {', '.join(PROFILES)}, got {profile!r}")
+    guide_only = profile == "guide"
 
     @asynccontextmanager
     async def lifespan(server):
@@ -166,6 +177,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
         without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
+        if guide_only:
+            mode = "guide"  # profile "guide": tasks point and draw, never act
         return await bridge.call(
             "run_task", text=text, mode=mode, provider=provider, decider=decider
         )
@@ -183,6 +196,12 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:
         """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
+        if guide_only:
+            for line in lines:
+                cmd = parse_line(line)
+                if isinstance(cmd, Command) and cmd.verb not in GUIDE_VERBS:
+                    raise ValueError(f'this MCP server runs with profile "guide": {cmd.verb} acts, only showing '
+                                     "lines are allowed (point, circle, arrow, highlight, callout, clear, say)")
         return await bridge.call("act", lines=lines)
 
     @m.tool()
@@ -208,8 +227,16 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     @m.tool()
     async def freefall_set_mode(mode: Mode) -> dict:
         """Select a supported input mode while idle. Only the app can grant drive consent."""
+        if guide_only and mode != "guide":
+            raise ValueError('this MCP server runs with profile "guide": only mode "guide" is allowed')
         return await bridge.call("set_mode", mode=mode)
 
+    if profile == "read-only":
+        for name in [t.name for t in m._tool_manager.list_tools()]:
+            if name not in READ_ONLY_TOOLS:
+                m.remove_tool(name)
+    elif guide_only:
+        m.remove_tool("freefall_point")  # the pointer lane clicks
     return m
 
 
@@ -223,9 +250,9 @@ def ensure_token() -> str | None:
     return token
 
 
-def run(http):
+def run(http, profile: str | None = None):
     if not http:
-        return build().run()
+        return build(profile=profile).run()
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
@@ -238,7 +265,7 @@ def run(http):
         # A shared local brain must survive individual stateless HTTP requests.
         bridge = Bridge()
         try:
-            await build(bridge, host, int(port), http=True).run_streamable_http_async()
+            await build(bridge, host, int(port), http=True, profile=profile).run_streamable_http_async()
         finally:
             await bridge.close()
 

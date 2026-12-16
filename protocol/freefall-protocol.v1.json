@@ -39,7 +39,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "agent.notice", "ax.query"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -73,6 +73,7 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
+        {"if": {"properties": {"type": {"const": "agent.notice"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AgentNotice"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
       ]
     },
@@ -393,6 +394,13 @@
       "type": "object", "required": ["who", "active"], "additionalProperties": false,
       "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"}},
       "examples": [{"who": "agent", "active": false, "interrupted": true}]
+    },
+    "AgentNotice": {
+      "x-events": ["agent.notice"], "x-direction": "brain-to-client", "x-swift": "AgentNotice",
+      "description": "Another program (an MCP client such as a coding agent) asked this brain to act. The client tells the user, for example with a system notification. Sent for every run_task and for the first act after a quiet minute.",
+      "type": "object", "required": ["op", "text"], "additionalProperties": false,
+      "properties": {"op": {"enum": ["run_task", "act"]}, "text": {"type": "string"}},
+      "examples": [{"op": "run_task", "text": "open Safari and search for Jev"}]
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",

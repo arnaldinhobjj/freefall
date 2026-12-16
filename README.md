@@ -288,6 +288,8 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+Limit what a client may do with `freefall mcp --profile` (or `FREEFALL_MCP_PROFILE`): `read-only` keeps only observe, task status, decide and stop; `guide` runs every task in Guide mode and lets `freefall_act` only show things (point, circle, arrow, highlight, callout, say); `full`, the default, is every tool. When a client starts a task, or acts after a quiet minute, the app shows a system notification naming it.
+
 ## Use any model
 
 | Provider string | Uses |

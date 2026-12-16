@@ -40,6 +40,7 @@ pub mod ev {
     pub const LIVE_STATE: &str = "live.state";
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
+    pub const AGENT_NOTICE: &str = "agent.notice";
     pub const AX_QUERY: &str = "ax.query";
 }
 
@@ -60,7 +61,7 @@ pub const CLIENT_TO_BRAIN: [&str; 15] = [
     ev::AX_RESULT,
     ev::AX_ELEMENTS,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -75,6 +76,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_STATE,
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
+    ev::AGENT_NOTICE,
     ev::AX_QUERY,
 ];
 

@@ -493,6 +493,7 @@ final class AppState: ObservableObject {
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
         s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.agentNotice = { n in Task { @MainActor in AgentNotifier.post(n) } }
         s.events.log = { NSLog("Freefall: %@", $0) }
         status = .connecting
         session = s

@@ -22,6 +22,7 @@ public enum EventType {
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
+    public static let agentNotice = "agent.notice"
     public static let axQuery = "ax.query"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
@@ -184,6 +185,12 @@ public struct LiveActivity: Codable, Equatable, Sendable {
     public var who: String  // user | agent
     public var active: Bool
     public var interrupted: Bool?
+}
+
+/// Another program (an MCP client) asked the brain to act: tell the user.
+public struct AgentNotice: Codable, Equatable, Sendable {
+    public var op: String  // run_task | act
+    public var text: String
 }
 
 public struct AXQuery: Codable, Equatable, Sendable {
