@@ -79,6 +79,7 @@ pub const GUIDE_VERBS: &[&str] = &[
     "note",
     "task",
     "wait",
+    "wait_until",
     "inspect",
     "point_at",
     "el_point",
@@ -293,6 +294,64 @@ pub fn unquote(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// `wait idle|window [MS]`, `wait for "Name" [MS]`: the brain waits (never the
+/// client) until the screen settles, a window opens or closes, or an element
+/// with that name shows up, at most MS (default WAIT_UNTIL_MS).
+pub const WAIT_UNTIL_MS: i64 = 5_000;
+pub const MAX_WAIT_NAME_CHARS: usize = 100;
+
+fn wait_kind(rest: &str) -> Option<(&'static str, String)> {
+    let head = rest.split_once(' ').map_or(rest, |(h, _)| h).to_lowercase();
+    let kind = match head.as_str() {
+        "idle" => "idle",
+        "window" => "window",
+        "for" => "element",
+        _ => return None,
+    };
+    Some((kind, head))
+}
+
+fn wait_until(rest: &str, cx: &Ctx) -> Option<Parsed> {
+    let (kind, head) = wait_kind(rest)?;
+    let tail = strip(rest.split_once(' ').map_or("", |(_, t)| t));
+    let mut ms_txt = "";
+    let mut name = None;
+    if kind == "element" {
+        let mut body = tail;
+        if !quoted(body) {
+            if let Some(i) = body.rfind(' ').filter(|i| *i > 0) {
+                ms_txt = &body[i + 1..];
+                body = strip(&body[..i]);
+            }
+        }
+        if !quoted(body) {
+            return cx.bad("wait for needs a quoted name: wait for \"Saved\" [MS]");
+        }
+        let n = unquote(body);
+        if !(!strip(&n).is_empty() && clen(&n) <= MAX_WAIT_NAME_CHARS && is_printable(&n)) {
+            return cx.bad(format!("wait for needs a name (1-{MAX_WAIT_NAME_CHARS} printable chars)"));
+        }
+        name = Some(n);
+    } else {
+        ms_txt = tail;
+    }
+    let mut ms = WAIT_UNTIL_MS;
+    if !ms_txt.is_empty() {
+        if !(ms_txt.len() <= 6 && ms_txt.bytes().all(|b| b.is_ascii_digit())) {
+            return cx.bad(format!("wait {head}: MS must be a whole number"));
+        }
+        ms = ms_txt.parse().unwrap_or(0);
+    }
+    if ms > MAX_WAIT_MS {
+        return cx.bad(format!("wait must be 0-{MAX_WAIT_MS} ms"));
+    }
+    let mut args = json!({"until": kind, "ms": ms});
+    if let Some(n) = name {
+        args["name"] = json!(n);
+    }
+    cx.ok("wait_until", args)
 }
 
 /// True when `text` opens a quote that never closes (a cut-off line).
@@ -858,6 +917,7 @@ pub fn parse_line_for(
                 None => cx.bad(format!("unknown key {}", repr(tokens[0]))),
             }
         }
+        "wait" if wait_kind(&rest).is_some() => wait_until(&rest, &cx),
         "wait" => {
             let Some(v) = nums(&tokens, 1) else { return cx.bad("wait needs MS") };
             if !(0..=MAX_WAIT_MS).contains(&v[0]) {

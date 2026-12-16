@@ -72,9 +72,15 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "callout"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
-GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
+GUIDE_VERBS = {"say", "done", "note", "task", "wait", "wait_until", "inspect"} | SHOW_VERBS
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
+# `wait idle|window [MS]`, `wait for "Name" [MS]`: the brain waits (never the
+# client) until the screen settles, a window opens or closes, or an element
+# with that name shows up, at most MS (default WAIT_UNTIL_MS).
+WAIT_UNTIL_KINDS = {"idle": "idle", "window": "window", "for": "element"}
+WAIT_UNTIL_MS = 5_000
+MAX_WAIT_NAME_CHARS = 100
 MAX_TYPE_CHARS = 2_000
 MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
@@ -152,6 +158,10 @@ Parsed = Command | Rejected
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
 _NUM = r"-?\d+(?:\.\d+)?"
 _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
+
+
+def _quoted(s: str) -> bool:
+    return len(s) >= 2 and s[0] in "\"'" and s[-1] == s[0]
 
 
 def _unquote(text: str) -> str:
@@ -589,6 +599,34 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
                 return Command("release", {"key": "all"}, raw, index)
             return bad(f"unknown key {tokens[0]!r}")
         return Command(verb, {"key": key, "modifier": key in MODIFIERS}, raw, index)
+
+    if verb == "wait" and rest.partition(" ")[0].lower() in WAIT_UNTIL_KINDS:
+        head, _, tail = rest.partition(" ")
+        kind, tail, ms_txt, name = WAIT_UNTIL_KINDS[head.lower()], tail.strip(), "", None
+        if kind == "element":
+            body = tail
+            if not _quoted(body):
+                i = body.rfind(" ")
+                if i > 0:
+                    body, ms_txt = body[:i].strip(), body[i + 1:]
+            if not _quoted(body):
+                return bad('wait for needs a quoted name: wait for "Saved" [MS]')
+            name = _unquote(body)
+            if not (name.strip() and len(name) <= MAX_WAIT_NAME_CHARS and name.isprintable()):
+                return bad(f"wait for needs a name (1-{MAX_WAIT_NAME_CHARS} printable chars)")
+        else:
+            ms_txt = tail
+        ms = WAIT_UNTIL_MS
+        if ms_txt:
+            if not re.fullmatch(r"[0-9]{1,6}", ms_txt):
+                return bad(f"wait {head.lower()}: MS must be a whole number")
+            ms = int(ms_txt)
+        if ms > MAX_WAIT_MS:
+            return bad(f"wait must be 0-{MAX_WAIT_MS} ms")
+        args: dict = {"until": kind, "ms": ms}
+        if name is not None:
+            args["name"] = name
+        return Command("wait_until", args, raw, index)
 
     if verb == "wait":
         v = _nums(tokens, 1)

@@ -92,6 +92,12 @@ class BrainConfig:
     redact_pii: bool = False
 
 
+# `wait idle`: no new frame for this long means the screen settled (the
+# client sends frames only when something changed).
+WAIT_IDLE_S = 0.4
+WAIT_POLL_S = 0.05
+
+
 # Shortcuts the system handles, not the app in front (macOS names).
 GLOBAL_COMBOS = [
     {"cmd", "space"}, {"cmd", "option", "space"}, {"control", "space"},
@@ -394,6 +400,15 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
+        if cmd.verb == "wait_until":
+            if assessment is not None:
+                assessment.cancel()  # waiting changes nothing: no gate, no client
+            timing.dispatched_t = self.clock.now()
+            outcome = await self._wait_until(cmd)
+            self.confirmed.append(f"{cmd.as_written} ({outcome})")
+            timing.extra["wait"] = outcome
+            self._finish_timing(timing)
+            return
         if cmd.verb == "point":
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
@@ -463,6 +478,32 @@ class Brain:
         elif getattr(res, "note", None):
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         self._finish_timing(timing)
+
+    async def _wait_until(self, cmd: Command) -> str:
+        """`wait idle|window|for "Name"`: poll what the client already sends
+        (frames, their window count, element tables) instead of sleeping a
+        fixed time. Returns what happened, for the planner's history."""
+        until, end = cmd.args["until"], self.clock.now() + cmd.args["ms"] / 1000
+        start = self.ring.newest()
+        windows = start.meta.get("windows") if start is not None else None
+        name = cmd.args.get("name", "").casefold()
+        while True:
+            now, f = self.clock.now(), self.ring.newest()
+            if self.killswitch.stopped or self.interrupted.is_set():
+                return "interrupted"
+            if until == "idle" and f is not None and now - f.t >= WAIT_IDLE_S:
+                return "screen idle"
+            if until == "window" and f is not None and isinstance(windows, int):
+                now_w = f.meta.get("windows")
+                if isinstance(now_w, int) and now_w != windows:
+                    return "a window opened" if now_w > windows else "a window closed"
+            if until == "element" and self.elements is not None and (t := self.elements.latest) is not None:
+                if any(name in (element_name(el) or "").casefold() or name in (el.get("value") or "").casefold()
+                       for el in t.elements.values()):
+                    return "found"
+            if now >= end:
+                return "timed out"
+            await asyncio.sleep(WAIT_POLL_S)
 
     def _repeat_check(self, cmd: Command) -> str:
         """The deny reason when `cmd` would be the same click once too often
