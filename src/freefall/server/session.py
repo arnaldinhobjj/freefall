@@ -746,11 +746,12 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message="Task ended without verification",
-                )
+                message = "Task ended without verification"
+                if "openrouter_privacy" in (result.error or ""):
+                    # A fixed sentence, not the provider's error text.
+                    message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
+                               "model, or set openrouter_privacy = \"deny\" or \"\" in the config.")
+                await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)

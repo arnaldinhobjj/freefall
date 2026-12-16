@@ -134,6 +134,9 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(zeroRetention, forKey: HistoryStore.zeroRetentionKey)
             if zeroRetention { HistoryStore.erase() }
+            // Tasks kept in memory while zero retention was on must not reach
+            // disk on the next save after it is turned off.
+            else if oldValue { tasks.removeAll() }
         }
     }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }

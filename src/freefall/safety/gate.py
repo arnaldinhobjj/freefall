@@ -456,13 +456,21 @@ class SafetyGate:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
-    async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
-        """Ask the user for confirmation in command order."""
+    def planned_verdict(self, cmd: Command, v: Verdict) -> Verdict:
+        """The verdict in command order: the plan check (check 4), then
+        `ordered_verdict`. Changes no state; `settle` records the command."""
         if v.action != "deny":
             pv = self.plan.check(cmd)
             if pv.action == "deny" or (pv.action == "confirm" and v.action == "allow"):
                 v = Verdict(pv.action, f"plan: {pv.reason}", v.risk, v.decision_ms, v.backend)
-        v = self.ordered_verdict(cmd, v)
+        return self.ordered_verdict(cmd, v)
+
+    async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
+        """Ask the user for confirmation in command order."""
+        return await self.settle(cmd, self.planned_verdict(cmd, v))
+
+    async def settle(self, cmd: Command, v: Verdict) -> Verdict:
+        """Ask about a `planned_verdict` that says confirm, then record what runs."""
         if v.action == "confirm" and self.live:
             ok = False
             if self.confirm is not None:

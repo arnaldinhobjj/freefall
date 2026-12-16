@@ -25,9 +25,19 @@ from typing import Any
 from .clock import SessionClock
 from .redact import redact
 
-# `type "..."` and `type #N "..."` anywhere in a logged string (raw lines,
-# confirmed-command lists, feedback). The quoted text is what was typed.
-_TYPED = re.compile(r'(\btype\s+(?:#\d+\s+)?)"((?:[^"\\]|\\.)*)("|$)', re.I)
+# Typing lines anywhere in a logged string (raw lines, confirmed-command
+# lists, feedback), in every form the parser accepts (commands.py): `type`
+# or `write`, an optional `#N`, then double-quoted, single-quoted or bare
+# text up to the end of the line.
+_TYPED = re.compile(
+    r"""(\b(?:type|write)\s+(?:\#\d+\s+)?+)
+        (?!"\[typed\ \d+\ chars\]")          # already scrubbed
+        (?:"((?:[^"\\\n]|\\.)*)(?:"|$)      # "text"
+          |'((?:[^'\\\n]|\\.)*)(?:'|$)      # 'text'
+          |([^\n]+))                           # bare text to the end of the line
+    """,
+    re.I | re.X | re.M,
+)
 # Zero retention keeps a string only under these keys: fixed labels and ids,
 # never text from the user, the model, the screen or a provider error.
 SAFE_KEYS = frozenset({
@@ -39,7 +49,8 @@ _OMITTED = "[omitted]"
 
 
 def _typed(m: re.Match) -> str:
-    return f'{m.group(1)}"[typed {len(m.group(2))} chars]"'
+    text = next(g for g in (m.group(2), m.group(3), m.group(4), "") if g is not None)
+    return f'{m.group(1)}"[typed {len(text)} chars]"'
 
 
 def scrub(value: Any, *, zero_retention: bool = False, key: str = "") -> Any:

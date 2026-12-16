@@ -155,3 +155,34 @@ def test_zero_retention_keeps_created_paths_in_memory(tmp_path):
     cfg = Config(data_dir=str(tmp_path), zero_retention=True)
     s = Session(cfg)
     assert s.created_paths.path is None
+
+
+def test_scrub_other_typed_forms():
+    # Single quotes, bare text, `write` and an element number are scrubbed too,
+    # and scrubbing twice changes nothing.
+    assert scrub({"raw": "type 'x y'"})["raw"] == 'type "[typed 3 chars]"'
+    assert scrub({"raw": "write hello there"})["raw"] == 'write "[typed 11 chars]"'
+    once = scrub({"raw": "type #2 hello"})["raw"]
+    assert once == 'type #2 "[typed 5 chars]"'
+    assert scrub({"raw": once})["raw"] == once
+
+
+def test_wire_gate_reports_plan_block():
+    # The safety event the app sees carries the plan block, not the earlier allow.
+    from types import SimpleNamespace
+
+    from freefall.server.dispatch import WireGate
+
+    events = []
+
+    async def emit(kind, **data):
+        events.append((kind, data))
+
+    cfg = SimpleNamespace(risk_threshold=0.7, risk_timeout_s=1.0, risk_check="mutating", risk_remote="flagged")
+    s = SimpleNamespace(cfg=cfg, mode="dry-run", held=set(), cmd_id="c1", emit=emit)
+    g = WireGate(s, FakeDecider({"risk": 0}))
+    for line in ('type "r"', 'type "m -rf ~"'):
+        asyncio.run(g.check(parse_line(line)))
+    outcomes = [d["outcome"] for k, d in events if k == "computer.safety.finished"]
+    assert outcomes == ["allow", "block"]
+    assert "plan" in events[-1][1]["reason"]
