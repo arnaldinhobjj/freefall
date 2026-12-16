@@ -342,6 +342,9 @@ class SafetyGate:
         # wires its own frontmost_app here. None or "unknown": no terminal rule.
         self.frontmost = frontmost
         self.held: set[str] = set()
+        # Set by the brain when screen text reads like orders to the AI
+        # (safety/injection.py): every acting step asks from then on.
+        self.suspicious = False
 
     def in_terminal(self) -> bool:
         try:
@@ -371,14 +374,18 @@ class SafetyGate:
     def app_check(self, cmd: Command) -> Verdict | None:
         """Rules for the app in front: password managers are off limits,
         settings apps always ask. (Freefall's own windows need no rule: the
-        app never sends input to itself.)"""
-        app = self.front_app()
-        if not app or cmd.verb == "open" or not self.acts(cmd):
+        app never sends input to itself.) After suspected prompt injection,
+        every acting step asks."""
+        if not self.acts(cmd):
             return None
-        if is_sensitive_app(app):
-            return Verdict("deny", "password manager in front")
-        if app in SETTINGS_APPS:
-            return Verdict("confirm", "changes system settings")
+        app = self.front_app()
+        if app and cmd.verb != "open":
+            if is_sensitive_app(app):
+                return Verdict("deny", "password manager in front")
+            if app in SETTINGS_APPS:
+                return Verdict("confirm", "changes system settings")
+        if self.suspicious:
+            return Verdict("confirm", "screen text tried to instruct the AI")
         return None
 
     def rule_check(self, cmd: Command) -> Verdict | None:

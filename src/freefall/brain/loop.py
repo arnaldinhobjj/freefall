@@ -27,6 +27,7 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..providers.base import Message, Provider
+from ..safety import injection
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
@@ -599,6 +600,7 @@ class Brain:
         """The planner request for this turn: (context text, messages, images).
         Consumes the pending feedback and extra images."""
         cursor_px = self._cursor_px(frame)
+        self._injection_check(table)
         a = self.tasks.active()
         context = build_context(
             task=self.task,
@@ -625,6 +627,22 @@ class Brain:
         self.extra_images = []
         messages = [Message("system", self.planner_prompt(table)), Message("user", context)]
         return context, messages, images
+
+    def _injection_check(self, table) -> None:
+        """Screen text that reads like orders to the AI: warn the planner
+        once, and make the gate ask before every acting step from now on."""
+        if not table:
+            return
+        hits = injection.scan(injection.element_texts(table.elements))
+        if not hits:
+            return
+        line = injection.warning(hits)
+        if line not in self.hints:
+            self.hints.append(line)
+            self._log("injection_suspected", where=[w for w, _ in hits[:10]])
+            self.print(f"screen text looks like instructions to the AI: {', '.join(w for w, _ in hits[:5])}")
+        if self.gate is not None:
+            self.gate.suspicious = True
 
     def planner_prompt(self, table) -> str:
         return system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
