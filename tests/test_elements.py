@@ -375,4 +375,4 @@ def test_element_table_stays_inside_its_prompt_budget():
     assert all("\n" not in line and len(line) <= 2 * PROMPT_VALUE_CHARS + 60 for line in lines)
     assert sum(len(line) + 1 for line in lines) <= 23_000  # 22.4k today
     golden = t.lines("pixels")[0]
-    assert golden == f'#1 text field "{"N" * PROMPT_VALUE_CHARS}" = "{"V" * PROMPT_VALUE_CHARS}" @6,6'
+    assert golden == f'#1 textfield "{"N" * PROMPT_VALUE_CHARS}" = "{"V" * PROMPT_VALUE_CHARS}" @6,6'
