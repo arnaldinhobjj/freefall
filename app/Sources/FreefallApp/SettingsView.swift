@@ -112,7 +112,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Everything else runs without asking. Off: Freefall never asks. Full access never asks.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Everything else runs without asking. Off: Freefall never asks. Full access asks only about paying and deleting what it did not create.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             .disabled(state.permissions == .fullAccess)

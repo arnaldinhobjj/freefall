@@ -193,22 +193,63 @@ def test_invalid_permissions_rejected():
 # -------------------------------------------------------------- full access
 
 
-def test_full_access_announces_and_never_asks(monkeypatch):
+def test_full_access_announces_and_asks_only_about_money_and_deleting(monkeypatch):
     planner(monkeypatch)
 
     async def run():
-        async with client("background", permissions="full_access") as (ws, s):
+        async with client("background", permissions="full_access", confirmations=False) as (ws, s):
             s.cfg.provider = "openrouter:test/planner"
-            assert s.confirmations is False
+            assert s.confirmations is True  # the toggle cannot turn these asks off
             await send(ws, "input.text.append", text="write a note")
             assert (await until(ws, "say"))["text"] == "Doing it: write a note"
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
         async with client("background", permissions="full_access") as (ws, s):
+            # Deleting in Finder: Freefall cannot know it made the file, so it asks.
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
-            assert (await work) == [f"{DELETE} (ok)"]
+            q = await until(ws, "confirm.request")
+            assert "read_back" not in q
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await work
 
     asyncio.run(run())
+
+
+def kinds_verdict(*kinds, reason="risk 0.90 >= 0.6"):
+    from freefall.safety.gate import Verdict
+
+    return Verdict("confirm", reason, 0.9, kinds=tuple(kinds))
+
+
+def test_full_access_skips_every_other_confirmation():
+    g = SafetyGate(None, live=False, full_access=True, frontmost=lambda: "Mail")
+    click = parse_line("click 10 10", width=100, height=100)
+    assert g.ordered_verdict(click, kinds_verdict("sends a message or posts")).action == "allow"
+    assert g.ordered_verdict(click, kinds_verdict("enters credentials")).action == "allow"
+    assert g.ordered_verdict(click, kinds_verdict(reason="multiline text presses Return")).action == "allow"
+    assert g.ordered_verdict(click, kinds_verdict("pays or buys")).action == "confirm"
+    assert g.ordered_verdict(click, kinds_verdict("deletes")).action == "confirm"
+    assert g.ordered_verdict(click, kinds_verdict(reason="deletes: cmd+delete")).action == "confirm"
+    # Default mode keeps every confirmation.
+    d = SafetyGate(None, live=False, frontmost=lambda: "Mail")
+    assert d.ordered_verdict(click, kinds_verdict("sends a message or posts")).action == "confirm"
+
+
+def test_action_kinds_prefer_the_action_over_the_task():
+    btn = parse_line('type "checkout"', width=100, height=100)
+    assert SafetyGate.action_kinds(btn, "Task: send Bob the receipt") == ("pays or buys",)
+    plain = parse_line("press return", width=100, height=100)
+    assert SafetyGate.action_kinds(plain, "Task: pay the invoice") == ("pays or buys",)
+
+
+@posix
+def test_full_access_deleting_its_own_files_does_not_ask(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    target = tmp_path / "scratch"
+    g = SafetyGate(None, live=False, full_access=True, created={str(target)}, frontmost=lambda: "Terminal")
+    rm = type_cmd(f"rm -r {target}")
+    assert g.ordered_verdict(rm, kinds_verdict("deletes")).action == "allow"
+    other = type_cmd(f"rm -r {tmp_path / 'theirs'}")
+    assert g.ordered_verdict(other, kinds_verdict("deletes")).action == "confirm"
 
 
 def type_cmd(text):

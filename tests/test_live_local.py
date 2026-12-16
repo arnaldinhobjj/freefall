@@ -134,7 +134,7 @@ def test_rules_parse_and_judge():
         assert "Freefall last said" in p and "working on a task" in p and "- hi" in p
         assert not (await no.judge("are you coming to lunch")).addressed
         assert (await junk.judge("hmm what was that song")).why == "model-error"
-        assert not (await slow.judge("open mail")).addressed  # a slow judge is a "no"
+        assert not (await slow.judge("we could book the flights tomorrow")).addressed  # slow judge: "no"
         assert (await none.judge("open mail")).why == "no-model"
 
     asyncio.run(run())
@@ -285,3 +285,54 @@ def test_brain_log_says_live_state_and_verdicts_but_never_the_words(caplog):
     assert "addressed=no why=model" in text
     assert "live stopped: provider=local" in text
     assert "Maria" not in text and "secret" not in text
+
+
+def test_hear_never_plans_blind_without_screen_frames():
+    async def run():
+        s = hands_free_session("yes")
+        s.ring = type(s.ring)()
+        r = await s.hear("open the downloads folder")
+        assert r == {"ok": False, "error": "no screen frames"}
+        s.start.assert_not_awaited()
+        said = [c.kwargs.get("text", "") for c in s.emit.await_args_list if c.args[0] == "say"]
+        assert said and "Screen Recording" in said[0]
+
+    asyncio.run(run())
+
+
+def test_readback_yes_is_not_taken_for_an_echo():
+    async def run():
+        s = hands_free_session("no")
+        await Session.emit(s, "say", text="You asked me to open Mail. Should I go ahead?")
+        s.readback = "rb_1"
+        s.pending["rb_1"] = asyncio.get_running_loop().create_future()
+        r = await s.hear("yes go ahead")
+        assert r["heard"] == "answer" and s.pending["rb_1"].result() is True
+
+    asyncio.run(run())
+
+
+def test_slow_judge_still_takes_plain_commands_and_warms_up():
+    async def run():
+        slow = SaysProvider("yes", delay=1.0)
+        a = Addressee(slow, timeout=0.05)
+        v = await a.judge("scroll down")
+        assert v.addressed and v.why == "command"
+        assert not (await a.judge("I think we should order pizza")).addressed
+        warm = SaysProvider("yes")
+        await Addressee(warm).warm()
+        assert warm.prompts  # the model was loaded before the first sentence
+        assert Addressee(None).provider is None
+        await Addressee(None).warm()  # nothing to warm, no error
+
+    asyncio.run(run())
+
+
+def test_websockets_never_logs_the_token(monkeypatch):
+    import logging
+
+    from freefall.cli import setup_logging
+
+    monkeypatch.setenv("FREEFALL_LOG_LEVEL", "DEBUG")
+    setup_logging()
+    assert logging.getLogger("websockets").getEffectiveLevel() >= logging.INFO

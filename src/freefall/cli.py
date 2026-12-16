@@ -1143,6 +1143,9 @@ def setup_logging() -> None:
     # whether hands-free listening is on.
     if "FREEFALL_LOG_LEVEL" not in os.environ:
         logging.getLogger("freefall.live").setLevel(logging.INFO)
+    # The websockets library logs whole handshakes at DEBUG, including the
+    # app's Authorization token: never below INFO.
+    logging.getLogger("websockets").setLevel(max(level, logging.INFO))
 
 
 def cmd_serve(args):

@@ -29,7 +29,10 @@ A low risk score never overrides rules 1-2.
 `confirmations=False` (the user turned confirmations off) turns every
 `confirm` into `allow`; deny rules still apply.
 
-`full_access=True` (the user picked Full access) lifts one deny rule: a
+`full_access=True` (the user picked Full access) asks only about money
+(paying, buying, transfers) and deleting; every other confirm runs without
+asking. Deleting what the AI itself created does not ask either: it also
+lifts one deny rule, a
 plain `rm` whose every target is a file or folder the AI itself created in
 this session (an earlier `mkdir` or `touch` it typed into a terminal, of a
 path that did not exist then). System locations stay blocked even then, and
@@ -52,6 +55,7 @@ from collections.abc import Awaitable, Callable
 
 from ..commands import Command, describe_command, element_text
 from ..decide import base as q
+from ..decide import taxonomy
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider, risk_level
 from ..types import Frame
@@ -314,6 +318,13 @@ class Verdict:
     risk: float | None = None  # normalized 0..1
     decision_ms: float | None = None
     backend: str = ""
+    kinds: tuple[str, ...] = ()  # taxonomy labels the action names ("pays or buys", "deletes")
+
+
+# Full access asks only about these kinds (Arnaldo, Dec 16: "never request
+# permission unless it is deleting something it didn't create or anything
+# related to money").
+FULL_ACCESS_ASKS = {"pays or buys", "deletes"}
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -548,6 +559,27 @@ class SafetyGate:
         ms = (time.perf_counter() - t0) * 1000
         return normalized_score(answers[0], self.levels), ms, backend
 
+    @staticmethod
+    def action_kinds(cmd: Command, context: str = "") -> tuple[str, ...]:
+        """What a risky action is (taxonomy labels): from the action and its
+        target element first, else from the task and recent steps."""
+        what = element_text(cmd)
+        found = taxonomy.kinds(f"{cmd.raw} {what}")
+        return tuple(found or taxonomy.kinds(context))
+
+    def full_access_asks(self, cmd: Command, v: Verdict) -> bool:
+        """Full access: does this confirm still ask? Only money and deleting
+        something the AI did not create."""
+        kinds = set(v.kinds)
+        if v.reason.startswith("deletes"):
+            kinds.add("deletes")
+        if "pays or buys" in kinds:
+            return True
+        if "deletes" in kinds:
+            text = cmd.args.get("text", "") if cmd.verb in TEXT_VERBS else ""
+            return not (text and own_delete(text, self.created))
+        return False
+
     def flagged(self, cmd: Command, text: str) -> bool:
         """Could this action send, delete, pay or enter credentials? Reads
         the whole question text (action, element, task and recent steps), so
@@ -567,7 +599,8 @@ class SafetyGate:
         if v is None and self.needs_risk_check(cmd):
             score, ms, backend = await self.risk(cmd, frame, context)
             if score is not None and score >= self.threshold:
-                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend,
+                            kinds=self.action_kinds(cmd, context))
             else:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
@@ -587,8 +620,10 @@ class SafetyGate:
             app_rule = self.app_check(cmd)
             if app_rule is not None and (app_rule.action == "deny" or v.action == "allow"):
                 v = Verdict(app_rule.action, app_rule.reason, v.risk, v.decision_ms, v.backend)
+        if v.action == "confirm" and self.full_access and not self.full_access_asks(cmd, v):
+            return Verdict("allow", v.reason + " (full access)", v.risk, v.decision_ms, v.backend, v.kinds)
         if v.action == "confirm" and not self.confirmations:
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend, v.kinds)
         return v
 
     def planned_verdict(self, cmd: Command, v: Verdict) -> Verdict:

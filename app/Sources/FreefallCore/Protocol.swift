@@ -109,7 +109,7 @@ public enum PermissionMode: String, Codable, CaseIterable, Sendable {
     public var note: String {
         switch self {
         case .standard: return "Freefall repeats each request back and waits for you to say yes."
-        case .fullAccess: return "Freefall says what it will do, then does it without asking. It may delete files it created itself, never system files."
+        case .fullAccess: return "Freefall says what it will do, then does it. It asks only before paying or buying and before deleting something it did not create. Never system files."
         }
     }
 }

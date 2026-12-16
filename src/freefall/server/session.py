@@ -225,6 +225,7 @@ class Session:
         self.said: list[tuple[float, str]] = []
         self.heard: list[str] = []
         self.addressee = None
+        self.live_watch: list = []  # local Live start-up tasks (frame check, judge warm-up)
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
@@ -351,7 +352,9 @@ class Session:
             raise ValueError("invalid permissions")
         self.permissions = permissions
         if permissions == "full_access":
-            self.confirmations = False  # nothing asks; deny rules still hold
+            # Asks only about money and deleting what the AI did not create
+            # (SafetyGate.full_access), even with the confirmations toggle off.
+            self.confirmations = True
         await self.emit(
             "session.created",
             session=self.id,
@@ -1052,11 +1055,19 @@ class Session:
         self.audio.clear()
         live_log.info("live started: provider=%s%s", backend.name,
                  f" stt={getattr(backend, 'stt_name', '')}" if local else "")
+        if local:
+            loop = asyncio.get_running_loop()
+            self.live_watch = [loop.create_task(self.watch_first_frame()),
+                               loop.create_task(self.judge().warm())]
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
+        watch, self.live_watch = getattr(self, "live_watch", []), []
+        for t in watch:
+            if not t.done():
+                t.cancel()
         if agent is None:
             return
         name = getattr(getattr(agent, "backend", None), "name", "?")
@@ -1106,6 +1117,19 @@ class Session:
             self.addressee = Addressee(judge)
         return self.addressee
 
+    NO_SCREEN = ("I can't see your screen. Turn on Screen Recording for Freefall in System Settings, "
+                 "Privacy and Security, then try again.")
+
+    async def no_screen(self):
+        await self.emit("say", text=self.NO_SCREEN)
+        await self.emit("error", code="capture", message="Screen Recording is off")
+
+    async def watch_first_frame(self, wait_s=6.0):
+        """Live just started: say so once when no screen frame arrives."""
+        if await self.ring.wait_first(timeout=wait_s) is None and self.live is not None:
+            live_log.warning("live: no screen frame %.0f s after start: Screen Recording is off?", wait_s)
+            await self.no_screen()
+
     async def hear(self, text):
         """Local Live mode: one utterance the microphone heard, transcribed.
         Freefall's own voice is dropped; a yes or no answers a waiting
@@ -1115,16 +1139,18 @@ class Session:
         text = text.strip()
         if not text or self.guard_tripped():
             return {"ok": True, "heard": "nothing"}
-        if self.echo_of_said(text):
-            live_log.info("live heard a sentence: addressed=no why=echo")
-            return {"ok": True, "heard": "echo"}
-        recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
         words = set(addressee_words(text))
         short = len(words) <= 4
+        # Before the echo check: "yes, go ahead" shares words with "Should I
+        # go ahead?" and must not be taken for Freefall's own voice.
         if self.readback is not None and (is_yes(text) or (short and NO_WORDS & words)):
             self.answer_readback(text)
             live_log.info("live heard a sentence: addressed=yes why=readback-answer")
             return {"ok": True, "heard": "answer"}
+        if self.echo_of_said(text):
+            live_log.info("live heard a sentence: addressed=no why=echo")
+            return {"ok": True, "heard": "echo"}
+        recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
         busy = bool(self.job and not self.job.done())
         if busy and short and self.STOP_WORDS & words:
             live_log.info("live heard a sentence: addressed=yes why=stop")
@@ -1142,6 +1168,11 @@ class Session:
             return {"ok": True, "heard": "answer"}
         if self.job and not self.job.done():
             await self.stop(False)  # the user moved on: the new request wins
+        if self.ring.newest() is None:
+            # No frame has arrived (Screen Recording off): never plan blind.
+            live_log.warning("live heard a request but no screen frame has arrived: Screen Recording is off?")
+            await self.no_screen()
+            return {"ok": False, "error": "no screen frames"}
         self.request_pointer = None
         self.mark_request("speech")
         try:

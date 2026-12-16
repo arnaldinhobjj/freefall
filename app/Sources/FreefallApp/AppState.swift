@@ -232,7 +232,13 @@ final class AppState: ObservableObject {
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        permissions = PermissionMode(rawValue: d.string(forKey: "permissions") ?? "") ?? .standard
+        // Full access by default, and once for earlier installs (Dec 2026:
+        // ask only about money and deleting what Freefall did not create).
+        if !d.bool(forKey: "permissionsFullAccessDefault") {
+            d.set(PermissionMode.fullAccess.rawValue, forKey: "permissions")
+            d.set(true, forKey: "permissionsFullAccessDefault")
+        }
+        permissions = PermissionMode(rawValue: d.string(forKey: "permissions") ?? "") ?? .fullAccess
         countdown = d.object(forKey: "countdown") as? Int ?? 3
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true

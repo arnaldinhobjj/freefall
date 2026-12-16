@@ -20,6 +20,7 @@ import asyncio
 import re
 from dataclasses import dataclass
 
+from .. import instant
 from ..providers.base import Message
 
 WAKE = re.compile(r"\b(free\s*-?\s*fall|freefall)\b", re.I)
@@ -81,10 +82,23 @@ def parse(reply: str) -> bool | None:
 class Addressee:
     """Judges transcripts with `provider` (any Freefall text provider)."""
 
-    def __init__(self, provider, *, timeout: float = 4.0):
+    def __init__(self, provider, *, timeout: float = 8.0):
         self.provider = provider
         self.timeout = timeout
-        self.stats = {"wake": 0, "filler": 0, "model": 0, "model-error": 0, "no-model": 0}
+        self.stats = {"wake": 0, "filler": 0, "model": 0, "model-error": 0, "no-model": 0, "command": 0}
+
+    async def warm(self) -> None:
+        """Load the judge's model before the first sentence (a cold MLX model
+        takes seconds). Errors are ignored: judge() handles them."""
+        if self.provider is None:
+            return
+        try:
+            async with asyncio.timeout(60):
+                async for _ in self.provider.stream(
+                        [Message("system", SYSTEM), Message("user", prompt("hello"))], max_tokens=1):
+                    pass
+        except Exception:
+            pass
 
     async def judge(self, text: str, *, last_said: str = "", busy: bool = False,
                     recent: list[str] | None = None) -> Verdict:
@@ -110,5 +124,9 @@ class Addressee:
         ms = (time.perf_counter() - t0) * 1000
         yes = parse(out)
         why = "model" if yes is not None else "model-error"
+        if yes is None and instant.match(text) is not None:
+            # The judge was slow or unclear, but this is a plain command
+            # ("scroll down", "next tab"): people say those to the computer.
+            yes, why = True, "command"
         self.stats[why] += 1
         return Verdict(bool(yes), why, ms)
