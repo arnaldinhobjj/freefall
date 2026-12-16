@@ -58,6 +58,24 @@ flowchart LR
     U[You: Esc twice,<br/>mouse or keyboard] -.->|stop or pause| E
 ```
 
+### How the parts fit
+
+One Python brain plans and checks every action; each client captures the screen, reads accessibility and acts on its own OS. They all speak one WebSocket protocol ([`protocol/`](protocol/README.md)).
+
+```mermaid
+flowchart LR
+    subgraph Clients
+        A[macOS app<br/>Swift, app/]
+        W[Windows client<br/>Rust, clients/windows]
+        L[Linux client<br/>Rust, clients/linux]
+    end
+    A <-->|ws://127.0.0.1:8765/v1/session| B
+    W <-->|same protocol| B
+    L <-->|same protocol| B
+    B[Brain<br/>Python, src/freefall<br/>planner, safety gate, voice] <-->|HTTPS| M[Model providers<br/>or a local model]
+    X[Other agents<br/>Claude Code, Codex, Cursor] -->|MCP, stdio or HTTP| C[freefall mcp<br/>brain tools; the app acts] --> B
+```
+
 ## Features
 
 <p align="center">
@@ -161,7 +179,7 @@ make app-debug                       # same with a faster debug build
 
 Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessibility, Input Monitoring and Microphone to it, so after a rebuild those permissions quietly stop working (System Settings still shows them on, for the old build). If you rebuild often, use `make app-stable`: it creates a self-signed signing identity in its own keychain on the first run (`app/scripts/local-identity.sh`) and signs every later build with it, so the permissions you grant once are kept. The identity stays on your Mac and is not a Developer ID. Switching an existing install from ad-hoc to `make app-stable` needs one last round of granting.
 
-When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
+When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`; set `FREEFALL_LOG_LEVEL=DEBUG` in the brain's environment to add its step-by-step trace (keys are redacted, but the trace holds the text the AI types).
 
 To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and turn off "Start the brain automatically" in Settings > Brain. With that setting on, the app connects only to the brain it started itself, so a program already listening on the brain port is refused rather than trusted. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
 
@@ -191,7 +209,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 | Dry-run | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
 | Background (app default) | Acts in the app it is working on through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
-| Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight or draw an arrow. Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
+| Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight, draw an arrow or float a text callout that explains the step. For a task with several steps it coaches: it shows one step, waits for you to do it, then shows the next (`guide_coach`, on by default). Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
 
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
@@ -322,7 +340,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS | macOS | macOS and Windows |
+| Platforms | macOS (early Windows and Linux command-line clients) | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -341,6 +359,9 @@ press #N            type #N "text"      focus #N             (accessibility elem
 open "Safari"       open "Downloads"                        (open an app or a folder)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
+circle #N           highlight #N                             (ink around element N)
+callout X Y "text" [small|medium|large] [above|below|left|right] [blue|green|orange|red|purple|yellow|#rrggbb]
+callout #N "text" [...]                                      (a floating text box)
 ```
 
 **Instant commands.** These requests skip the model: the brain matches them first and sends the lines above through the same safety gate and mode.
@@ -375,7 +396,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | OpenAI, if its key is saved | Push-to-talk audio; the action and frame for the safety check | Per push to talk; per click or typed text |
 
-A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
+A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode. Planner requests through OpenRouter go only to hosts with zero data retention by default (`openrouter_privacy`); [DATA-RETENTION.md](DATA-RETENTION.md) lists what each provider keeps.
 
 ## Safety
 
@@ -387,11 +408,12 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.
-- **No telemetry.** Timing logs stay on your machine under `~/.freefall/runs`, owner-only, and are deleted after 30 days (`runs_keep_days`, `runs_keep_files`). Frames go only to the model providers you choose; use a local model if that is not acceptable.
+- **Checks the whole plan, not only each step.** Shell text split across several typed lines is blocked like the whole command, typing into a terminal the plan just opened asks first, and select all followed by delete or typing asks first.
+- **No telemetry.** Timing logs stay on your machine under `~/.freefall/runs`, owner-only, and are deleted after 30 days (`runs_keep_days`, `runs_keep_files`). Typed text in them is replaced by its length. Settings > Privacy > Zero retention (or `zero_retention = true`) keeps your requests, transcripts and typed text off the disk entirely. Frames go only to the model providers you choose; use a local model if that is not acceptable.
 - **The brain answers only its app.** The brain the app starts accepts only that app's connection, and proves to the app that it is that brain. With Settings > Brain > Start the brain automatically on, the app never streams to a brain it did not start.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 
-Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+What is checked, what is blocked and the known limits: [SAFETY.md](SAFETY.md). What each provider keeps: [DATA-RETENTION.md](DATA-RETENTION.md). Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 ## FAQ
 
@@ -407,7 +429,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #63](https://github.com/walidboulanouar/freefall/issues/63).
+**Windows or Linux?** Early. The app is macOS 14 or later. Command-line clients for Windows and Linux, written in Rust, are in [`clients/`](clients/README.md): they use the same brain and safety checks, and their tests run on Windows and Linux in CI, but they have no app or installer yet.
 
 ## Roadmap
 

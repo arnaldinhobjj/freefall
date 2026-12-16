@@ -37,29 +37,30 @@ public struct AXNode: CustomStringConvertible {
         return p
     }
 
-    public var children: [AXNode] {
-        guard let arr = attr(kAXChildrenAttribute) as? [AXUIElement] else { return [] }
-        return arr.map(AXNode.init)
-    }
+    public var children: [AXNode] { nodes(kAXChildrenAttribute) }
 
-    public var parent: AXNode? {
-        guard let v = attr(kAXParentAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        return AXNode(v as! AXUIElement)
-    }
+    public var parent: AXNode? { node(kAXParentAttribute) }
 
-    public var focused: AXNode? {
-        guard let v = attr(kAXFocusedUIElementAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        return AXNode(v as! AXUIElement)
-    }
+    public var focused: AXNode? { node(kAXFocusedUIElementAttribute) }
 
-    public var windows: [AXNode] {
-        guard let arr = attr(kAXWindowsAttribute) as? [AXUIElement] else { return [] }
-        return arr.map(AXNode.init)
-    }
+    public var windows: [AXNode] { nodes(kAXWindowsAttribute) }
 
+    /// The element an attribute names, or nil when an app returns anything
+    /// else: the type is checked before the cast, so it cannot crash.
     func node(_ name: String) -> AXNode? {
         guard let v = attr(name), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
-        return AXNode(v as! AXUIElement)
+        return AXNode(v as! AXUIElement)  // checked above
+    }
+
+    /// The elements of an array attribute. `as? [AXUIElement]` does not check
+    /// each item of a CFArray, so an app that puts something else in the
+    /// array could crash us later: keep only the items that are elements.
+    func nodes(_ name: String) -> [AXNode] {
+        guard let v = attr(name), CFGetTypeID(v) == CFArrayGetTypeID() else { return [] }
+        let items = (v as! NSArray) as [AnyObject]  // checked above (CFArray is NSArray)
+        return items.compactMap { item in
+            CFGetTypeID(item) == AXUIElementGetTypeID() ? AXNode(item as! AXUIElement) : nil
+        }
     }
 
     /// Every window we can reach. `AXWindows` can come back empty (for example
@@ -80,7 +81,7 @@ public struct AXNode: CustomStringConvertible {
         var point = CGPoint.zero
         var size = CGSize.zero
         guard CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
-        AXValueGetValue(p as! AXValue, .cgPoint, &point)
+        AXValueGetValue(p as! AXValue, .cgPoint, &point)  // types checked above
         AXValueGetValue(s as! AXValue, .cgSize, &size)
         return CGRect(origin: point, size: size)
     }

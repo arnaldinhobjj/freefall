@@ -17,7 +17,7 @@ from ..capture.gate import downscale, encode_jpeg, fit_size
 from ..types import Frame
 
 JPEG_QUALITY = 80
-_CACHE: "OrderedDict[tuple[int, int, int], Frame]" = OrderedDict()
+_CACHE: OrderedDict[tuple[int, int, int], Frame] = OrderedDict()
 _CACHE_SIZE = 4
 
 

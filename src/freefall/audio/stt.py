@@ -166,9 +166,9 @@ class RealtimeTranscriptionStream:
         self._key = api_key
         self.base_url = base_url.rstrip("/")
         self.connect_timeout = connect_timeout
-        self._out: "asyncio.Queue[bytes | None]" = asyncio.Queue()
-        self._done: "asyncio.Future[str] | None" = None
-        self._task: "asyncio.Task | None" = None
+        self._out: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._done: asyncio.Future[str] | None = None
+        self._task: asyncio.Task | None = None
         self.deltas: list[str] = []  # partial text as it arrives
         self.last_ms = 0.0
 
@@ -179,7 +179,7 @@ class RealtimeTranscriptionStream:
                 base = ws + base[len(http):]
         return base + "/realtime?intent=transcription"
 
-    def start(self) -> "RealtimeTranscriptionStream":
+    def start(self) -> RealtimeTranscriptionStream:
         if not self._key:
             raise RuntimeError(f"no API key for STT {self.name}")
         loop = asyncio.get_running_loop()

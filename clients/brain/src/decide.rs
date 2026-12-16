@@ -78,8 +78,13 @@ impl DecideError {
 /// `timeout` or give [`DecideError::Timeout`].
 pub trait Decider {
     fn name(&self) -> &str;
-    fn decide(&self, questions: &[Question], text: &str, images: &[&Frame], timeout: Duration)
-        -> Result<Vec<Answer>, DecideError>;
+    fn decide(
+        &self,
+        questions: &[Question],
+        text: &str,
+        images: &[&Frame],
+        timeout: Duration,
+    ) -> Result<Vec<Answer>, DecideError>;
 }
 
 // The five standard questions: wording in one place so every backend sees
@@ -157,12 +162,16 @@ fn re(p: &str) -> Regex {
 
 /// Irreversible, high-risk actions only: sending, deleting, paying, credentials.
 pub static RISKY: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b(send|sent|reply|forward|publish|post|tweet|delete|remove|erase|trash|empty\s+trash|permanently|uninstall|format|rm\s+-rf|drop\s+table|buy|purchase|pay|payment|checkout|place\s+order|order\s+now|transfer|wire|password|passcode|credentials?)\b")
+    re(
+        r"(?i)\b(send|sent|reply|forward|publish|post|tweet|delete|remove|erase|trash|empty\s+trash|permanently|uninstall|format|rm\s+-rf|drop\s+table|buy|purchase|pay|payment|checkout|place\s+order|order\s+now|transfer|wire|password|passcode|credentials?)\b",
+    )
 });
 pub static MILD: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b"));
 pub static IMPERATIVE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|can you|could you|please|help me|let'?s|freefall)\b")
+    re(
+        r"(?i)\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|can you|could you|please|help me|let'?s|freefall)\b",
+    )
 });
 static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"\w+"));
 
@@ -196,12 +205,17 @@ impl LocalDecider {
         questions
             .iter()
             .map(|q| {
-                let mut a = Answer { name: q.name.clone(), kind: q.kind.as_str().into(), backend: "local".into(), ..Default::default() };
+                let mut a =
+                    Answer { name: q.name.clone(), kind: q.kind.as_str().into(), backend: "local".into(), ..Default::default() };
                 match q.kind {
                     Kind::Predicate => {
                         a.probability = Some(match q.name.as_str() {
                             "addressed_to_agent" => {
-                                if found(&IMPERATIVE, text) { 0.85 } else { 0.3 }
+                                if found(&IMPERATIVE, text) {
+                                    0.85
+                                } else {
+                                    0.3
+                                }
                             }
                             "needs_replan" => 0.1,
                             _ => 0.5,
@@ -245,8 +259,13 @@ impl Decider for LocalDecider {
         "local"
     }
 
-    fn decide(&self, questions: &[Question], text: &str, _images: &[&Frame], _timeout: Duration)
-        -> Result<Vec<Answer>, DecideError> {
+    fn decide(
+        &self,
+        questions: &[Question],
+        text: &str,
+        _images: &[&Frame],
+        _timeout: Duration,
+    ) -> Result<Vec<Answer>, DecideError> {
         Ok(self.answer(questions, text))
     }
 }

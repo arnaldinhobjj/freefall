@@ -7,7 +7,7 @@ from ..types import DisplayGeometry
 
 
 def _quartz():
-    import Quartz  # noqa: N813
+    import Quartz
 
     return Quartz
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import math
 import re
 import struct
@@ -24,6 +25,7 @@ from ..config import split_spec
 from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
 from ..providers import get_provider
+from ..redact import redact
 from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
 from ..tasks import TaskStore
 from ..elements import ElementStore
@@ -31,6 +33,15 @@ from ..types import Frame
 from .dispatch import DryRunOnly, SessionBrain, WireGate, WireSink, scripted
 
 HEADER = struct.Struct(">BdI")
+# The brain's step-by-step trace (commands, gate verdicts, provider errors),
+# with keys redacted. Off unless FREEFALL_LOG_LEVEL=DEBUG: it holds the text
+# the AI types.
+BRAIN_TRACE = logging.getLogger("freefall.brain")
+
+
+def _trace(line: str) -> None:
+    if BRAIN_TRACE.isEnabledFor(logging.DEBUG):
+        BRAIN_TRACE.debug("%s", redact(str(line)))
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Connections stay open for providers._http.KEEPALIVE_S; warming more often
@@ -42,8 +53,9 @@ WARM_EVERY_S = 60.0
 PERMISSIONS = {"default", "full_access"}
 READBACK_S = 30  # how long a read-back waits for the user's answer
 YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "confirm",
-             "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí"}
-NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao"}
+             "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí", "oui", "ouais", "d'accord", "ja", "jawohl"}
+NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao",
+             "non", "attends", "nein", "nicht", "warte"}
 
 
 def is_yes(text):
@@ -83,7 +95,10 @@ def _point(value):
     if not isinstance(value, dict):
         return None
     x, y = value.get("x"), value.get("y")
-    if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
+    # int or float, not bool (a bool is an int to isinstance)
+    if not isinstance(x, (int, float)) or isinstance(x, bool) or not isinstance(y, (int, float)) or isinstance(y, bool):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
         return None
     return {"x": float(x), "y": float(y)}
 
@@ -131,8 +146,9 @@ class Session:
         # Full access: paths the AI created (SafetyGate), kept across
         # restarts in the data folder. Only for a client on this machine:
         # those paths are this machine's files.
-        self.created_paths = CreatedPaths(
-            Path(cfg.data_dir) / CREATED_FILE if self.same_machine and getattr(cfg, "data_dir", "") else None)
+        # Zero retention: kept in memory only, forgotten when the brain stops.
+        keep = self.same_machine and getattr(cfg, "data_dir", "") and not getattr(cfg, "zero_retention", False)
+        self.created_paths = CreatedPaths(Path(cfg.data_dir) / CREATED_FILE if keep else None)
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -159,7 +175,8 @@ class Session:
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id,
-                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
+                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
+                                       zero_retention=getattr(cfg, "zero_retention", False))
 
     async def emit(self, kind, **data):
         if self.ws is not None:
@@ -511,8 +528,8 @@ class Session:
             case "input.audio.end":
                 if (
                     not self.audio
-                    or self.transcription
-                    and not self.transcription.done()
+                    or (self.transcription
+                    and not self.transcription.done())
                 ):
                     raise ValueError("missing audio or busy")
                 # Where a spoken "click" lands: the pointer when the talk keys
@@ -565,7 +582,8 @@ class Session:
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
-                if not self.tasks.get(key):
+                task = self.tasks.get(key)
+                if not task:
                     raise ValueError("unknown task")
                 if self.current == key or (
                     event["type"] == "task.activate"
@@ -574,7 +592,7 @@ class Session:
                 ):
                     await self.stop()
                 if event["type"] == "task.activate":
-                    await self.start(self.tasks.get(key).title, key=key, ask=True)
+                    await self.start(task.title, key=key, ask=True)
                 else:
                     self.tasks.done(key)
                     if event["type"] == "task.dismiss":
@@ -639,7 +657,7 @@ class Session:
             clock=self.clock,
             tasks=self.tasks,
             gate=WireGate(self, decision),
-            printer=lambda _: None,
+            printer=_trace,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             telemetry=self.telemetry,
@@ -653,6 +671,8 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
+                coach=guide and getattr(cfg, "guide_coach", True),
+                coach_wait_s=getattr(cfg, "guide_coach_wait_s", 90.0),
                 background=self.mode == "background",
             ),
         )
@@ -666,7 +686,7 @@ class Session:
         return b
 
     def idle(self):
-        if self.stopping or self.job and not self.job.done():
+        if self.stopping or (self.job and not self.job.done()):
             raise ValueError("busy, stop the active task first")
 
     def answer_readback(self, text):
@@ -750,6 +770,9 @@ class Session:
             b.task_from_partial = True
             self.early_brain = b
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        if t is None:
+            self.mode = previous
+            raise ValueError("unknown task")
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, partial=partial)
         self.stopped.discard(t.id)
@@ -778,7 +801,13 @@ class Session:
             if ask and not await self.permitted(t.title):
                 return await self.not_confirmed(t)
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            # Coaching waits for the user between steps; the brain keeps that
+            # time off its own budget, so the deadline here allows for it too.
+            limit = self.cfg.max_seconds
+            bc = getattr(b, "cfg", None)
+            if bc is not None and bc.guide and bc.coach:
+                limit += bc.coach_max_steps * bc.coach_wait_s
+            async with asyncio.timeout(limit):
                 await self.fresh()
                 result = await b.run(t.title)
             if b.cfg.guide:
@@ -790,11 +819,12 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message="Task ended without verification",
-                )
+                message = "Task ended without verification"
+                if "openrouter_privacy" in (result.error or ""):
+                    # A fixed sentence, not the provider's error text.
+                    message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
+                               "model, or set openrouter_privacy = \"deny\" or \"\" in the config.")
+                await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
@@ -952,7 +982,8 @@ class Session:
     async def stop_for_guard(self):
         """The frame guard tripped: end Live and any running task now, so no
         further model call happens in this session."""
-        self.last_error = f"frame guard tripped: {self.frame_guard.tripped}"
+        tripped = self.frame_guard.tripped if self.frame_guard else None
+        self.last_error = f"frame guard tripped: {tripped}"
         await self.live_stop()
         await self.stop(False)
 
@@ -1032,6 +1063,8 @@ class Session:
                 if not await self.ring.wait_first():
                     raise ValueError("no screen frame")
                 f = self.ring.newest()
+                if f is None:
+                    raise ValueError("no screen frame")
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
@@ -1065,7 +1098,8 @@ class Session:
                 try:
                     return await self.job
                 except asyncio.CancelledError:
-                    if asyncio.current_task().cancelling():
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
                         raise
                     raise ValueError("interrupted") from None
                 finally:

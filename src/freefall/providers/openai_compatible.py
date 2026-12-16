@@ -2,7 +2,7 @@
 server that speaks /v1/chat/completions. OpenRouter subclasses this."""
 from __future__ import annotations
 
-from typing import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Sequence
 
 from ..commands import model_space
 from ..redact import redact

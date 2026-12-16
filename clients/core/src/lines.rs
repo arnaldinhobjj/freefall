@@ -18,21 +18,61 @@ pub enum Button {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
-    Move { x: i64, y: i64 },
-    Click { x: i64, y: i64, button: Button, count: u32 },
-    Double { x: i64, y: i64 },
-    Drag { x1: i64, y1: i64, x2: i64, y2: i64 },
-    Scroll { x: i64, y: i64, dx: i64, dy: i64 },
-    Type { text: String },
-    Press { keys: Vec<String> },
-    Hold { key: String },
-    Release { key: String },
-    Wait { ms: u64 },
-    PressElement { n: u32 },
-    TypeElement { n: u32, text: String },
-    FocusElement { n: u32 },
+    Move {
+        x: i64,
+        y: i64,
+    },
+    Click {
+        x: i64,
+        y: i64,
+        button: Button,
+        count: u32,
+    },
+    Double {
+        x: i64,
+        y: i64,
+    },
+    Drag {
+        x1: i64,
+        y1: i64,
+        x2: i64,
+        y2: i64,
+    },
+    Scroll {
+        x: i64,
+        y: i64,
+        dx: i64,
+        dy: i64,
+    },
+    Type {
+        text: String,
+    },
+    Press {
+        keys: Vec<String>,
+    },
+    Hold {
+        key: String,
+    },
+    Release {
+        key: String,
+    },
+    Wait {
+        ms: u64,
+    },
+    PressElement {
+        n: u32,
+    },
+    TypeElement {
+        n: u32,
+        text: String,
+    },
+    FocusElement {
+        n: u32,
+    },
     /// say, done, note, task, inspect, point: nothing is posted.
-    NoInput { verb: String },
+    NoInput {
+        verb: String,
+    },
 }
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
@@ -45,9 +85,7 @@ impl Line {
     /// The frame-pixel point a pointer line acts on (first point for drag).
     pub fn point(&self) -> Option<(i64, i64)> {
         match *self {
-            Line::Move { x, y } | Line::Click { x, y, .. } | Line::Double { x, y } | Line::Scroll { x, y, .. } => {
-                Some((x, y))
-            }
+            Line::Move { x, y } | Line::Click { x, y, .. } | Line::Double { x, y } | Line::Scroll { x, y, .. } => Some((x, y)),
             Line::Drag { x1, y1, .. } => Some((x1, y1)),
             _ => None,
         }
@@ -191,10 +229,7 @@ mod tests {
     #[test]
     fn parses_the_demo_script_and_elements() {
         assert_eq!(parse("move 640 360").unwrap(), Line::Move { x: 640, y: 360 });
-        assert_eq!(
-            parse("click 640 360 right x2").unwrap(),
-            Line::Click { x: 640, y: 360, button: Button::Right, count: 2 }
-        );
+        assert_eq!(parse("click 640 360 right x2").unwrap(), Line::Click { x: 640, y: 360, button: Button::Right, count: 2 });
         assert_eq!(parse(r#"type "hello \"you\"\n""#).unwrap(), Line::Type { text: "hello \"you\"\n".into() });
         assert_eq!(parse("press cmd+Space").unwrap(), Line::Press { keys: vec!["cmd".into(), "space".into()] });
         assert_eq!(parse("press #3").unwrap(), Line::PressElement { n: 3 });
@@ -207,8 +242,22 @@ mod tests {
 
     #[test]
     fn rejects_malformed_lines() {
-        for bad in ["", "click", "click 1", "click 1 2 sideways", "click 1 2 x9", "type hello", r#"type "a" b"#,
-                    "press", "press a++b", "focus 3", "press #0", "wait 99999", "rm -rf /", "move 1 2 3"] {
+        for bad in [
+            "",
+            "click",
+            "click 1",
+            "click 1 2 sideways",
+            "click 1 2 x9",
+            "type hello",
+            r#"type "a" b"#,
+            "press",
+            "press a++b",
+            "focus 3",
+            "press #0",
+            "wait 99999",
+            "rm -rf /",
+            "move 1 2 3",
+        ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         let long = format!("type \"{}\"", "a".repeat(MAX_TYPE_CHARS + 1));
