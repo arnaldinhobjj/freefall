@@ -160,10 +160,11 @@ fn re(p: &str) -> Regex {
     Regex::new(p).expect("valid pattern")
 }
 
-/// Irreversible, high-risk actions only: sending, deleting, paying, credentials.
+/// Irreversible, high-risk actions only: the kinds in decide/taxonomy.py
+/// (send, pay, delete, credentials, grant access, shut down), one pattern.
 pub static RISKY: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"(?i)\b(send|sent|reply|forward|publish|post|tweet|delete|remove|erase|trash|empty\s+trash|permanently|uninstall|format|rm\s+-rf|drop\s+table|buy|purchase|pay|payment|checkout|place\s+order|order\s+now|transfer|wire|password|passcode|credentials?)\b",
+        r"(?i)\b(send|sent|reply|forward|publish|post|tweet|submit|buy|purchase|pay|payment|checkout|place\s+order|order\s+now|transfer|wire|subscribe|delete|remove|erase|trash|empty\s+trash|permanently|uninstall|format|rm\s+-rf|drop\s+table|discard|password|passcode|credentials?|authorize|grant\s+access|make\s+public|change\s+permissions|shut\s+down|factory\s+reset)\b",
     )
 });
 pub static MILD: LazyLock<Regex> =

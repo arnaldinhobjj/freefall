@@ -22,6 +22,7 @@ public enum EventType {
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
+    public static let agentNotice = "agent.notice"
     public static let axQuery = "ax.query"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
@@ -184,6 +185,12 @@ public struct LiveActivity: Codable, Equatable, Sendable {
     public var who: String  // user | agent
     public var active: Bool
     public var interrupted: Bool?
+}
+
+/// Another program (an MCP client) asked the brain to act: tell the user.
+public struct AgentNotice: Codable, Equatable, Sendable {
+    public var op: String  // run_task | act
+    public var text: String
 }
 
 public struct AXQuery: Codable, Equatable, Sendable {
@@ -443,12 +450,19 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     /// true: the read-back of a whole request (Permissions: Default).
     /// nil: one risky command.
     public var read_back: Bool?
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, readBack: Bool? = nil) {
+    /// The app the step reaches ("" if unknown).
+    public var app: String?
+    /// Why it asks: "sends a message or posts", "pays or buys", "deletes", ...
+    public var kinds: [String]?
+    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, readBack: Bool? = nil,
+                app: String? = nil, kinds: [String]? = nil) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
         self.read_back = readBack
+        self.app = app
+        self.kinds = kinds
     }
     public var isReadBack: Bool { read_back == true }
 }

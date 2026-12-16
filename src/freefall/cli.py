@@ -521,7 +521,8 @@ async def _run_async(args, cfg: Config) -> int:
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
                       remote=cfg.risk_remote,
                       confirm=terminal_confirm, live=live,
-                      confirmations=cfg.confirmations and not getattr(args, "no_confirm", False))
+                      confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
+                      blocked_apps=cfg.blocked_apps, allowed_apps=cfg.allowed_apps)
     tasks = TaskStore(":memory:" if cfg.zero_retention else Path(cfg.data_dir) / "tasks.sqlite",
                       session=tele.session_id)
     from .act.ax import element_chain
@@ -770,13 +771,11 @@ def cmd_diagnostics(args) -> int:
 def cmd_stats(args) -> int:
     from .stats import collect, report, run_files
 
-    if args.runs:
-        path = Path(args.runs)
-    else:
-        try:
-            path = Path(load_config().runs_dir).expanduser()
-        except ConfigError:
-            path = Path(Config().runs_dir)
+    try:
+        cfg = load_config()
+    except ConfigError:
+        cfg = Config()
+    path = Path(args.runs) if args.runs else Path(cfg.runs_dir).expanduser()
     files = run_files(path, args.last) if path.exists() else []
     if not files:
         print(f"no runs in {path}")
@@ -784,7 +783,7 @@ def cmd_stats(args) -> int:
     spans, counts, notes = collect(files)
     for note in notes:
         print(note, file=sys.stderr)
-    print(report(spans, counts))
+    print(report(spans, counts, cfg.prices or None))
     return 0
 
 
@@ -1060,6 +1059,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    mcp.add_argument("--profile", choices=["read-only", "guide", "full"], default=None,
+                     help="what clients may do: read-only (see and ask), guide (show, never act) or full "
+                          "(default; also FREEFALL_MCP_PROFILE)")
     mcp.set_defaults(func=cmd_mcp)
     return p
 
@@ -1209,7 +1211,7 @@ def cmd_mcp_config(args) -> int:
 
 def cmd_mcp(args):
     from .mcp import run
-    run(args.http)
+    run(args.http, args.profile)
 
 
 def main(argv: list[str] | None = None) -> int:

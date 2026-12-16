@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import math
 import uuid
 from io import BytesIO
 
@@ -8,6 +9,7 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
+from ..decide import taxonomy
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..safety.gate import SafetyGate
 from . import bgverify
@@ -46,8 +48,12 @@ def stale(cmd, frame, latest, now):
     box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
 
     def pixels(f):
+        # Decode at 1/4 scale (JPEG DCT scaling, 16x fewer pixels) and
+        # compare the box there: enough to see the target move or change.
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            im.draft("RGB", (max(1, f.width // 4), max(1, f.height // 4)))
+            sx, sy = im.size[0] / f.width, im.size[1] / f.height
+            return im.crop((int(box[0] * sx), int(box[1] * sy), math.ceil(box[2] * sx), math.ceil(box[3] * sy))).tobytes()
 
     return pixels(frame) != pixels(latest)
 
@@ -81,9 +87,32 @@ class WireGate(SafetyGate):
             full_access=getattr(session, "permissions", None) == "full_access",
             created=getattr(session, "created_paths", None),
             local_files=getattr(session, "same_machine", False),
+            blocked_apps=getattr(cfg, "blocked_apps", None),
+            allowed_apps=getattr(cfg, "allowed_apps", None),
         )
 
         self.held = session.held
+
+    def target_name(self) -> str:
+        """The app the input goes to, as the client named it ("" if unknown)."""
+        s = self.s
+        for name in (s.target_app if not s.local else None, s.state.get("frontmost_app")):
+            if isinstance(name, str) and name.strip() and name.strip().lower() != "unknown":
+                return name.strip()
+        return ""
+
+    def kinds(self, cmd) -> list[str]:
+        """What kind of irreversible step this may be (decide/taxonomy.py),
+        from the line, its element and the task."""
+        task = self.s.tasks.active() if getattr(self.s, "tasks", None) else None
+        return taxonomy.kinds(" ".join([describe_command(cmd), getattr(task, "title", "") or ""]))
+
+    def summary(self, cmd) -> str:
+        """`click 400 300 in Mail (sends a message or posts; held: shift)`:
+        the step, the app it reaches and why it asks."""
+        app = self.target_name()
+        notes = self.kinds(cmd) + (["held: " + ", ".join(sorted(self.held))] if self.held else [])
+        return describe_command(cmd) + (f" in {app}" if app else "") + (f" ({'; '.join(notes)})" if notes else "")
 
     async def ask(self, cmd, verdict):
         s = self.s
@@ -95,7 +124,9 @@ class WireGate(SafetyGate):
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=describe_command(cmd) + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=self.summary(cmd),
+            app=self.target_name(),
+            kinds=self.kinds(cmd),
             countdown_s=60,
         )
         await s.label("Working")

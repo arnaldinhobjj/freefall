@@ -341,3 +341,36 @@ def test_press_number_repeat_compares_the_element_not_the_number():
     brain.table = table("Agree")
     assert brain._repeat_check(press) == ""
     assert brain._repeat_check(press) == "same click 3 times in a row"
+
+
+def test_this_and_that_grounding_does_not_hold_up_the_first_turn():
+    # The decider's pick of "this" is slow; the planner starts at once with
+    # the elements under the cursor, and the pick arrives as a later hint.
+    import time
+
+    from freefall.act.ax import AXElement
+
+    class SlowTarget(FakeDecider):
+        async def decide(self, questions, **kw):
+            if any(q.name == "target" for q in questions):
+                await asyncio.sleep(0.2)
+            return await super().decide(questions, **kw)
+
+    decider = SlowTarget({"risk": 0, "step_done": 0.9, "target": "Button 'Send'"})
+    brain, provider, _, _ = make('note "' + "x" * 100 + '"\ndone "ok"\n', decider=decider, delay=0.02)
+    brain.cursor = lambda: (5.0, 5.0)
+    brain.ax_chain = lambda x, y: [AXElement("AXButton", "Send", w=10, h=10), AXElement("AXGroup", "Toolbar")]
+    t0 = time.monotonic()
+    first_call = []
+    orig = provider.stream
+
+    def stream(messages, **kw):
+        first_call.append(time.monotonic() - t0)
+        return orig(messages, **kw)
+
+    provider.stream = stream
+    asyncio.run(brain.run("click this"))
+    assert first_call and first_call[0] < 0.15
+    prompt = provider.calls[0]["messages"][-1].content
+    assert "Elements under the cursor" in prompt and "Button 'Send'" in prompt
+    assert any(h.startswith("User most likely means: Button 'Send'") for h in brain.hints)

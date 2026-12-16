@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TextIO, Protocol
 from collections.abc import Callable
 
+from ..pii import redact_pii
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
 from ..act.mapping import Mapping
@@ -86,6 +87,9 @@ class BrainConfig:
     # no other action between is refused, and the planner is told to try
     # something else or ask: a stuck loop clicking a dead button. 0 = off.
     max_repeats: int = 3
+    # Replace emails, phone, card, SSN and IBAN numbers in accessibility text
+    # (element table and app state) before it goes to a model (pii.py).
+    redact_pii: bool = False
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -204,6 +208,7 @@ class Brain:
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
+        self._ground_task: asyncio.Future | None = None  # the decider's 'this/that' pick, off the critical path
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
@@ -277,7 +282,12 @@ class Brain:
 
     # --------------------------------------------------------------- grounding
     async def ground_target(self, utterance: str, frame: Frame) -> None:
-        """Resolve 'this/that' to an AX element near the cursor via `target`."""
+        """Resolve 'this/that' to an AX element near the cursor via `target`.
+
+        Never holds up the planner: the elements under the cursor go into the
+        first turn's hints at once, and the decider's pick runs alongside the
+        planner (`_ground_task`), reaching the planner as a hint on the next
+        turn."""
         if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
             return
         try:
@@ -295,6 +305,11 @@ class Brain:
             if labels:
                 self.hints.append(f"Element under the cursor: {labels[0][0]}")
             return
+        self.hints.append("Elements under the cursor, innermost first (\"this\" or \"that\" is most likely one of "
+                          "them): " + "; ".join(lbl for lbl, _ in labels[:6]))
+        self._ground_task = asyncio.ensure_future(self._ground_pick(utterance, frame, labels))
+
+    async def _ground_pick(self, utterance: str, frame: Frame, labels: list) -> None:
         answers = await self._decide(
             [dq.target([l for l, _ in labels])], text=f"User said: {utterance}", images=[frame]
         )
@@ -645,7 +660,7 @@ class Brain:
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
+            elements=self._pii_lines(table.lines(self.space)) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             coach=self.cfg.guide and self.cfg.coach,
@@ -823,6 +838,7 @@ class Brain:
             text="".join(text_parts),
             prose=parser.prose[-5:],
             ttft_ms=ttft,
+            model=getattr(self.provider, "name", None),
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
         )
@@ -913,7 +929,12 @@ class Brain:
         # table read before this frame: its values could contradict the image.
         table = self.elements.for_frame(frame.width, frame.height)
         state = table.state_text() if table and table.frame_seq >= frame.seq else ""
+        if state and self.cfg.redact_pii:
+            state = redact_pii(state)
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
+
+    def _pii_lines(self, lines: list[str]) -> list[str]:
+        return [redact_pii(x) for x in lines] if self.cfg.redact_pii else lines
 
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
@@ -985,6 +1006,9 @@ class Brain:
             if released:
                 self.print(f"released held input: {' '.join(e.describe() for e in released)}")
             raise
+        finally:
+            if self._ground_task is not None and not self._ground_task.done():
+                self._ground_task.cancel()  # a pick that came too late is no use to a finished run
 
     async def _run(self, task: str) -> RunResult:
         self.task = task

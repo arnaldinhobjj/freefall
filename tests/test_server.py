@@ -774,3 +774,98 @@ def test_repeat_refusal_does_not_stop_the_session(monkeypatch):
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
+
+
+def test_stale_check_sees_a_change_at_the_target_only():
+    # stale() decodes at reduced scale: a change at the click point still
+    # counts, a change elsewhere does not.
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    from freefall.capture.ring import Frame
+    from freefall.server.dispatch import stale
+
+    def jpeg(box=None):
+        im = Image.new("RGB", (640, 400), "white")
+        if box:
+            ImageDraw.Draw(im).rectangle(box, fill="black")
+        buf = BytesIO()
+        im.save(buf, "JPEG", quality=90)
+        return buf.getvalue()
+
+    old = Frame(jpeg(), 640, 400, 0.0, display=1)
+    at_target = Frame(jpeg((95, 95, 110, 110)), 640, 400, 5.0, display=1)
+    elsewhere = Frame(jpeg((500, 300, 560, 360)), 640, 400, 5.0, display=1)
+    click = parse_line("click 100 100", width=640, height=400)
+    assert stale(click, old, at_target, now=5.0)
+    assert not stale(click, old, elsewhere, now=5.0)
+
+
+def test_request_to_first_action_is_logged(monkeypatch, tmp_path):
+    planner = FakeProvider(script=["click 2 3\n", 'done "ok"'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client() as (ws, s):
+            events = []
+            s.telemetry = type("T", (), {"event": lambda self, kind, **kw: events.append((kind, kw))})()
+            await send(ws, "input.text.append", text="test")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            firsts = [kw for kind, kw in events if kind == "first_action"]
+            assert len(firsts) == 1 and firsts[0]["source"] == "text" and firsts[0]["ms"] >= 0
+
+    asyncio.run(run())
+
+
+def test_confirmation_names_the_app_and_why_it_asks(monkeypatch):
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", held=[], frontmost_app="Mail")
+            work = asyncio.create_task(s.call("act", lines=[DELETE]))
+            q = await until(ws, "confirm.request")
+            assert q["app"] == "Mail" and "deletes" in q["kinds"]
+            assert " in Mail (" in q["summary"] and "deletes" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await work
+
+    asyncio.run(run())
+
+
+def test_mcp_profiles_limit_what_clients_may_do(monkeypatch):
+    async def run():
+        async with client() as (ws, s):
+            async with create_connected_server_and_client_session(build(s, profile="read-only")) as c:
+                names = {t.name for t in (await c.list_tools()).tools}
+                assert names == {"freefall_observe", "freefall_task_status", "freefall_tasks",
+                                 "freefall_decide", "freefall_stop"}
+            async with create_connected_server_and_client_session(build(s, profile="guide")) as c:
+                names = {t.name for t in (await c.list_tools()).tools}
+                assert "freefall_point" not in names and "freefall_act" in names
+                refused = await c.call_tool("freefall_act", {"lines": ["click 10 10"]})
+                assert refused.isError and "profile" in refused.content[0].text
+                assert (await c.call_tool("freefall_set_mode", {"mode": "background"})).isError
+            monkeypatch.setenv("FREEFALL_MCP_PROFILE", "nope")
+            with pytest.raises(ValueError, match="profile"):
+                build(s)
+
+    asyncio.run(run())
+
+
+def test_an_agent_acting_through_mcp_is_announced(monkeypatch):
+    async def run():
+        async with client() as (ws, s):
+            await s.agent_notice({"op": "run_task", "text": "open Safari"})
+            n = await until(ws, "agent.notice")
+            assert n == {"op": "run_task", "text": "open Safari"}
+            await s.agent_notice({"op": "act", "lines": ["click 1 1"]})  # within the quiet minute: no notice
+            await s.agent_notice({"op": "observe"})  # looking is not acting
+            s._agent_notice_t -= s.AGENT_NOTICE_QUIET_S + 1
+            await s.agent_notice({"op": "act", "lines": ["click 1 1", "wait 1"]})
+            assert (await until(ws, "agent.notice")) == {"op": "act", "text": "click 1 1; wait 1"}
+
+    asyncio.run(run())

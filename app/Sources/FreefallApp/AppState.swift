@@ -219,6 +219,8 @@ final class AppState: ObservableObject {
     let mic = MicStreamer()
     var audioSeq: UInt32 = 0
     var confirmStarted: [String: Date] = [:]
+    /// Stops the run and Live when the screen locks or the Mac sleeps.
+    let sessionGuard = SessionGuard()
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
 
@@ -259,6 +261,11 @@ final class AppState: ObservableObject {
         if d.object(forKey: "disclosureAccepted") != nil {
             d.set(consent.stored, forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
+        }
+        sessionGuard.onPause = { [weak self] _ in
+            guard let self else { return }
+            self.stop()
+            if self.live { self.setLive(false) }
         }
     }
 
@@ -486,6 +493,7 @@ final class AppState: ObservableObject {
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
         s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.agentNotice = { n in Task { @MainActor in AgentNotifier.post(n) } }
         s.events.log = { NSLog("Freefall: %@", $0) }
         status = .connecting
         session = s

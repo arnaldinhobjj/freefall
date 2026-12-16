@@ -39,7 +39,7 @@
           "live.start", "live.stop", "ax.result", "ax.elements",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "agent.notice", "ax.query"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -73,6 +73,7 @@
         {"if": {"properties": {"type": {"const": "live.state"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveState"}}}},
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
+        {"if": {"properties": {"type": {"const": "agent.notice"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AgentNotice"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
       ]
     },
@@ -310,16 +311,18 @@
     },
     "ConfirmRequest": {
       "x-events": ["confirm.request"], "x-direction": "brain-to-client", "x-swift": "ConfirmRequest",
-      "description": "A client without UI answers from its policy; the default is deny. A timeout is a denial. read_back true: the read-back of a whole request (permissions \"default\"), which the user may also answer by voice or typed text; missing: one risky command.",
+      "description": "A client without UI answers from its policy; the default is deny. summary names the step, the app it reaches and why it asks. A timeout is a denial. read_back true: the read-back of a whole request (permissions \"default\"), which the user may also answer by voice or typed text; missing: one risky command.",
       "type": "object", "required": ["confirm_id", "summary", "countdown_s"], "additionalProperties": false,
       "properties": {
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
         "countdown_s": {"type": "number"},
-        "read_back": {"type": "boolean"}
+        "read_back": {"type": "boolean"},
+        "app": {"type": "string", "description": "the app the step reaches, as the client named it; empty if unknown"},
+        "kinds": {"type": "array", "items": {"type": "string"}, "description": "why it asks: sends a message or posts, pays or buys, deletes, enters credentials, grants access, shuts down or resets"}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
+      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return in Mail (sends a message or posts)", "countdown_s": 60, "app": "Mail", "kinds": ["sends a message or posts"]},
                    {"confirm_id": "rb_1", "cmd_id": null, "summary": "open Safari and search for Jev", "countdown_s": 30, "read_back": true}]
     },
     "InkDraw": {
@@ -391,6 +394,13 @@
       "type": "object", "required": ["who", "active"], "additionalProperties": false,
       "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"}},
       "examples": [{"who": "agent", "active": false, "interrupted": true}]
+    },
+    "AgentNotice": {
+      "x-events": ["agent.notice"], "x-direction": "brain-to-client", "x-swift": "AgentNotice",
+      "description": "Another program (an MCP client such as a coding agent) asked this brain to act. The client tells the user, for example with a system notification. Sent for every run_task and for the first act after a quiet minute.",
+      "type": "object", "required": ["op", "text"], "additionalProperties": false,
+      "properties": {"op": {"enum": ["run_task", "act"]}, "text": {"type": "string"}},
+      "examples": [{"op": "run_task", "text": "open Safari and search for Jev"}]
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",

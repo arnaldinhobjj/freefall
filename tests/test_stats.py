@@ -56,3 +56,34 @@ def test_stats_skips_a_file_with_bad_timing_fields(tmp_path):
     spans, counts, notes = collect(run_files(d))
     assert counts["runs"] == 1 and counts["input_tokens"] != 5
     assert any("odd.jsonl" in n for n in notes)
+
+
+def test_first_action_clock_and_cost_per_model(tmp_path):
+    from freefall.stats import cost
+
+    d = tmp_path / "runs"
+    d.mkdir()
+    (d / "r.jsonl").write_text(
+        '{"t": 0, "type": "first_action", "ms": 180.5, "source": "speech"}\n'
+        '{"t": 1, "type": "turn_done", "model": "openai:m", "input_tokens": 2000000, "output_tokens": 100000}\n'
+        '{"t": 2, "type": "turn_done", "model": "x:y", "input_tokens": 10, "output_tokens": 1}\n')
+    spans, counts, _ = collect(run_files(d))
+    assert spans["request_to_action"] == [180.5]
+    total, unpriced = cost(counts, {"openai:m": [1.0, 10.0]})
+    assert total == 3.0 and unpriced == ["x:y"]
+    text = report(spans, counts, {"openai:m": [1.0, 10.0]})
+    assert "request_to_action" in text and "cost $3.0000" in text and "no price set for: x:y" in text
+    assert "openai:m: in 2000000, out 100000" in text
+
+
+def test_prices_config(tmp_path):
+    import pytest
+
+    from freefall.config import ConfigError, load_config
+
+    p = tmp_path / "c.toml"
+    p.write_text('[prices]\n"openai:m" = [1.25, 10]\n')
+    assert load_config(p).prices == {"openai:m": [1.25, 10.0]}
+    p.write_text('[prices]\n"openai:m" = [1.25]\n')
+    with pytest.raises(ConfigError, match="prices"):
+        load_config(p)

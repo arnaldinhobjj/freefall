@@ -288,6 +288,8 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+Limit what a client may do with `freefall mcp --profile` (or `FREEFALL_MCP_PROFILE`): `read-only` keeps only observe, task status, decide and stop; `guide` runs every task in Guide mode and lets `freefall_act` only show things (point, circle, arrow, highlight, callout, say); `full`, the default, is every tool. When a client starts a task, or acts after a quiet minute, the app shows a system notification naming it.
+
 ## Use any model
 
 | Provider string | Uses |
@@ -303,6 +305,8 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
+
+Config files (`~/.config/freefall/config.toml`, `./freefall.toml`) may start with `config_version = 1`. A file from an older Freefall loads as it is: settings that later versions rename are moved over in memory, and unknown settings are named in a warning instead of being ignored silently.
 
 ### Run it fully local
 
@@ -323,6 +327,8 @@ provider = "ollama:qwen3-vl:8b"
 decider = "local"
 stt = "ollama:gemma4:e2b"
 ```
+
+Add `offline = true` (or set `FREEFALL_OFFLINE=1`) to make sure nothing leaves your computer: the brain then refuses every connection and DNS lookup that is not to localhost, ignores proxy settings, and refuses `chatgpt:` (it runs another program). Cloud providers fail with an offline-mode error.
 
 Local servers need no key. If yours wants one, set `OPENAI_COMPATIBLE_API_KEY`. Change where a server runs with `FREEFALL_OLLAMA_BASE_URL`, `FREEFALL_VLLM_BASE_URL` or `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` (or `[base_urls]` in the user config). With an `ollama:` planner and no OpenAI key, `freefall serve` switches push to talk to `ollama:gemma4:e2b` on the same server by itself and says so; run `ollama pull gemma4:e2b` once. The app's **Local** model uses the same Ollama server.
 
@@ -420,6 +426,8 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode. Planner requests through OpenRouter go only to hosts with zero data retention by default (`openrouter_privacy`); [DATA-RETENTION.md](DATA-RETENTION.md) lists what each provider keeps.
 
+Set `redact_pii = true` to replace email addresses, phone, card, social security and IBAN numbers in the accessibility text with tags such as `[email]` before it goes to a model. Screenshots are sent unchanged, so pair it with Private mode or a local model. It is off by default because the planner sometimes needs that text, such as a recipient's address, to pick the right element.
+
 ## Safety
 
 Freefall acts for you and stays out of your way, and you can always stop it:
@@ -427,7 +435,7 @@ Freefall acts for you and stays out of your way, and you can always stop it:
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
 - **Permissions: Default or Full access** (Settings > Safety). Default repeats each spoken or typed request back ("You asked me to ... Should I go ahead?") and acts only after you say yes, type yes, or press the button. Quick commands ("scroll down", "next tab", "click Send") skip the read-back; the send/delete/pay/password confirmation below still applies to them. Full access says the request out loud and acts at once without asking. Full access keeps every hard block (`sudo`, `curl | sh`, disk erase and the rest) except one: it may `rm` a file or folder it created itself with a plain `mkdir` or `touch` in a terminal. It remembers those paths across restarts in `~/.freefall/created-paths.json` (owner-only), forgets a path once it is deleted or gone, and ignores the file if anyone else could write to it. System files (anything outside your home folder or `/tmp`, and `~/Library`, `~/.ssh` and shell profiles) stay blocked even then. Dry-run and Guide never ask, because they never act.
 - **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first. Typing into a terminal app (Terminal, iTerm2, Warp, Ghostty and others) and pressing Return there also ask, because a typed command can do anything. Everything else runs without a prompt. Settings > Safety turns confirmations off entirely.
-- **Off limits and extra care.** Clicks, typing and key presses are refused while a password manager or Keychain Access is in front, and every one asks first in System Settings. Screen text that reads like orders to the AI ("ignore previous instructions") makes every later step in that run ask. The same click more than 3 times in a row is refused, and a confirmation answered within half a second counts as no. See [THREAT-MODEL.md](THREAT-MODEL.md).
+- **Off limits and extra care.** Clicks, typing and key presses are refused while a password manager or Keychain Access is in front, and every one asks first in System Settings. Screen text that reads like orders to the AI ("ignore previous instructions") makes every later step in that run ask. The same click more than 3 times in a row is refused, and a confirmation answered within half a second counts as no. Add your own lists in the config: `blocked_apps = ["Slack"]` keeps Freefall from acting in those apps, and `allowed_apps = ["Mail", "Notes"]` keeps it to those. See [THREAT-MODEL.md](THREAT-MODEL.md).
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.

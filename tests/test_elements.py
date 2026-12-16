@@ -230,7 +230,7 @@ def test_element_command_cannot_bypass_confirmation(approved):
             await asyncio.sleep(0.05)
             work = asyncio.create_task(s.call("act", lines=["press #3"]))
             q = await until(ws, "confirm.request")  # asserts no computer.commands went out first
-            assert q["summary"] == 'press #3 (button "Send")'
+            assert q["summary"].startswith('press #3 (button "Send")') and "sends a message or posts" in q["summary"]
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=approved)
             if approved:
                 c = (await until(ws, "computer.commands"))["cmds"][0]
@@ -354,7 +354,7 @@ def test_click_by_name_still_asks_before_send():
             await asyncio.sleep(0.05)
             await send(ws, "input.text.append", text="click Send")
             q = await until(ws, "confirm.request")
-            assert q["summary"] == 'press #3 (button "Send")'
+            assert q["summary"].startswith('press #3 (button "Send")') and "sends a message or posts" in q["summary"]
             await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
             await asyncio.wait_for(s.job, 2)
 

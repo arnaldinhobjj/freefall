@@ -283,10 +283,28 @@ def own_delete_targets(text: str, created: set[str]) -> list[str]:
         if not os.path.isabs(t) or is_system_path(t):
             return []
         p = os.path.normpath(t)
-        if not any(p == c or p.startswith(c + os.sep) for c in created):
+        root = next((c for c in created if p == c or p.startswith(c + os.sep)), None)
+        if root is None or _links_below(root, p):
             return []
         out.append(p)
     return out
+
+
+def _links_below(root: str, p: str) -> bool:
+    """Is `root` or any part of `p` below it a symlink now? A link the AI
+    made inside its own folder can point anywhere (`rm -rf mine/docs/`
+    follows `docs` to its target), so such a path is not its own to delete."""
+    parts = [root] + [x for x in p[len(root):].split(os.sep) if x]
+    cur = parts[0]
+    for i, part in enumerate(parts):
+        if i:
+            cur = os.path.join(cur, part)
+        try:
+            if os.path.islink(cur):
+                return True
+        except OSError:
+            return True
+    return False
 
 
 @dataclass
@@ -324,8 +342,14 @@ class SafetyGate:
         full_access: bool = False,
         created: set[str] | None = None,
         local_files: bool = True,
+        blocked_apps: list[str] | None = None,
+        allowed_apps: list[str] | None = None,
     ):
         self.decider = decider
+        # Your own lists (config blocked_apps / allowed_apps): no acting step
+        # in a blocked app, and with an allow list none outside it.
+        self.blocked_apps = {app_name(a) for a in blocked_apps or [] if app_name(a)}
+        self.allowed_apps = {app_name(a) for a in allowed_apps or [] if app_name(a)}
         # Full access: deleting a path the AI created this session is not a
         # hard deny (own_delete). `created` is shared by the caller so it
         # outlives one task; `local_files` False (the client is on another
@@ -407,6 +431,10 @@ class SafetyGate:
         apps = self.input_apps() if cmd.verb != "open" else []
         if any(is_sensitive_app(a) for a in apps):
             return Verdict("deny", "password manager in front")
+        if any(a in self.blocked_apps for a in apps):
+            return Verdict("deny", "app is on your blocked list")
+        if self.allowed_apps and any(a not in self.allowed_apps for a in apps):
+            return Verdict("deny", "app is not on your allowed list")
         if any(a in SETTINGS_APPS for a in apps):
             return Verdict("confirm", "changes system settings")
         if self.suspicious:

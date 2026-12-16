@@ -370,3 +370,23 @@ def test_session_keeps_created_paths_in_the_data_folder(tmp_path):
 
     s = Session(Config(provider="fake", decider="fake", data_dir=str(tmp_path)))
     assert s.created_paths.path == tmp_path / "created-paths.json"
+
+
+@posix
+def test_own_delete_refuses_paths_through_a_symlink(tmp_path, monkeypatch):
+    # The AI made ~/mine, then a link inside it to ~/Documents:
+    # `rm -rf ~/mine/docs/` would empty Documents, so it is not its own.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    mine, docs = tmp_path / "mine", tmp_path / "Documents"
+    mine.mkdir()
+    docs.mkdir()
+    (mine / "notes.txt").write_text("x")
+    (mine / "docs").symlink_to(docs)
+    created = {str(mine)}
+    assert own_delete(f"rm {mine}/notes.txt", created)
+    assert not own_delete(f"rm -rf {mine}/docs/", created)
+    assert not own_delete(f"rm -rf {mine}/docs/report.txt", created)
+    # A recorded folder that is now itself a link is not deletable either.
+    other = tmp_path / "other"
+    other.symlink_to(docs)
+    assert not own_delete(f"rm -rf {other}", {str(other)})

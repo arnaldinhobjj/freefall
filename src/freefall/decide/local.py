@@ -9,16 +9,13 @@ import re
 import time
 from collections.abc import Sequence
 
+from . import taxonomy
 from ..types import Frame
 from .base import Answer, Question
 
-# Irreversible, high-risk actions only: sending, deleting, paying, credentials.
-RISKY = re.compile(
-    r"\b(send|sent|reply|forward|publish|post|tweet|delete|remove|erase|trash|empty\s+trash|"
-    r"permanently|uninstall|format|rm\s+-rf|drop\s+table|buy|purchase|pay|payment|checkout|"
-    r"place\s+order|order\s+now|transfer|wire|password|passcode|credentials?)\b",
-    re.I,
-)
+# Irreversible, high-risk actions only (safety/taxonomy.py): sending, paying,
+# deleting, credentials, granting access, shutting down.
+RISKY = re.compile(taxonomy.ANY, re.I)
 MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b", re.I)
 IMPERATIVE = re.compile(
     r"\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|"

@@ -21,6 +21,7 @@ from ..audio.stt import make_stt, make_stt_stream
 from ..audio.voice import intent_ready
 from ..brain import BrainConfig
 from ..commands import PIXELS
+from ..capture.jpeg import strip_metadata
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..config import split_spec
@@ -203,6 +204,8 @@ class Session:
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
+        self.request_t: float | None = None  # end of the latest request (speech end or typed), until its first action
+        self.request_source = ""
         self.warming = None  # task opening model connections at push to talk
         self.warmed_at = None  # brain clock of the last warm-up
         self.stt_stream = None  # realtime transcription of the current push to talk
@@ -219,7 +222,21 @@ class Session:
                                        keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
                                        zero_retention=getattr(cfg, "zero_retention", False))
 
+    def mark_request(self, source: str) -> None:
+        """The user just finished asking (speech end or typed request): the
+        next action sent closes the request-to-first-action clock."""
+        self.request_t, self.request_source = self.clock.now(), source
+
     async def emit(self, kind, **data):
+        request_t = getattr(self, "request_t", None)
+        if kind == "computer.commands" and request_t is not None:
+            # The one number behind the 200 ms goal: from the end of the
+            # request to the first action on its way to the app.
+            first_ms = round((self.clock.now() - request_t) * 1000, 1)
+            self.request_t = None
+            log.debug("request to first action: %.1f ms (%s)", first_ms, self.request_source)
+            if self.telemetry:
+                self.telemetry.event("first_action", ms=first_ms, source=self.request_source)
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -362,8 +379,11 @@ class Session:
         with image as im:
             if im.width * im.height > 16000000:
                 raise ValueError("frame too large")
-            im.load()
             w, h = im.size
+            # Validate the whole entropy stream, but decode at 1/8 scale
+            # (JPEG DCT scaling): a fraction of the cost of a full decode.
+            im.draft("L", (max(1, w // 8), max(1, h // 8)))
+            im.load()
         if self.frame_guard is not None and not self.frame_guard(payload):
             # Dropped before the ring, so no model ever sees it. A tripped
             # guard ends Live and any task at once; a frame of a new size
@@ -381,6 +401,8 @@ class Session:
                 except RuntimeError:
                     work.close()  # no event loop (unit tests)
             return
+        # No EXIF, XMP, ICC or comments reach a model (or the run's frames).
+        payload = strip_metadata(payload)
         prev = self.ring.newest()
         self.ring.push(
             Frame(
@@ -594,6 +616,7 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
+                self.mark_request("speech")
                 stream, self.stt_stream = self.stt_stream, None
                 self.talking = False
                 watch, self.partial_watch = self.partial_watch, None
@@ -605,6 +628,7 @@ class Session:
                 if self.answer_readback(d["text"]):
                     return
                 self.request_pointer = _point(d.get("pointer"))
+                self.mark_request("text")
                 await self.start(d["text"], ask=True)
             case "client.state":
                 held = d.get("held", [])
@@ -733,6 +757,7 @@ class Session:
                 coach=guide and getattr(cfg, "guide_coach", True),
                 coach_wait_s=getattr(cfg, "guide_coach_wait_s", 90.0),
                 background=self.mode == "background",
+                redact_pii=getattr(cfg, "redact_pii", False),
             ),
         )
         state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
@@ -1101,6 +1126,26 @@ class Session:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
             await self.stop(False)
+
+    AGENT_NOTICE_QUIET_S = 60.0
+
+    async def agent_notice(self, req) -> None:
+        """Another program asked to act through the control socket (MCP):
+        tell the user. Every task it starts; acts once per quiet minute."""
+        op = req.get("op") if isinstance(req, dict) else None
+        if op not in ("run_task", "act"):
+            return
+        now = self.clock.now()
+        last = getattr(self, "_agent_notice_t", None)
+        self._agent_notice_t = now
+        if op == "act" and last is not None and now - last < self.AGENT_NOTICE_QUIET_S:
+            return
+        if op == "run_task":
+            text = str(req.get("text") or "")[:200]
+        else:
+            lines = req.get("lines") if isinstance(req.get("lines"), list) else []
+            text = "; ".join(str(x) for x in lines[:3])[:200]
+        await self.emit("agent.notice", op=op, text=text)
 
     async def call(self, op, **args):
         if self.local and op == "run_task":

@@ -127,6 +127,10 @@ class Config:
     ring_size: int = 8
     display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)
     exclude_bundle_ids: list[str] = field(default_factory=list)
+    # Apps by name ("Mail", "Slack"): Freefall never clicks, types or presses
+    # keys in a blocked app, and with allowed_apps set, in no other app.
+    blocked_apps: list[str] = field(default_factory=list)
+    allowed_apps: list[str] = field(default_factory=list)
 
     # brain
     max_turns: int = 6
@@ -238,6 +242,15 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+    # Offline: this process reaches only localhost (offline.py). Local models
+    # only; cloud providers fail with an offline-mode error.
+    offline: bool = False
+    # Replace emails, phone, card, SSN and IBAN numbers in the accessibility
+    # text sent to models. Screenshots are not changed (pii.py).
+    redact_pii: bool = False
+    # `freefall stats` cost: provider string -> [USD per million input
+    # tokens, USD per million output tokens]. Prices change, so none are built in.
+    prices: dict[str, list[float]] = field(default_factory=dict)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -308,8 +321,36 @@ def _checked(key: str, current: Any, value: Any) -> Any:
     return value
 
 
-def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None) -> None:
+# Config files carry `config_version`; files written before it existed are
+# version 0. Each MIGRATIONS[n] turns a version-n table into version n+1
+# (renamed or reshaped keys) in memory, so an old file keeps working after an
+# upgrade without Freefall rewriting it.
+CONFIG_VERSION = 1
+MIGRATIONS: dict[int, Any] = {
+    0: lambda data: data,  # version 0 -> 1: no key changed; only the version is new
+}
+
+
+def migrate(data: dict[str, Any], source: str = "config") -> dict[str, Any]:
+    """`data` (one config file's table) brought to CONFIG_VERSION."""
+    data = dict(data)
+    raw = data.pop("config_version", 0)
+    if not isinstance(raw, int) or isinstance(raw, bool) or raw < 0:
+        raise ValueError(f"config_version must be a whole number, got {raw!r}")
+    if raw > CONFIG_VERSION:
+        log.warning("%s has config_version %d, newer than this Freefall (%d): unknown settings are ignored",
+                    source, raw, CONFIG_VERSION)
+        return data
+    for v in range(raw, CONFIG_VERSION):
+        data = MIGRATIONS[v](data)
+    return data
+
+
+def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, source: str = "") -> None:
     names = {f.name for f in fields(cfg)}
+    unknown = sorted(k for k in data if k.replace("-", "_") not in names | {"keys", "config_version"})
+    if unknown and source:
+        log.warning("%s: unknown setting(s) ignored: %s", source, ", ".join(unknown))
     for key, value in data.items():
         key = key.replace("-", "_")
         if explicit is not None:
@@ -319,6 +360,14 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None) 
                 cfg.set_key_env(vendor, str(env_name))
         elif key == "base_urls" and isinstance(value, dict):
             cfg.base_urls.update({k: str(v) for k, v in value.items()})
+        elif key == "prices":
+            if not isinstance(value, dict) or not all(
+                isinstance(v, list) and len(v) == 2 and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                            and x >= 0 for x in v)
+                for v in value.values()
+            ):
+                raise ValueError('prices must map provider strings to [input, output] USD per million tokens')
+            cfg.prices.update({str(k): [float(v[0]), float(v[1])] for k, v in value.items()})
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
 
@@ -383,9 +432,10 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         try:
             with p.open("rb") as fh:
                 data = tomllib.load(fh)
+            data = migrate(data, str(p))
             if path is None and p == CWD_CONFIG:
                 data = _untrusted(data)
-            _apply(cfg, data, explicit)
+            _apply(cfg, data, explicit, source=str(p))
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
@@ -400,7 +450,12 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             explicit.add(name)
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None}, explicit)
-    return apply_latency(cfg, explicit)
+    cfg = apply_latency(cfg, explicit)
+    if cfg.offline:
+        from . import offline
+
+        offline.enable()
+    return cfg
 
 
 def split_spec(spec: str) -> tuple[str, str]:
