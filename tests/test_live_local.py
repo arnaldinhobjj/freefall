@@ -266,3 +266,22 @@ def test_local_live_end_to_end_through_the_agent(speech):
     assert [c["name"] for c in agent.metrics.tool_calls] == ["hear"]
     transcripts = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.transcript"]
     assert transcripts and transcripts[0]["text"] == speech
+
+
+def test_brain_log_says_live_state_and_verdicts_but_never_the_words(caplog):
+    async def run():
+        s = hands_free_session("no")
+        s.addressee = None
+        s.judge().provider = SaysProvider("no")
+        s.cfg.stt = "fake:x"
+        await s.live_start("local")
+        await s.hear("tell Maria the secret plan")
+        await s.live_stop()
+
+    caplog.set_level("INFO", logger="freefall.live")
+    asyncio.run(run())
+    text = "\n".join(r.getMessage() for r in caplog.records if r.name == "freefall.live")
+    assert "live started: provider=local stt=fake:x" in text
+    assert "addressed=no why=model" in text
+    assert "live stopped: provider=local" in text
+    assert "Maria" not in text and "secret" not in text

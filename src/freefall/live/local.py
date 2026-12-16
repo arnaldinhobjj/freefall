@@ -19,6 +19,7 @@ Spec: `local` (or `local:` with anything after it, ignored).
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Sequence
 
 from ..audio.stt import make_stt
@@ -28,7 +29,8 @@ from .base import LiveEvent
 
 RATE = 24_000  # what the client sends
 MIN_UTTERANCE_S = 0.35  # shorter blips (a cough, a click) are not transcribed
-MIN_SILENCE_MS = 700  # hands free in a room: allow a breath mid-sentence
+MIN_SILENCE_MS = 700
+log = logging.getLogger("freefall.live")  # hands free in a room: allow a breath mid-sentence
 
 
 class LocalLiveBackend:
@@ -82,6 +84,7 @@ class LocalLiveBackend:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                log.warning("live speech-to-text %s failed: %s", self.stt_name, type(exc).__name__)
                 await self.q.put(LiveEvent("error", text=f"speech-to-text: {type(exc).__name__}: {exc}"[:200]))
                 continue
             if not text:
@@ -119,8 +122,10 @@ class LocalLiveBackend:
 
 def create(model: str, config, silence_ms: int | None = None, stt=None, **kw) -> LocalLiveBackend:
     """`stt` overrides the configured speech-to-text (tests)."""
-    if stt is None:
-        if not config.stt:
-            raise ValueError("local Live mode needs a speech-to-text model (set stt)")
-        stt = make_stt(config.stt, config)
-    return LocalLiveBackend(stt, silence_ms=silence_ms, **kw)
+    if stt is not None:
+        return LocalLiveBackend(stt, silence_ms=silence_ms, **kw)
+    if not config.stt:
+        raise ValueError("local Live mode needs a speech-to-text model (set stt)")
+    backend = LocalLiveBackend(make_stt(config.stt, config), silence_ms=silence_ms, **kw)
+    backend.stt_name = config.stt  # the spec, for brain.log
+    return backend

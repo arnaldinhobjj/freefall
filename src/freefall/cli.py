@@ -1138,6 +1138,11 @@ def setup_logging() -> None:
     name = os.environ.get("FREEFALL_LOG_LEVEL", "WARNING").strip().upper()
     level = logging.getLevelNamesMapping().get(name, logging.WARNING)
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # Live mode's state lines (start, stop, each sentence heard: addressed or
+    # not and why, never the words) show by default, so brain.log says
+    # whether hands-free listening is on.
+    if "FREEFALL_LOG_LEVEL" not in os.environ:
+        logging.getLogger("freefall.live").setLevel(logging.INFO)
 
 
 def cmd_serve(args):

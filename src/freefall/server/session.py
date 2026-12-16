@@ -42,6 +42,9 @@ HEADER = struct.Struct(">BdI")
 # the AI types.
 BRAIN_TRACE = logging.getLogger("freefall.brain")
 log = logging.getLogger(__name__)
+# Live start/stop and one line per heard sentence (addressed or not, and why,
+# never what was said). On at INFO by default (cli.setup_logging).
+live_log = logging.getLogger("freefall.live")
 
 
 def _trace(line: str) -> None:
@@ -1024,6 +1027,7 @@ class Session:
             # No key for a cloud live model, no speech-to-text...: say so and
             # turn Live off in the app, so push to talk keeps working.
             self.last_error = f"live: {type(exc).__name__}: {exc}"[:300]
+            live_log.info("live not started: provider=%s: %s", spec, type(exc).__name__)
             await self.emit("live.state", on=False, provider=str(spec), error=str(exc)[:200] or "cannot start Live")
             return
         local = split_spec(str(spec))[0] == "local"
@@ -1046,6 +1050,8 @@ class Session:
             raise ValueError("live session failed to start") from exc
         self.live = agent
         self.audio.clear()
+        live_log.info("live started: provider=%s%s", backend.name,
+                 f" stt={getattr(backend, 'stt_name', '')}" if local else "")
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
@@ -1053,6 +1059,8 @@ class Session:
         agent, self.live = self.live, None
         if agent is None:
             return
+        name = getattr(getattr(agent, "backend", None), "name", "?")
+        live_log.info("live stopped: provider=%s%s", name, " (disconnected)" if disconnected else "")
         try:
             await agent.close()
         finally:
@@ -1094,6 +1102,7 @@ class Session:
                     judge = get_provider(spec, self.cfg)
                 except Exception as exc:
                     self.last_error = f"listen model: {type(exc).__name__}: {exc}"[:300]
+                    live_log.warning("live listen model %s unavailable (%s): every sentence counts", spec, type(exc).__name__)
             self.addressee = Addressee(judge)
         return self.addressee
 
@@ -1107,19 +1116,24 @@ class Session:
         if not text or self.guard_tripped():
             return {"ok": True, "heard": "nothing"}
         if self.echo_of_said(text):
+            live_log.info("live heard a sentence: addressed=no why=echo")
             return {"ok": True, "heard": "echo"}
         recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
         words = set(addressee_words(text))
         short = len(words) <= 4
         if self.readback is not None and (is_yes(text) or (short and NO_WORDS & words)):
             self.answer_readback(text)
+            live_log.info("live heard a sentence: addressed=yes why=readback-answer")
             return {"ok": True, "heard": "answer"}
         busy = bool(self.job and not self.job.done())
         if busy and short and self.STOP_WORDS & words:
+            live_log.info("live heard a sentence: addressed=yes why=stop")
             await self.stop()
             return {"ok": True, "heard": "stop"}
         last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
         verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent)
+        live_log.info("live heard a sentence: addressed=%s why=%s judge_ms=%.0f",
+                 "yes" if verdict.addressed else "no", verdict.why, verdict.ms)
         if self.telemetry:
             self.telemetry.event("live_heard", addressed=verdict.addressed, why=verdict.why, ms=round(verdict.ms, 1))
         if not verdict.addressed:
