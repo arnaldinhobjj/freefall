@@ -21,6 +21,7 @@ from ..audio.stt import make_stt, make_stt_stream
 from ..audio.voice import intent_ready
 from ..brain import BrainConfig
 from ..commands import PIXELS
+from ..capture.jpeg import strip_metadata
 from ..capture.ring import FrameRing
 from ..clock import SessionClock
 from ..config import split_spec
@@ -400,6 +401,8 @@ class Session:
                 except RuntimeError:
                     work.close()  # no event loop (unit tests)
             return
+        # No EXIF, XMP, ICC or comments reach a model (or the run's frames).
+        payload = strip_metadata(payload)
         prev = self.ring.newest()
         self.ring.push(
             Frame(
