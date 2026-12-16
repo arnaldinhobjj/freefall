@@ -1,7 +1,11 @@
 """Safety gate: allow / confirm / deny every command before it runs.
 
 Order of checks:
-1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`).
+0. The app in front: no clicks, typing or key presses in a password manager
+   (deny); in a settings app every such step asks.
+1. Hard deny rules (dangerous shell text, typing into a terminal like `sudo`,
+   recursive or setuid permission changes, uploading local files, keychain
+   changes, anything naming ~/.freefall).
 2. Always-confirm rules (key combos that delete files, typed text with a
    line break: it presses Return mid-text, which can send a message; any
    typing or Return while a terminal app is in front, when the client
@@ -60,7 +64,19 @@ DENY_TEXT = re.compile(
     r"(curl|wget)[^|]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b|"
     r"(curl|wget)[^|]*\|\s*(python[0-9.]*|perl|ruby|node|osascript)\b|"
     r"<\(\s*(curl|wget)\b|\$\(\s*(curl|wget)\b|"
-    r"\bdiskutil\s+(erase|zerodisk|secureerase|partitiondisk)|csrutil\s+disable)",
+    r"\bdiskutil\s+(erase|zerodisk|secureerase|partitiondisk)|csrutil\s+disable|"
+    # Recursive or setuid/world-writable permission changes.
+    r"\bch(?:mod|own|grp)\s+(?:-\S+\s+)*-[a-z]*R|\bch(?:mod|own|grp)\s+(?:\S+\s+)*--recursive\b|"
+    r"\bchmod\s+(?:-\S+\s+)*(?:[ugoa]*\+[rwxt]*s|0?[2-7][0-7]{3}\b|0?777\b)|"
+    # Uploading a local file somewhere: curl -T / -F x=@f / -d @f, wget --post-file.
+    r"\bcurl\b[^|;&]*\s(?:-T|--upload-file|(?:-F|--form)\s*\S*=@|(?:-d|--data(?:-binary|-raw|-urlencode)?)\s*@)|"
+    r"\bwget\b[^|;&]*\s--(?:post|body)-file\b|"
+    # Decoded or evaluated payloads, and shells handed to the network.
+    r"\bbase64\s+(?:-\S+\s+)*(?:-d|-D|--decode)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b|"
+    r"\beval\s+[\"']?\$\(|\b(?:nc|ncat|netcat)\b[^|;&]*\s-[a-z]*e\s|"
+    # Keychain changes, and Freefall's own config, safety state and logs.
+    r"\bsecurity\s+(?:delete|add|set)-(?:generic|internet)-password\b|"
+    r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/\.freefall\b)",
     re.I,
 )
 # Apps whose typed text runs as shell commands when Return is pressed. Matched
@@ -71,13 +87,31 @@ TERMINAL_APPS = {
     "pwsh", "windows powershell", "conhost", "gnome-terminal", "konsole", "xterm", "tilix",
 }
 RETURN_KEYS = {"return", "enter"}
+# Password managers and the keychain: the AI never clicks or types in them
+# (a hard deny), whatever the task says. Matched as name prefixes, so
+# "1Password 7" and "Bitwarden Desktop" count.
+SENSITIVE_APPS = (
+    "1password", "bitwarden", "lastpass", "dashlane", "keeper", "keepassxc", "keepassx", "enpass",
+    "nordpass", "proton pass", "roboform", "keychain access", "passwords",
+)
+# Settings apps: every acting step asks first (Privacy & Security lives here).
+SETTINGS_APPS = {"system settings", "system preferences", "settings", "control panel"}
+
+
+def app_name(app: str | None) -> str:
+    """The client's frontmost-app name, lowercased, without .app or .exe."""
+    if not app:
+        return ""
+    return app.strip().lower().removesuffix(".app").removesuffix(".exe")
 
 
 def is_terminal(app: str | None) -> bool:
-    if not app:
-        return False
-    name = app.strip().lower().removesuffix(".app").removesuffix(".exe")
-    return name in TERMINAL_APPS
+    return app_name(app) in TERMINAL_APPS
+
+
+def is_sensitive_app(app: str | None) -> bool:
+    name = app_name(app)
+    return any(name == p or name.startswith(p + " ") for p in SENSITIVE_APPS)
 # Match command positions (including shell wrappers and pipelines) instead
 # of blocking ordinary prose such as "please format the report".
 WINDOWS_DENY_TEXT = re.compile(
@@ -315,7 +349,48 @@ class SafetyGate:
         except Exception:
             return False
 
+    def front_app(self) -> str:
+        try:
+            return app_name(self.frontmost() if self.frontmost else None)
+        except Exception:
+            return ""
+
+    def acts(self, cmd: Command) -> bool:
+        """Clicks, typing, key presses that are not plain navigation, and
+        mouse holds: the steps the app rules below look at."""
+        if cmd.verb == "hold":
+            return cmd.args.get("key") == "mouse"
+        if cmd.verb not in CHECK_VERBS:
+            return False
+        if cmd.verb == "press":
+            keys = set(cmd.args["keys"])
+            safe = WINDOWS_SAFE_COMBOS if sys.platform == "win32" else SAFE_COMBOS
+            return not (keys <= SAFE_KEYS or keys in safe)
+        return True
+
+    def app_check(self, cmd: Command) -> Verdict | None:
+        """Rules for the app in front: password managers are off limits,
+        settings apps always ask. (Freefall's own windows need no rule: the
+        app never sends input to itself.)"""
+        app = self.front_app()
+        if not app or cmd.verb == "open" or not self.acts(cmd):
+            return None
+        if is_sensitive_app(app):
+            return Verdict("deny", "password manager in front")
+        if app in SETTINGS_APPS:
+            return Verdict("confirm", "changes system settings")
+        return None
+
     def rule_check(self, cmd: Command) -> Verdict | None:
+        app_rule = self.app_check(cmd)
+        if app_rule is not None and app_rule.action == "deny":
+            return app_rule
+        v = self._text_and_key_rules(cmd)
+        if v is not None and v.action == "deny":
+            return v
+        return app_rule or v
+
+    def _text_and_key_rules(self, cmd: Command) -> Verdict | None:
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             # The Windows check reads the raw text: normalize_for_deny drops

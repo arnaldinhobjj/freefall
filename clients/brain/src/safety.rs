@@ -58,7 +58,19 @@ pub static DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
         r"(curl|wget)[^|]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b|",
         r"(curl|wget)[^|]*\|\s*(python[0-9.]*|perl|ruby|node|osascript)\b|",
         r"<\(\s*(curl|wget)\b|\$\(\s*(curl|wget)\b|",
-        r"\bdiskutil\s+(erase|zerodisk|secureerase|partitiondisk)|csrutil\s+disable)",
+        r"\bdiskutil\s+(erase|zerodisk|secureerase|partitiondisk)|csrutil\s+disable|",
+        // Recursive or setuid/world-writable permission changes.
+        r"\bch(?:mod|own|grp)\s+(?:-\S+\s+)*-[a-z]*R|\bch(?:mod|own|grp)\s+(?:\S+\s+)*--recursive\b|",
+        r"\bchmod\s+(?:-\S+\s+)*(?:[ugoa]*\+[rwxt]*s|0?[2-7][0-7]{3}\b|0?777\b)|",
+        // Uploading a local file somewhere: curl -T / -F x=@f / -d @f, wget --post-file.
+        r"\bcurl\b[^|;&]*\s(?:-T|--upload-file|(?:-F|--form)\s*\S*=@|(?:-d|--data(?:-binary|-raw|-urlencode)?)\s*@)|",
+        r"\bwget\b[^|;&]*\s--(?:post|body)-file\b|",
+        // Decoded or evaluated payloads, and shells handed to the network.
+        r"\bbase64\s+(?:-\S+\s+)*(?:-d|-D|--decode)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b|",
+        r#"\beval\s+["']?\$\(|\b(?:nc|ncat|netcat)\b[^|;&]*\s-[a-z]*e\s|"#,
+        // Keychain changes, and Freefall's own config, safety state and logs.
+        r"\bsecurity\s+(?:delete|add|set)-(?:generic|internet)-password\b|",
+        r"(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+|/home/[^/\s]+)/\.freefall\b)",
     ))
 });
 
@@ -108,12 +120,30 @@ pub const TERMINAL_APPS: &[&str] = &[
 ];
 pub const RETURN_KEYS: &[&str] = &["return", "enter"];
 
-pub fn is_terminal(app: Option<&str>) -> bool {
-    let Some(app) = app.filter(|a| !a.is_empty()) else { return false };
+/// Password managers and the keychain: never clicked or typed in. Matched as
+/// name prefixes, so "1Password 7" and "Bitwarden Desktop" count.
+pub const SENSITIVE_APPS: &[&str] = &[
+    "1password", "bitwarden", "lastpass", "dashlane", "keeper", "keepassxc", "keepassx", "enpass",
+    "nordpass", "proton pass", "roboform", "keychain access", "passwords",
+];
+/// Settings apps: every acting step asks first.
+pub const SETTINGS_APPS: &[&str] = &["system settings", "system preferences", "settings", "control panel"];
+
+/// The client's frontmost-app name, lowercased, without .app or .exe.
+pub fn app_name(app: Option<&str>) -> String {
+    let Some(app) = app.filter(|a| !a.is_empty()) else { return String::new() };
     let lower = crate::py::strip(app).to_lowercase();
     let name = lower.strip_suffix(".app").unwrap_or(&lower);
-    let name = name.strip_suffix(".exe").unwrap_or(name);
-    TERMINAL_APPS.contains(&name)
+    name.strip_suffix(".exe").unwrap_or(name).to_string()
+}
+
+pub fn is_terminal(app: Option<&str>) -> bool {
+    TERMINAL_APPS.contains(&app_name(app).as_str())
+}
+
+pub fn is_sensitive_app(app: Option<&str>) -> bool {
+    let name = app_name(app);
+    SENSITIVE_APPS.iter().any(|p| name == *p || name.starts_with(&format!("{p} ")))
 }
 
 /// Windows: Shift+Delete deletes files without the Recycle Bin.
@@ -590,7 +620,55 @@ impl SafetyGate {
         cmd.keys().into_iter().map(String::from).collect()
     }
 
+    /// Clicks, typing, key presses that are not plain navigation, and mouse
+    /// holds: the steps the app rules look at.
+    pub fn acts(&self, cmd: &Command) -> bool {
+        if cmd.verb == "hold" {
+            return cmd.str_arg("key") == "mouse";
+        }
+        if !CHECK_VERBS.contains(&cmd.verb.as_str()) {
+            return false;
+        }
+        if cmd.verb == "press" {
+            let raw = cmd.keys();
+            let keys = set(raw.iter().copied());
+            let safe_keys = keys.iter().all(|k| SAFE_KEYS.contains(k));
+            let combos = if self.platform == Platform::Windows { WINDOWS_SAFE_COMBOS } else { SAFE_COMBOS };
+            return !(safe_keys || combos.iter().any(|c| equals(c, &keys)));
+        }
+        true
+    }
+
+    /// Rules for the app in front: password managers are off limits,
+    /// settings apps always ask.
+    pub fn app_check(&self, cmd: &Command) -> Option<Verdict> {
+        let front = self.frontmost.as_ref().and_then(|f| f());
+        let app = app_name(front.as_deref());
+        if app.is_empty() || cmd.verb == "open" || !self.acts(cmd) {
+            return None;
+        }
+        if is_sensitive_app(Some(&app)) {
+            return Some(Verdict::new(Action::Deny, "password manager in front"));
+        }
+        if SETTINGS_APPS.contains(&app.as_str()) {
+            return Some(Verdict::new(Action::Confirm, "changes system settings"));
+        }
+        None
+    }
+
     pub fn rule_check(&self, cmd: &Command) -> Option<Verdict> {
+        let app_rule = self.app_check(cmd);
+        if app_rule.as_ref().is_some_and(|v| v.action == Action::Deny) {
+            return app_rule;
+        }
+        let v = self.text_and_key_rules(cmd);
+        if v.as_ref().is_some_and(|v| v.action == Action::Deny) {
+            return v;
+        }
+        app_rule.or(v)
+    }
+
+    fn text_and_key_rules(&self, cmd: &Command) -> Option<Verdict> {
         if TEXT_VERBS.contains(&cmd.verb.as_str()) {
             let text = cmd.str_arg("text");
             // The Windows check reads the raw text: normalize_for_deny drops
