@@ -757,6 +757,7 @@ class Session:
                 coach=guide and getattr(cfg, "guide_coach", True),
                 coach_wait_s=getattr(cfg, "guide_coach_wait_s", 90.0),
                 background=self.mode == "background",
+                redact_pii=getattr(cfg, "redact_pii", False),
             ),
         )
         state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}

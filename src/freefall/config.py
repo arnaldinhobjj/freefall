@@ -245,6 +245,9 @@ class Config:
     # Offline: this process reaches only localhost (offline.py). Local models
     # only; cloud providers fail with an offline-mode error.
     offline: bool = False
+    # Replace emails, phone, card, SSN and IBAN numbers in the accessibility
+    # text sent to models. Screenshots are not changed (pii.py).
+    redact_pii: bool = False
     # `freefall stats` cost: provider string -> [USD per million input
     # tokens, USD per million output tokens]. Prices change, so none are built in.
     prices: dict[str, list[float]] = field(default_factory=dict)

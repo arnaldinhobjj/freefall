@@ -426,6 +426,8 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode. Planner requests through OpenRouter go only to hosts with zero data retention by default (`openrouter_privacy`); [DATA-RETENTION.md](DATA-RETENTION.md) lists what each provider keeps.
 
+Set `redact_pii = true` to replace email addresses, phone, card, social security and IBAN numbers in the accessibility text with tags such as `[email]` before it goes to a model. Screenshots are sent unchanged, so pair it with Private mode or a local model. It is off by default because the planner sometimes needs that text, such as a recipient's address, to pick the right element.
+
 ## Safety
 
 Freefall acts for you and stays out of your way, and you can always stop it:

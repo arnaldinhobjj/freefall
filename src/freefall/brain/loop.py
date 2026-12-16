@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TextIO, Protocol
 from collections.abc import Callable
 
+from ..pii import redact_pii
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
 from ..act.mapping import Mapping
@@ -86,6 +87,9 @@ class BrainConfig:
     # no other action between is refused, and the planner is told to try
     # something else or ask: a stuck loop clicking a dead button. 0 = off.
     max_repeats: int = 3
+    # Replace emails, phone, card, SSN and IBAN numbers in accessibility text
+    # (element table and app state) before it goes to a model (pii.py).
+    redact_pii: bool = False
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -656,7 +660,7 @@ class Brain:
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
+            elements=self._pii_lines(table.lines(self.space)) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             coach=self.cfg.guide and self.cfg.coach,
@@ -925,7 +929,12 @@ class Brain:
         # table read before this frame: its values could contradict the image.
         table = self.elements.for_frame(frame.width, frame.height)
         state = table.state_text() if table and table.frame_seq >= frame.seq else ""
+        if state and self.cfg.redact_pii:
+            state = redact_pii(state)
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
+
+    def _pii_lines(self, lines: list[str]) -> list[str]:
+        return [redact_pii(x) for x in lines] if self.cfg.redact_pii else lines
 
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
