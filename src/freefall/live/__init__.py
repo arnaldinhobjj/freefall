@@ -1,5 +1,8 @@
-"""Live mode: one always-on realtime session (voice + screen) that acts
-through Freefall line commands. See the Live mode section of the README."""
+"""Live mode: always-on listening. The default, `local`, cuts the mic stream
+into utterances on this Mac and runs the ones meant for Freefall through the
+planner (live/local.py). The cloud backends are one realtime session (voice +
+screen) that acts through Freefall line commands. See the Live mode section
+of the README."""
 from __future__ import annotations
 
 import importlib
@@ -14,8 +17,9 @@ __all__ = [
     "Found", "ProviderGrounder", "Resolver", "match_ax", "make_backend", "DEFAULT_LIVE",
 ]
 
-DEFAULT_LIVE = "gemini-live:gemini-4-live"
+DEFAULT_LIVE = "local"  # hands free on this Mac, no key (live/local.py)
 LIVE_VENDORS = {
+    "local": "local",
     "gemini-live": "gemini",
     "gemini": "gemini",
     "openai-realtime": "openai",

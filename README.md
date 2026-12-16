@@ -146,16 +146,27 @@ freefall replay                                                        # timing 
 
 ## Live mode (preview)
 
-Live mode keeps one realtime multimodal model connected: it hears your raw microphone audio (no transcription step in between), sees the screen as a continuous low-frame-rate video (about one frame per second while you talk or it acts, one every 3 s when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
+Live mode is hands free: you turn it on once and then just talk. It is separate from the `--live` flag, which only turns off dry-run. There are two kinds.
+
+**Local Live (default, no key).** `live_provider = "local"`. The microphone stays open and nothing leaves the Mac for listening:
+
+1. a voice detector on the Mac cuts what it hears into sentences (it waits about 0.7 s of quiet, so a breath mid-sentence does not cut you off);
+2. each sentence goes to your speech-to-text (`stt`, for example `ollama:gemma4:e2b` or `openai-compatible:gemma4:e2b`);
+3. a short yes/no question to a text model decides whether you were talking to Freefall or to someone else (a call, a person in the room, a video). By default that model is the planner itself, so no second large model is loaded; set `live_listen_model` to use another one. Saying "Freefall" in the sentence always counts as talking to it;
+4. a request meant for Freefall runs exactly like push to talk: read back or announced per the permission mode, instant commands, then the planner on the newest screen frame.
+
+While a task runs, "stop" or "cancel" stops it, and a new request meant for Freefall replaces it. "Yes" or "no" answers a read-back. Freefall ignores its own read-backs when the microphone hears them from the speakers. With no model to judge (a scripted planner), everything heard counts, as with push to talk.
+
+**Cloud Live.** `gemini-live:<model>` or `openai-realtime:<model>` keeps one realtime multimodal model connected: it hears your raw microphone audio (no transcription step in between), sees the screen as a continuous low-frame-rate video (about one frame per second while you talk or it acts, one every 3 s when idle) and acts through tool calls while you are still speaking. These need the provider's key. The points below are about cloud Live, except the safety ones, which hold for both.
 
 - **Video.** `live_video = "continuous"` (default) sends the whole screen at that steady rate, changed or not, so the model sees animations and slow page loads as they happen. `"changes"` sends only frames that changed, and small changes as crops, for fewer tokens.
 - **Moving targets.** Just before each click on a target `find` returned, Freefall looks for it again if the screen changed since, so a button that moved or animated is hit where it is now. If it is gone, the click is refused and the model is told to find it again.
-- **On by default.** The app starts in Live mode when the live model's key is saved and you already agreed to send it your screen and voice. Turning Live off in the popover (or Settings > Voice > Start in Live mode) keeps it off.
+- **On by default.** The app starts in Live mode once you have turned it on yourself at least once, when the live model needs no key (local) or its key is saved, and you already agreed to where your screen and voice go. Turning Live off in the popover (or Settings > Voice > Start in Live mode) keeps it off. Settings > Voice > Live model picks Local, Gemini Live or OpenAI Realtime. If Live cannot start (for example a cloud model without its key), the app says why and turns Live off, so push to talk keeps working.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
-- **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
+- **Providers.** `live_provider` in `freefall.toml`: `local` (default), `gemini-live:<model>` or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
@@ -312,7 +323,7 @@ Config files (`~/.config/freefall/config.toml`, `./freefall.toml`) may start wit
 
 ### Run it fully local
 
-Everything the default setup sends to a cloud service has a local stand-in except Live mode:
+Everything the default setup sends to a cloud service has a local stand-in:
 
 | Part | Config key | Local option |
 |---|---|---|
@@ -321,7 +332,7 @@ Everything the default setup sends to a cloud service has a local stand-in excep
 | Push-to-talk speech-to-text | `stt` | `ollama:gemma4:e2b`, `vllm:<whisper model>`, or any Whisper server that speaks `/v1/audio/transcriptions` through `openai-compatible:<model>` |
 | Streamed speech-to-text | `stt_stream` | none local; without an OpenAI key it is skipped and the whole clip goes to `stt` |
 | Spoken replies | app setting | the on-device macOS voice (default) |
-| Live mode | `live_provider`, `grounder` | none: Gemini Live, OpenAI Realtime and Qwen Omni are cloud services |
+| Live mode (hands free) | `live_provider`, `live_listen_model` | `local` (the default): voice detection on the Mac, then `stt` and the planner. Gemini Live, OpenAI Realtime and Qwen Omni are cloud services |
 
 ```toml
 # ~/.config/freefall/config.toml

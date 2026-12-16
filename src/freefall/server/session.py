@@ -27,6 +27,7 @@ from ..clock import SessionClock
 from ..config import split_spec
 from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
+from ..live.addressee import words as addressee_words
 from ..providers import get_provider
 from ..redact import redact
 from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
@@ -215,6 +216,12 @@ class Session:
         self.early_text = ""  # the partial transcript it started from
         self.prewarming = None  # planner cache warm-up for the current push to talk
         self.telemetry = None  # also set by the bench for planner runs
+        # Local Live mode (hands free): what Freefall said lately (the mic
+        # hears the speaker too), what the mic heard lately, and the judge
+        # of "was that meant for Freefall?".
+        self.said: list[tuple[float, str]] = []
+        self.heard: list[str] = []
+        self.addressee = None
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
@@ -228,6 +235,8 @@ class Session:
         self.request_t, self.request_source = self.clock.now(), source
 
     async def emit(self, kind, **data):
+        if kind == "say" and isinstance(data.get("text"), str):
+            self.said = (self.said + [(self.clock.now(), data["text"])])[-6:]
         request_t = getattr(self, "request_t", None)
         if kind == "computer.commands" and request_t is not None:
             # The one number behind the 200 ms goal: from the end of the
@@ -1008,9 +1017,18 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+        spec = provider or cfg.live_provider
+        try:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+        except Exception as exc:
+            # No key for a cloud live model, no speech-to-text...: say so and
+            # turn Live off in the app, so push to talk keeps working.
+            self.last_error = f"live: {type(exc).__name__}: {exc}"[:300]
+            await self.emit("live.state", on=False, provider=str(spec), error=str(exc)[:200] or "cannot start Live")
+            return
+        local = split_spec(str(spec))[0] == "local"
         grounder = None
-        if cfg.grounder:
+        if cfg.grounder and not local:  # local Live never asks a cloud grounder
             try:
                 grounder = ProviderGrounder(cfg.grounder, cfg)
             except Exception:
@@ -1042,6 +1060,82 @@ class Session:
             if notify and self.live is None:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+
+    # ------------------------------------------------ local Live (hands free)
+    ECHO_S = 20.0  # Freefall's own voice, heard back by the mic, for this long
+    STOP_WORDS = {"stop", "cancel", "abort", "halt", "enough", "pare", "para", "arrête", "stopp"}
+
+    def echo_of_said(self, text):
+        """True when `text` is mostly words Freefall itself said lately (its
+        read-back or announcement coming back through the microphone)."""
+        heard = set(addressee_words(text))
+        if not heard:
+            return False
+        now = self.clock.now()
+        for t, said in self.said:
+            if now - t > self.ECHO_S:
+                continue
+            words = set(addressee_words(said))
+            if words and len(heard & words) / len(heard) >= 0.6:
+                return True
+        return False
+
+    def judge(self):
+        """The "meant for Freefall?" judge: `live_listen_model`, else the
+        planner (already loaded, so no extra model in memory). A scripted
+        planner has no judge: everything heard counts, as with push to talk."""
+        if self.addressee is None:
+            from ..live.addressee import Addressee
+
+            spec = getattr(self.cfg, "live_listen_model", "") or self.cfg.provider
+            judge = None
+            if spec and not scripted(spec):
+                try:
+                    judge = get_provider(spec, self.cfg)
+                except Exception as exc:
+                    self.last_error = f"listen model: {type(exc).__name__}: {exc}"[:300]
+            self.addressee = Addressee(judge)
+        return self.addressee
+
+    async def hear(self, text):
+        """Local Live mode: one utterance the microphone heard, transcribed.
+        Freefall's own voice is dropped; a yes or no answers a waiting
+        read-back; "stop" stops a running task; anything else runs only when
+        the judge says it was meant for Freefall (a new request replaces a
+        running one)."""
+        text = text.strip()
+        if not text or self.guard_tripped():
+            return {"ok": True, "heard": "nothing"}
+        if self.echo_of_said(text):
+            return {"ok": True, "heard": "echo"}
+        recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
+        words = set(addressee_words(text))
+        short = len(words) <= 4
+        if self.readback is not None and (is_yes(text) or (short and NO_WORDS & words)):
+            self.answer_readback(text)
+            return {"ok": True, "heard": "answer"}
+        busy = bool(self.job and not self.job.done())
+        if busy and short and self.STOP_WORDS & words:
+            await self.stop()
+            return {"ok": True, "heard": "stop"}
+        last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
+        verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent)
+        if self.telemetry:
+            self.telemetry.event("live_heard", addressed=verdict.addressed, why=verdict.why, ms=round(verdict.ms, 1))
+        if not verdict.addressed:
+            return {"ok": True, "heard": "not for Freefall", "why": verdict.why}
+        if self.answer_readback(text):
+            return {"ok": True, "heard": "answer"}
+        if self.job and not self.job.done():
+            await self.stop(False)  # the user moved on: the new request wins
+        self.request_pointer = None
+        self.mark_request("speech")
+        try:
+            t = await self.start(text, ask=True)
+        except Exception as exc:
+            self.last_error = f"hear: {type(exc).__name__}: {exc}"[:300]
+            return {"ok": False, "error": str(exc)[:200]}
+        return {"ok": True, "heard": "request", "task_id": t.get("task_id") if isinstance(t, dict) else None}
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when

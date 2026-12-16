@@ -1,0 +1,268 @@
+"""Local Live mode (hands free, no key): voice detection, transcription,
+"was that meant for Freefall?" and the session's handling of what it heard.
+Offline: fake speech-to-text and fake models."""
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
+from freefall.config import Config
+from freefall.live import DEFAULT_LIVE, make_backend
+from freefall.live.addressee import Addressee, parse, rule
+from freefall.live.local import LocalLiveBackend
+from freefall.server.session import Session
+from freefall.types import Frame
+
+from test_live import jpeg, silence, tone
+
+
+class ListSTT:
+    name = "fake:list"
+
+    def __init__(self, texts):
+        self.texts = list(texts)
+        self.calls = []
+
+    async def transcribe(self, pcm, rate):
+        self.calls.append(len(pcm) / 2 / rate)
+        return self.texts.pop(0) if self.texts else ""
+
+
+class SaysProvider:
+    """A text model that always answers `reply`; records the prompts."""
+
+    name = "fake:says"
+    supports_images = False
+    supports_audio_in = False
+
+    def __init__(self, reply="yes", delay=0.0):
+        self.reply = reply
+        self.delay = delay
+        self.prompts = []
+
+    async def stream(self, messages, *, images=(), tools=(), max_tokens=800):
+        self.prompts.append(messages[-1].content)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        yield self.reply
+
+
+async def drain(backend, n, timeout=2.0):
+    out = []
+
+    async def take():
+        async for ev in backend.events():
+            out.append(ev)
+            if len(out) >= n:
+                return
+
+    await asyncio.wait_for(take(), timeout)
+    return out
+
+
+def test_local_is_the_default_and_needs_no_key():
+    assert DEFAULT_LIVE == "local"
+    assert Config().live_provider == "local"
+    b = make_backend("local", Config(stt="openai-compatible:gemma4:e2b"))
+    assert isinstance(b, LocalLiveBackend) and b.name == "local" and b.stt_name == "openai-compatible:gemma4:e2b"
+
+
+def test_local_backend_cuts_utterances_and_hands_them_over():
+    async def run():
+        stt = ListSTT(["open Safari"])
+        b = LocalLiveBackend(stt, silence_ms=300)
+        await b.connect("", [])
+        for _ in range(10):
+            await b.send_audio(tone(0.05), 24000)
+        for _ in range(20):  # 1 s of quiet: the 0.7 s floor ends the utterance
+            await b.send_audio(silence(0.05), 24000)
+        evs = await drain(b, 5)
+        await b.close()
+        return stt, evs
+
+    stt, evs = asyncio.run(run())
+    kinds = [e.kind for e in evs]
+    assert kinds == ["activity", "activity", "transcript_in", "tool_call", "turn_complete"]
+    assert evs[0].active and not evs[1].active
+    call = evs[3]
+    assert call.name == "hear" and call.args == {"text": "open Safari"}
+    assert len(stt.calls) == 1 and stt.calls[0] >= 0.4
+
+
+def test_local_backend_skips_blips_and_survives_stt_errors():
+    class Broken:
+        name = "x"
+
+        async def transcribe(self, pcm, rate):
+            raise RuntimeError("server down")
+
+    async def run():
+        b = LocalLiveBackend(Broken())
+        await b.connect("", [])
+        # A 0.1 s click: opens and closes the detector, but is not transcribed.
+        await b.send_audio(tone(0.1), 24000)
+        await b.send_audio(silence(1.0), 24000)
+        await b.send_audio(tone(0.6), 24000)
+        await b.send_audio(silence(1.0), 24000)
+        evs = await drain(b, 5)
+        await b.close()
+        return evs
+
+    evs = asyncio.run(run())
+    assert [e.kind for e in evs] == ["activity", "activity", "activity", "activity", "error"]
+    assert "speech-to-text" in evs[-1].text
+
+
+def test_rules_parse_and_judge():
+    assert rule("Freefall, open Mail").addressed
+    assert rule("hey free fall scroll down").why == "wake"
+    assert rule("Thank you.").addressed is False
+    assert rule("um uh").why == "filler"
+    assert rule("send the report to Ana") is None
+    assert parse("Yes.") is True and parse("no") is False and parse("<think>yes?</think>No") is False
+    assert parse("maybe") is None
+
+    async def run():
+        yes = Addressee(SaysProvider("yes"))
+        no = Addressee(SaysProvider(" No."))
+        junk = Addressee(SaysProvider("I am not sure"))
+        slow = Addressee(SaysProvider("yes", delay=1.0), timeout=0.05)
+        none = Addressee(None)
+        v = await yes.judge("open the downloads folder", last_said="Okay, I won't.", busy=True, recent=["hi"])
+        assert v.addressed and v.why == "model"
+        p = yes.provider.prompts[-1]
+        assert "Freefall last said" in p and "working on a task" in p and "- hi" in p
+        assert not (await no.judge("are you coming to lunch")).addressed
+        assert (await junk.judge("hmm what was that song")).why == "model-error"
+        assert not (await slow.judge("open mail")).addressed  # a slow judge is a "no"
+        assert (await none.judge("open mail")).why == "no-model"
+
+    asyncio.run(run())
+
+
+def hands_free_session(reply="yes"):
+    s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="local"))
+    s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+    s.emit = AsyncMock()
+    s.start = AsyncMock(return_value={"task_id": 7, "state": "running"})
+    from freefall.live.addressee import Addressee
+
+    s.addressee = Addressee(SaysProvider(reply))
+    return s
+
+
+def test_hear_runs_requests_meant_for_freefall_only():
+    async def run():
+        s = hands_free_session("yes")
+        r = await s.hear("open the downloads folder")
+        assert r == {"ok": True, "heard": "request", "task_id": 7}
+        s.start.assert_awaited_once_with("open the downloads folder", ask=True)
+
+        s = hands_free_session("no")
+        r = await s.hear("did you see the game last night")
+        assert r["heard"] == "not for Freefall"
+        s.start.assert_not_awaited()
+
+        s = hands_free_session("no")
+        r = await s.hear("thank you")  # filler: no model call at all
+        assert r["why"] == "filler" and s.addressee.provider.prompts == []
+
+    asyncio.run(run())
+
+
+def test_hear_drops_freefalls_own_voice():
+    async def run():
+        s = hands_free_session("yes")
+        await Session.emit(s, "say", text="You asked me to open the downloads folder. Should I go ahead?")
+        r = await s.hear("you asked me to open the downloads folder should I go ahead")
+        assert r["heard"] == "echo"
+        s.start.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_session_emit_remembers_what_was_said():
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+        await s.emit("say", text="Doing it: open Mail")
+        await s.emit("live.state", on=True)
+        assert [t for _, t in s.said] == ["Doing it: open Mail"]
+
+    asyncio.run(run())
+
+
+def test_hear_answers_a_waiting_readback_and_stops_on_stop():
+    async def run():
+        s = hands_free_session("no")
+        loop = asyncio.get_running_loop()
+        s.readback = "rb_1"
+        s.pending["rb_1"] = loop.create_future()
+        r = await s.hear("yes go ahead")
+        assert r["heard"] == "answer" and s.pending["rb_1"].result() is True
+
+        s = hands_free_session("no")
+        s.job = loop.create_task(asyncio.sleep(10))
+        s.stop = AsyncMock()
+        r = await s.hear("stop")
+        assert r["heard"] == "stop"
+        s.stop.assert_awaited_once()
+        s.job.cancel()
+
+    asyncio.run(run())
+
+
+def test_new_request_replaces_running_task():
+    async def run():
+        s = hands_free_session("yes")
+        s.job = asyncio.get_running_loop().create_task(asyncio.sleep(10))
+        s.stop = AsyncMock()
+        r = await s.hear("actually open Notes instead")
+        assert r["heard"] == "request"
+        s.stop.assert_awaited_once_with(False)
+        s.job.cancel()
+
+    asyncio.run(run())
+
+
+def test_live_start_without_a_cloud_key_turns_live_off_and_says_why():
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+        s.emit = AsyncMock()
+        s.cfg.api_key = lambda vendor: None
+        await s.live_start("gemini-live:gemini-4-live")
+        assert s.live is None
+        state = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.state"][-1]
+        assert state["on"] is False and "Gemini" in state["error"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("speech", ["open Safari"])
+def test_local_live_end_to_end_through_the_agent(speech):
+    """Mic audio in, a planner task out: LiveAgent + LocalLiveBackend + Session."""
+
+    async def run():
+        s = hands_free_session("yes")
+        stt = ListSTT([speech])
+        backend = LocalLiveBackend(stt)
+        from freefall.live import LiveAgent, Resolver
+
+        agent = LiveAgent(s, backend, Resolver(None, None, s.ring.newest), None)
+        await agent.start()
+        s.live = agent
+        try:
+            agent.feed_audio(tone(0.6))
+            agent.feed_audio(silence(1.0))
+            for _ in range(100):
+                if s.start.await_count:
+                    break
+                await asyncio.sleep(0.02)
+        finally:
+            await agent.close()
+        return s, agent
+
+    s, agent = asyncio.run(run())
+    s.start.assert_awaited_once_with(speech, ask=True)
+    assert [c["name"] for c in agent.metrics.tool_calls] == ["hear"]
+    transcripts = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.transcript"]
+    assert transcripts and transcripts[0]["text"] == speech

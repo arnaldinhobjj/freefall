@@ -151,9 +151,28 @@ public struct SessionCreate: Codable, Equatable, Sendable {
 
 /// Live backends the app may start. Untested ones (the Qwen Omni stub) and
 /// the offline fake stay reachable from `freefall-client` for development only.
+/// `local` (the default) listens hands free on this Mac and needs no key.
 public enum LiveProviders {
-    public static let appDefault = "gemini-live:gemini-4-live"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
+    public static let local = "local"
+    public static let gemini = "gemini-live:gemini-4-live"
+    public static let openAI = "openai-realtime:gpt-realtime-2.1"
+    public static let appDefault = local
+    public struct Choice: Hashable, Sendable {
+        public let spec: String
+        public let name: String  // as people read it in Settings
+    }
+    /// What Settings offers, in order.
+    public static let choices: [Choice] = [
+        Choice(spec: local, name: "Local (on this Mac, no key)"),
+        Choice(spec: gemini, name: "Gemini Live (Google)"),
+        Choice(spec: openAI, name: "OpenAI Realtime"),
+    ]
+    public static let appVendors: Set<String> = ["local", "gemini-live", "gemini", "openai-realtime", "realtime", "openai"]
+
+    /// True when Live runs on this Mac and needs no key.
+    public static func isLocal(_ spec: String) -> Bool {
+        spec.split(separator: ":").first.map { $0.lowercased() } == local
+    }
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {

@@ -42,6 +42,16 @@ import Testing
         #expect(LiveProviders.forApp("gemini-live:gemini-4-live") == "gemini-live:gemini-4-live")
     }
 
+    @Test func localLiveIsTheKeylessDefault() {
+        #expect(LiveProviders.appDefault == "local")
+        #expect(LiveProviders.forApp("local") == "local")
+        #expect(LiveProviders.isLocal(LiveProviders.appDefault))
+        #expect(!LiveProviders.isLocal(LiveProviders.gemini))
+        #expect(BrainLaunch.liveKeyAccount(LiveProviders.appDefault) == nil)
+        #expect(Disclosure.company(vendor: "local") == nil)
+        #expect(LiveProviders.choices.map(\.spec).allSatisfy { LiveProviders.forApp($0) == $0 })
+    }
+
     @Test func sessionCreateAdvertisesLiveCapabilities() throws {
         let c = SessionCreate(displays: [], mode: .background, inputBackend: "pid-events")
         #expect(c.capabilities == ["ax.query", "ax.elements", "live", "voice.out"])
