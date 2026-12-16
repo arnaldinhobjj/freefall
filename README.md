@@ -236,7 +236,7 @@ cd app && ./scripts/test.sh                # use this rather than plain `swift t
 
 ## Use it from other agents (MCP)
 
-`freefall mcp` serves MCP over stdio. For HTTP, start `freefall mcp --http 127.0.0.1:8766` and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Without `FREEFALL_MCP_TOKEN`, each run makes up a random token and prints it once; set it yourself (`openssl rand -hex 32`) to keep one token across restarts. Requests whose Host or Origin is not 127.0.0.1 or localhost are refused, so a web page cannot reach the server through DNS rebinding. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
+`freefall mcp` serves MCP over stdio. For HTTP, start `freefall mcp --http 127.0.0.1:8766` and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Without `FREEFALL_MCP_TOKEN`, each run makes up a random token and prints it once; set it yourself (`openssl rand -hex 32`) to keep one token across restarts. Requests whose Host or Origin is not 127.0.0.1 or localhost are refused, so a web page cannot reach the server through DNS rebinding. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, run `freefall mcp-config`: it prints the snippets below with the full path filled in. HTTP replies carry `X-Freefall-Version` and `X-Freefall-API` (the tool API version, bumped only when a tool or parameter changes incompatibly), and MCP's `serverInfo.version` is the Freefall version.
 
 Claude Code:
 

@@ -388,6 +388,8 @@ def test_sdk_tools():
             client() as (ws, s),
             create_connected_server_and_client_session(build(s)) as c,
         ):
+            from freefall import __version__
+            assert build(s)._mcp_server.create_initialization_options().server_version == __version__
             tools = (await c.list_tools()).tools
             assert len(tools) == 9 and all(
                 t.description and t.inputSchema for t in tools
@@ -699,6 +701,10 @@ def test_mcp_http_refuses_other_hosts_and_origins(monkeypatch):
             body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
             ok = await c.post("/mcp", headers=base, json=body)
             assert ok.status_code == 200
+            from freefall import __version__
+            assert ok.headers["x-freefall-version"] == __version__ and ok.headers["x-freefall-api"] == "1"
+            denied = await c.post("/mcp", json=body)
+            assert denied.status_code == 401 and denied.headers["x-freefall-api"] == "1"
             evil_host = await c.post("/mcp", headers={**base, "Host": "evil.example:8766"}, json=body)
             assert evil_host.status_code in (403, 421)
             evil_origin = await c.post("/mcp", headers={**base, "Origin": "http://evil.example"}, json=body)
@@ -729,3 +735,17 @@ def test_concurrent_mcp_calls_run_one_task_at_a_time():
             assert not (await c.call_tool("freefall_stop", {})).isError
 
     asyncio.run(run())
+
+
+def test_mcp_config_prints_working_snippets(capsys):
+    import tomllib
+    from freefall import cli
+
+    configs = cli.mcp_configs("/Users/me/my apps/freefall")
+    assert configs["claude"] == "claude mcp add freefall -- '/Users/me/my apps/freefall' mcp"
+    assert tomllib.loads(configs["codex"])["mcp_servers"]["freefall"] == {
+        "command": "/Users/me/my apps/freefall", "args": ["mcp"]}
+    cursor = json.loads(configs["cursor"].split("\n", 1)[1])
+    assert cursor["mcpServers"]["freefall"]["args"] == ["mcp"]
+    assert cli.main(["mcp-config", "codex"]) == 0
+    assert "[mcp_servers.freefall]" in capsys.readouterr().out

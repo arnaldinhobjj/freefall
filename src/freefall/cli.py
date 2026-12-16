@@ -4,7 +4,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import errno
+import json
 import os
+import shlex
+import shutil
 import sys
 import time
 from contextlib import aclosing
@@ -915,6 +918,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
     serve.set_defaults(func=cmd_serve)
+    mc = sub.add_parser("mcp-config", help="print ready-to-paste MCP setup for Claude Code, Codex and Cursor")
+    mc.add_argument("client", nargs="?", choices=["claude", "codex", "cursor", "all"], default="all")
+    mc.set_defaults(func=cmd_mcp_config)
+
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -1032,6 +1039,36 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def mcp_command() -> str:
+    """The absolute path of this `freefall` command, for MCP client configs
+    (agents often start servers without your shell's PATH)."""
+    found = shutil.which("freefall")
+    if found:
+        return str(Path(found).resolve())
+    argv0 = Path(sys.argv[0])
+    return str(argv0.resolve()) if argv0.name.startswith("freefall") and argv0.exists() else "freefall"
+
+
+def mcp_configs(command: str) -> dict[str, str]:
+    q = json.dumps(command)
+    return {
+        "claude": f"claude mcp add freefall -- {shlex.quote(command)} mcp",
+        "codex": f"# ~/.codex/config.toml\n[mcp_servers.freefall]\ncommand = {q}\nargs = [\"mcp\"]",
+        "cursor": "// .cursor/mcp.json\n" + json.dumps(
+            {"mcpServers": {"freefall": {"command": command, "args": ["mcp"]}}}, indent=2),
+    }
+
+
+def cmd_mcp_config(args) -> int:
+    configs = mcp_configs(mcp_command())
+    names = list(configs) if args.client == "all" else [args.client]
+    for i, name in enumerate(names):
+        if len(names) > 1:
+            print(("\n" if i else "") + {"claude": "Claude Code:", "codex": "Codex:", "cursor": "Cursor:"}[name])
+        print(configs[name])
+    return 0
 
 
 def cmd_mcp(args):
