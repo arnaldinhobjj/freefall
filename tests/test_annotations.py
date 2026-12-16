@@ -159,8 +159,9 @@ def test_coach_sees_a_step_done_before_the_turn_ends():
     async def acting(cmd, fr):
         res = await execute(cmd, fr)
         if cmd.verb == "point_at":
-            await asyncio.sleep(0.01)
-            f = Frame(frame()[13:], W, H, brain.clock.now())
+            # Just after the step was shown (Windows' clock can tick in 15 ms
+            # steps, so the time is set rather than read).
+            f = Frame(frame()[13:], W, H, brain._shown_t + 0.001)
             f.changed = True
             ring.push(f, seq=2)
         return res
