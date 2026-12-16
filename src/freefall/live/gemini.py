@@ -9,7 +9,8 @@ resumption (past the 10-minute socket cap and the 120 s idle close).
 from __future__ import annotations
 
 import base64
-from typing import Any, AsyncIterator, Sequence
+from typing import Any
+from collections.abc import AsyncIterator, Sequence
 
 from ..providers.gemini_live import (
     DEFAULT_BASE_URL,

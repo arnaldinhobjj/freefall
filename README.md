@@ -58,6 +58,24 @@ flowchart LR
     U[You: Esc twice,<br/>mouse or keyboard] -.->|stop or pause| E
 ```
 
+### How the parts fit
+
+One Python brain plans and checks every action; each client captures the screen, reads accessibility and acts on its own OS. They all speak one WebSocket protocol ([`protocol/`](protocol/README.md)).
+
+```mermaid
+flowchart LR
+    subgraph Clients
+        A[macOS app<br/>Swift, app/]
+        W[Windows client<br/>Rust, clients/windows]
+        L[Linux client<br/>Rust, clients/linux]
+    end
+    A <-->|ws://127.0.0.1:8765/v1/session| B
+    W <-->|same protocol| B
+    L <-->|same protocol| B
+    B[Brain<br/>Python, src/freefall<br/>planner, safety gate, voice] <-->|HTTPS| M[Model providers<br/>or a local model]
+    X[Other agents<br/>Claude Code, Codex, Cursor] -->|MCP, stdio or HTTP| C[freefall mcp<br/>brain tools; the app acts] --> B
+```
+
 ## Features
 
 <p align="center">
@@ -157,7 +175,7 @@ make app-debug                       # same with a faster debug build
 
 Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessibility, Input Monitoring and Microphone to it, so after a rebuild those permissions quietly stop working (System Settings still shows them on, for the old build). If you rebuild often, use `make app-stable`: it creates a self-signed signing identity in its own keychain on the first run (`app/scripts/local-identity.sh`) and signs every later build with it, so the permissions you grant once are kept. The identity stays on your Mac and is not a Developer ID. Switching an existing install from ad-hoc to `make app-stable` needs one last round of granting.
 
-When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
+When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`; set `FREEFALL_LOG_LEVEL=DEBUG` in the brain's environment to add its step-by-step trace (keys are redacted, but the trace holds the text the AI types).
 
 To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and turn off "Start the brain automatically" in Settings > Brain. With that setting on, the app connects only to the brain it started itself, so a program already listening on the brain port is refused rather than trusted. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
 
@@ -317,7 +335,7 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS | macOS | macOS and Windows |
+| Platforms | macOS (early Windows and Linux command-line clients) | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -402,7 +420,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #63](https://github.com/walidboulanouar/freefall/issues/63).
+**Windows or Linux?** Early. The app is macOS 14 or later. Command-line clients for Windows and Linux, written in Rust, are in [`clients/`](clients/README.md): they use the same brain and safety checks, and their tests run on Windows and Linux in CI, but they have no app or installer yet.
 
 ## Roadmap
 

@@ -41,7 +41,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 
 from ..commands import Command, describe_command, element_text
 from ..decide import base as q
@@ -50,7 +50,8 @@ from ..decide.local import LocalDecider, risk_level
 from ..types import Frame
 
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    # rm -rf / -fr, also after other flags (rm -v -rf); found by the property tests
+    r"(rm\s+(?:-\S+\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
     # rm with -r and -f as separate or long flags: rm -r -f, rm --recursive --force
     r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\b|"
     r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\b|"
@@ -149,6 +150,12 @@ SYSTEM_ROOTS = (
     "/opt", "/cores", "/dev", "/Volumes", "/boot", "/lib", "/lib64", "/proc", "/sys", "/root",
     "/snap", "/srv", "/run",
 )
+# Home-folder entries that hold system data, shell setup or credentials
+# (lowercase: is_system_path compares without case).
+PROTECTED_HOME = frozenset({
+    "library", ".ssh", ".config", ".zshrc", ".bashrc", ".profile", ".zprofile", ".bash_profile",
+    ".gnupg", ".freefall", ".aws", ".kube", ".docker", ".netrc", ".git-credentials",
+})
 RM_FLAGS = re.compile(r"-[rRfvd]+|--recursive|--force|--verbose|--dir")
 
 
@@ -160,7 +167,8 @@ def _plain_words(text: str) -> list[str] | None:
     """The words of one plain shell command, or None. A leading `~/` is the
     home folder; any other `~`, and every shell feature, makes it not plain."""
     line = text.strip()
-    if not line:
+    # split() would hide a newline or tab inside the line: a second command.
+    if not line or any(c in line for c in "\n\r\t"):
         return None
     words = line.split()
     out = []
@@ -183,8 +191,9 @@ def is_system_path(path: str) -> bool:
     if not p.startswith(home + os.sep):
         return not p.startswith(("/tmp/", "/private/tmp/"))
     rel = p[len(home) + 1:]
-    return rel.split(os.sep, 1)[0] in ("Library", ".ssh", ".config", ".zshrc", ".bashrc", ".profile",
-                                       ".zprofile", ".bash_profile", ".gnupg", ".freefall")
+    # Mac disks ignore case by default, so ~/library is ~/Library: compare
+    # without case everywhere (on Linux this only protects a little more).
+    return rel.split(os.sep, 1)[0].casefold() in PROTECTED_HOME
 
 
 def created_paths(text: str) -> list[str]:

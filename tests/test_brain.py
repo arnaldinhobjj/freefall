@@ -98,6 +98,7 @@ def test_rejected_lines_feed_back_and_risky_commands_are_flagged():
     assert "rejected 'click 99999 1'" in ctx2
     typed = [t for t in result.timings if t.command.startswith("type")][0]
     assert typed.extra["verdict"] == "confirm" and typed.extra["risk"] == 1.0
+    assert typed.extra["reason"].startswith("risk ")  # which rule fired, logged with the verdict
     assert "risk" in decider.calls[0]["questions"]
 
 
@@ -118,8 +119,10 @@ def test_kill_switch_stops_run():
             await asyncio.sleep(0.05)
             brain.killswitch.trigger("test")
 
-        asyncio.create_task(kill())
-        return await brain.run("t")
+        killer = asyncio.create_task(kill())  # keep a reference: the loop holds tasks weakly
+        result = await brain.run("t")
+        await killer
+        return result
 
     result = asyncio.run(go())
     assert result.status == "stopped"

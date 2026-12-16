@@ -440,7 +440,7 @@ class DexterPointer:
             # Let lines already decided finish: they are short and gated.
             try:
                 await asyncio.wait_for(send_task, STEP_TIMEOUT_S)
-            except (TimeoutError, asyncio.TimeoutError):
+            except TimeoutError:
                 send_task.cancel()
             if failed and result.status not in ("stopped", "error"):
                 result.status, result.detail = "stopped", f"command not run: {failed[0]}"

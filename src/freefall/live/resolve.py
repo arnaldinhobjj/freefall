@@ -15,7 +15,8 @@ import asyncio
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any
+from collections.abc import Awaitable, Callable
 
 from ..commands import POINTER, Command, parse_line
 from ..providers.base import Message

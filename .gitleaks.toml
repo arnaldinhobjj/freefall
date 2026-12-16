@@ -1,0 +1,14 @@
+# gitleaks (CI secret scan): the default rules, minus the synthetic keys the
+# Rust parity fixtures carry on purpose. They are recorded from the redaction
+# tests (clients/brain/scripts/gen_golden*.py) and are not real secrets.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic keys in the Rust parity fixtures"
+paths = [
+  '''^clients/brain/fixtures/golden2?\.json$''',
+  '''^clients/brain/scripts/gen_golden(_stage2)?\.py$''',  # the generators that write them
+]
+# A fake key in a test that a later commit replaced (tests/test_logging.py).
+commits = ["be9449cefb341003007c00a3f19d4798e951e0ef"]

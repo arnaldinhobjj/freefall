@@ -13,7 +13,8 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Callable, TextIO, Protocol
+from typing import TextIO, Protocol
+from collections.abc import Callable
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
@@ -377,6 +378,10 @@ class Brain:
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
         verdict: Verdict = await self.gate.finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        if verdict.reason:
+            # Which rule fired ("types a command into a terminal", ...): no
+            # typed text, so the run log can show which rules fire most.
+            timing.extra["reason"] = verdict.reason
         if verdict.risk is not None:
             timing.extra["risk"] = round(verdict.risk, 3)
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)

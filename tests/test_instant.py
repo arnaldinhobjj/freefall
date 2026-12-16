@@ -382,7 +382,7 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
 
 # ------------------------------------------------- click an element by name
-from freefall.elements import parse_table  # noqa: E402
+from freefall.elements import parse_table
 
 TABLE = parse_table({
     "table": "t1", "frame_seq": 1, "frame": [640, 400],

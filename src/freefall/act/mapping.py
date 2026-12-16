@@ -25,7 +25,7 @@ class Mapping:
     display_id: int = 0
 
     @classmethod
-    def for_frame(cls, frame: Frame) -> "Mapping":
+    def for_frame(cls, frame: Frame) -> Mapping:
         d = frame.display or DisplayGeometry(0, 0.0, 0.0, float(frame.width), float(frame.height), 1.0)
         return cls(frame.width, frame.height, d.x, d.y, d.width_pt, d.height_pt, d.display_id)
 
