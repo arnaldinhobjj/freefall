@@ -475,7 +475,8 @@ async def _run_async(args, cfg: Config) -> int:
     live = bool(args.live)
     clock = SessionClock()
     out = Printer(clock)
-    tele = Telemetry(cfg.runs_dir, clock, keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
+    tele = Telemetry(cfg.runs_dir, clock, keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
+                     zero_retention=cfg.zero_retention)
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
@@ -515,7 +516,8 @@ async def _run_async(args, cfg: Config) -> int:
                       remote=cfg.risk_remote,
                       confirm=terminal_confirm, live=live,
                       confirmations=cfg.confirmations and not getattr(args, "no_confirm", False))
-    tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    tasks = TaskStore(":memory:" if cfg.zero_retention else Path(cfg.data_dir) / "tasks.sqlite",
+                      session=tele.session_id)
     from .act.ax import element_chain
 
     brain = Brain(

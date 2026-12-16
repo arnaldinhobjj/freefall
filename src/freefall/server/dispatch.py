@@ -96,7 +96,8 @@ class WireGate(SafetyGate):
         return approved is True
 
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+        # The plan check runs before the event, so the app shows a plan block.
+        v = self.planned_verdict(cmd, v)
         s = self.s
         await s.emit(
             "computer.safety.finished",
@@ -105,7 +106,7 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        return await self.settle(cmd, v)
 
 
 class DryRunOnly(ValueError):

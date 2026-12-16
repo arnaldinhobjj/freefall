@@ -2,13 +2,19 @@
 e.g. openrouter:google/gemini-3.1-flash-lite or openrouter:qwen/qwen2.5-vl-72b-instruct."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 
-from .base import Frame, Message, ProviderError
+from .base import Frame, Message, ProviderError, ToolSpec
 from .openai_compatible import OpenAICompatibleProvider
 
 
 SORTS = {"latency", "throughput", "price"}
+# Data retention (openrouter_privacy): "zdr" routes only to hosts with zero
+# data retention, "deny" only to hosts that do not store or train on
+# prompts, "" = any host. See docs/PROVIDERS-DATA.md.
+PRIVACY = {"zdr", "deny"}
+_NO_HOST_HINT = (" (no host for this model meets openrouter_privacy = {!r}: pick another model, or set "
+                 "openrouter_privacy = \"deny\" or \"\" in ~/.config/freefall/config.toml)")
 
 
 class OpenRouterProvider(OpenAICompatibleProvider):
@@ -20,6 +26,7 @@ class OpenRouterProvider(OpenAICompatibleProvider):
     # session on the host whose prompt cache is warm (a warm-up request and
     # the task that follows share a prefix but not their first user message).
     session_id: str | None = None
+    privacy = "zdr"
 
     def headers(self) -> dict[str, str]:
         if not self._key:
@@ -33,11 +40,29 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         # Keep latency low: no reasoning tokens unless the model requires them.
         p["reasoning"] = {"enabled": False}
         p["usage"] = {"include": True}
+        prov: dict = {}
         if self.sort in SORTS:
-            p["provider"] = {"sort": self.sort}
+            prov["sort"] = self.sort
+        if self.privacy in PRIVACY:
+            prov["data_collection"] = "deny"
+            if self.privacy == "zdr":
+                prov["zdr"] = True
+        if prov:
+            p["provider"] = prov
         if self.session_id:
             p["session_id"] = self.session_id[:256]
         return p
+
+
+    async def stream(self, messages: list[Message], *, images: Sequence[Frame] = (),
+                     tools: Sequence[ToolSpec] = (), max_tokens: int = 800) -> AsyncIterator[str]:
+        try:
+            async for text in super().stream(messages, images=images, tools=tools, max_tokens=max_tokens):
+                yield text
+        except ProviderError as exc:
+            if self.privacy in PRIVACY and ("404" in str(exc) or "No endpoints" in str(exc)):
+                raise ProviderError(str(exc) + _NO_HOST_HINT.format(self.privacy)) from exc
+            raise
 
 
 async def list_models(base_url: str = "https://openrouter.ai/api/v1") -> list[dict]:
@@ -52,4 +77,5 @@ async def list_models(base_url: str = "https://openrouter.ai/api/v1") -> list[di
 def create(model: str, config) -> OpenRouterProvider:
     p = OpenRouterProvider(model, config.api_key("openrouter"), config.base_url("openrouter"))
     p.sort = getattr(config, "openrouter_sort", "latency") or ""
+    p.privacy = getattr(config, "openrouter_privacy", "zdr") or ""
     return p

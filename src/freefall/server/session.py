@@ -145,8 +145,9 @@ class Session:
         # Full access: paths the AI created (SafetyGate), kept across
         # restarts in the data folder. Only for a client on this machine:
         # those paths are this machine's files.
-        self.created_paths = CreatedPaths(
-            Path(cfg.data_dir) / CREATED_FILE if self.same_machine and getattr(cfg, "data_dir", "") else None)
+        # Zero retention: kept in memory only, forgotten when the brain stops.
+        keep = self.same_machine and getattr(cfg, "data_dir", "") and not getattr(cfg, "zero_retention", False)
+        self.created_paths = CreatedPaths(Path(cfg.data_dir) / CREATED_FILE if keep else None)
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -170,7 +171,8 @@ class Session:
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id,
-                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
+                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
+                                       zero_retention=getattr(cfg, "zero_retention", False))
 
     async def emit(self, kind, **data):
         if self.ws is not None:
@@ -744,11 +746,12 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message="Task ended without verification",
-                )
+                message = "Task ended without verification"
+                if "openrouter_privacy" in (result.error or ""):
+                    # A fixed sentence, not the provider's error text.
+                    message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
+                               "model, or set openrouter_privacy = \"deny\" or \"\" in the config.")
+                await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
