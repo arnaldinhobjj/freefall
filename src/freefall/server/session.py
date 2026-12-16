@@ -227,10 +227,11 @@ class Session:
         self.request_t, self.request_source = self.clock.now(), source
 
     async def emit(self, kind, **data):
-        if kind == "computer.commands" and getattr(self, "request_t", None) is not None:
+        request_t = getattr(self, "request_t", None)
+        if kind == "computer.commands" and request_t is not None:
             # The one number behind the 200 ms goal: from the end of the
             # request to the first action on its way to the app.
-            first_ms = round((self.clock.now() - self.request_t) * 1000, 1)
+            first_ms = round((self.clock.now() - request_t) * 1000, 1)
             self.request_t = None
             log.debug("request to first action: %.1f ms (%s)", first_ms, self.request_source)
             if self.telemetry:
