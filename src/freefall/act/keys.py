@@ -74,8 +74,13 @@ def normalize_key(name: str) -> str | None:
     return k if k in KEY_CODES else None
 
 
+# The longest real shortcut: four modifiers, fn and a key.
+MAX_COMBO_KEYS = 6
+
+
 def parse_combo(combo: str) -> list[str] | None:
-    """"cmd+shift+t" -> ["cmd", "shift", "t"]; None if any key is unknown."""
+    """"cmd+shift+t" -> ["cmd", "shift", "t"]; None if any key is unknown,
+    a key repeats, or there are more than MAX_COMBO_KEYS keys."""
     text = combo.strip()
     if text == "+":
         return None
@@ -89,6 +94,8 @@ def parse_combo(combo: str) -> list[str] | None:
             return None
         n = normalize_key(p)
         if n is None:
+            return None
+        if n in keys or len(keys) >= MAX_COMBO_KEYS:
             return None
         keys.append(n)
     return keys or None

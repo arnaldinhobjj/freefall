@@ -378,6 +378,10 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
+        if any("\ud800" <= c <= "\udfff" for c in text):
+            # A lone surrogate cannot be sent as UTF-8 (Rust and Swift
+            # strings cannot even hold one).
+            return bad("text is not valid Unicode")
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
         if verb == "open" and not (text.strip() and len(text) <= MAX_OPEN_CHARS and text.isprintable()):
