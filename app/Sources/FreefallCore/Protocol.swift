@@ -403,12 +403,17 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
     public var element: ElementRef?
-    public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil) {
+    /// Background mode: skip the AX action and post events to the process
+    /// (the brain's retry after an AX press changed nothing on screen).
+    public var events_only: Bool?
+    public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
+                eventsOnly: Bool? = nil) {
         self.cmd_id = cmdID
         self.line = line
         self.frame_seq = frameSeq
         self.mode = mode
         self.element = element
+        self.events_only = eventsOnly
     }
 }
 
@@ -518,7 +523,9 @@ public enum Freefall {
     /// listen-only tap can tell agent input from user input. Same as the Python core.
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
-    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
+    /// "events_only": computer.commands items may carry events_only (skip the
+    /// AX action, post events), which the brain sends only to clients listing it.
+    public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out", "events_only"]
     /// The push-to-talk shortcut (hold to talk, let go to send), as shown in
     /// the menu-bar popover, onboarding and Settings. Registered in
     /// FreefallApp/main.swift as Control + Space.

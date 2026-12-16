@@ -678,7 +678,7 @@ public final class ClientSession {
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
             self.work.async {
-                let out = backend.execute(command, mapping: mapping)
+                let out = backend.run(eventsOnly: cmd.events_only == true) { backend.execute(command, mapping: mapping) }
                 DispatchQueue.main.async {
                     if self.generation == ticket { self.finish(cmd, out) }
                 }
@@ -705,7 +705,9 @@ public final class ClientSession {
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
             self.work.async {
-                let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
+                let out = backend.run(eventsOnly: cmd.events_only == true) {
+                    backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
+                }
                 DispatchQueue.main.async {
                     guard self.generation == ticket else { return }
                     if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
