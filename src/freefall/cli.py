@@ -680,6 +680,27 @@ def cmd_run(args) -> int:
 
 
 # ---------------------------------------------------------------------- replay
+def cmd_stats(args) -> int:
+    from .stats import collect, report, run_files
+
+    if args.runs:
+        path = Path(args.runs)
+    else:
+        try:
+            path = Path(load_config().runs_dir).expanduser()
+        except ConfigError:
+            path = Path(Config().runs_dir)
+    files = run_files(path, args.last) if path.exists() else []
+    if not files:
+        print(f"no runs in {path}")
+        return 1
+    spans, counts, notes = collect(files)
+    for note in notes:
+        print(note, file=sys.stderr)
+    print(report(spans, counts))
+    return 0
+
+
 def cmd_purge(args) -> int:
     """Delete all run logs (*.jsonl directly in runs_dir); nothing else."""
     from .telemetry import prune_runs
@@ -855,6 +876,11 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default=None,
                     help="run file or runs directory (latest); default: runs_dir (~/.freefall/runs)")
     rp.set_defaults(func=cmd_replay)
+
+    st = sub.add_parser("stats", help="latency percentiles (p50/p95/p99) and token totals across recorded runs")
+    st.add_argument("runs", nargs="?", default=None, help="run file or runs directory; default: runs_dir")
+    st.add_argument("--last", type=int, default=0, metavar="N", help="only the N newest runs")
+    st.set_defaults(func=cmd_stats)
 
     pg = sub.add_parser("purge", help="delete every recorded run log in runs_dir (~/.freefall/runs)")
     pg.add_argument("--yes", action="store_true", help="do not ask first")
