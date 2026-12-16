@@ -52,6 +52,11 @@ def stale(cmd, frame, latest, now):
     return pixels(frame) != pixels(latest)
 
 
+async def changed_after_seq(ring, seq, timeout):
+    """A changed frame newer than frame `seq`, or None after `timeout` s."""
+    return await ring.wait_for(lambda f: f.changed and f.seq > seq, timeout)
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -194,7 +199,7 @@ class WireSink(Executor):
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         await s.label("Working")
-        sent = s.clock.now()  # a change from the action can arrive before its acknowledgement
+        sent = s.ring.seq  # a change from the action can arrive before its acknowledgement
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             error = (reply or {}).get("error") or "no acknowledgement"
@@ -222,9 +227,10 @@ class WireSink(Executor):
         if (s.mode != "background" or via not in bgverify.VERIFY_VIA or not getattr(cfg, "bg_verify", True)
                 or s.ring.newest() is None):
             return "ok", None
-        since = s.clock.now() if sent is None else sent
+        # By frame sequence, not clock time (Windows' clock ticks in ~15 ms steps).
+        since = s.ring.seq if sent is None else sent
         wait = float(getattr(cfg, "bg_verify_s", 0.8))
-        if await s.ring.wait_change_after(since, wait):
+        if await changed_after_seq(s.ring, since, wait):
             return "ok", None
         if not bgverify.retry_allowed(getattr(s, "last_verdict", None), getattr(s, "last_gate", None), cmd, reply):
             # Never repeated: it may have worked without a visible change.
@@ -242,11 +248,11 @@ class WireSink(Executor):
         # The original frame binding stays: the client maps the point with it
         # and refuses the retry as stale when the app moved since.
         retry = dict(item, cmd_id=s.cmd_id, events_only=True)
-        resent = s.clock.now()
+        resent = s.ring.seq
         again = await s.request(s.cmd_id, "computer.commands", 30, cmds=[retry])
         if not again or again.get("ok") is not True:
             return "error", (again or {}).get("error") or "no acknowledgement"
-        if await s.ring.wait_change_after(resent, wait):
+        if await changed_after_seq(s.ring, resent, wait):
             return "retried_ok", None
         return "no_change", None
 
