@@ -304,6 +304,8 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
 
+Config files (`~/.config/freefall/config.toml`, `./freefall.toml`) may start with `config_version = 1`. A file from an older Freefall loads as it is: settings that later versions rename are moved over in memory, and unknown settings are named in a warning instead of being ignored silently.
+
 ### Run it fully local
 
 Everything the default setup sends to a cloud service has a local stand-in except Live mode:

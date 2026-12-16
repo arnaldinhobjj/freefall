@@ -774,3 +774,29 @@ def test_repeat_refusal_does_not_stop_the_session(monkeypatch):
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
+
+
+def test_stale_check_sees_a_change_at_the_target_only():
+    # stale() decodes at reduced scale: a change at the click point still
+    # counts, a change elsewhere does not.
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    from freefall.capture.ring import Frame
+    from freefall.server.dispatch import stale
+
+    def jpeg(box=None):
+        im = Image.new("RGB", (640, 400), "white")
+        if box:
+            ImageDraw.Draw(im).rectangle(box, fill="black")
+        buf = BytesIO()
+        im.save(buf, "JPEG", quality=90)
+        return buf.getvalue()
+
+    old = Frame(jpeg(), 640, 400, 0.0, display=1)
+    at_target = Frame(jpeg((95, 95, 110, 110)), 640, 400, 5.0, display=1)
+    elsewhere = Frame(jpeg((500, 300, 560, 360)), 640, 400, 5.0, display=1)
+    click = parse_line("click 100 100", width=640, height=400)
+    assert stale(click, old, at_target, now=5.0)
+    assert not stale(click, old, elsewhere, now=5.0)

@@ -308,8 +308,36 @@ def _checked(key: str, current: Any, value: Any) -> Any:
     return value
 
 
-def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None) -> None:
+# Config files carry `config_version`; files written before it existed are
+# version 0. Each MIGRATIONS[n] turns a version-n table into version n+1
+# (renamed or reshaped keys) in memory, so an old file keeps working after an
+# upgrade without Freefall rewriting it.
+CONFIG_VERSION = 1
+MIGRATIONS: dict[int, Any] = {
+    0: lambda data: data,  # version 0 -> 1: no key changed; only the version is new
+}
+
+
+def migrate(data: dict[str, Any], source: str = "config") -> dict[str, Any]:
+    """`data` (one config file's table) brought to CONFIG_VERSION."""
+    data = dict(data)
+    raw = data.pop("config_version", 0)
+    if not isinstance(raw, int) or isinstance(raw, bool) or raw < 0:
+        raise ValueError(f"config_version must be a whole number, got {raw!r}")
+    if raw > CONFIG_VERSION:
+        log.warning("%s has config_version %d, newer than this Freefall (%d): unknown settings are ignored",
+                    source, raw, CONFIG_VERSION)
+        return data
+    for v in range(raw, CONFIG_VERSION):
+        data = MIGRATIONS[v](data)
+    return data
+
+
+def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, source: str = "") -> None:
     names = {f.name for f in fields(cfg)}
+    unknown = sorted(k for k in data if k.replace("-", "_") not in names | {"keys", "config_version"})
+    if unknown and source:
+        log.warning("%s: unknown setting(s) ignored: %s", source, ", ".join(unknown))
     for key, value in data.items():
         key = key.replace("-", "_")
         if explicit is not None:
@@ -383,9 +411,10 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         try:
             with p.open("rb") as fh:
                 data = tomllib.load(fh)
+            data = migrate(data, str(p))
             if path is None and p == CWD_CONFIG:
                 data = _untrusted(data)
-            _apply(cfg, data, explicit)
+            _apply(cfg, data, explicit, source=str(p))
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc

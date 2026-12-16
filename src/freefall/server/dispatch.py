@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import math
 import uuid
 from io import BytesIO
 
@@ -46,8 +47,12 @@ def stale(cmd, frame, latest, now):
     box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
 
     def pixels(f):
+        # Decode at 1/4 scale (JPEG DCT scaling, 16x fewer pixels) and
+        # compare the box there: enough to see the target move or change.
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            im.draft("RGB", (max(1, f.width // 4), max(1, f.height // 4)))
+            sx, sy = im.size[0] / f.width, im.size[1] / f.height
+            return im.crop((int(box[0] * sx), int(box[1] * sy), math.ceil(box[2] * sx), math.ceil(box[3] * sy))).tobytes()
 
     return pixels(frame) != pixels(latest)
 

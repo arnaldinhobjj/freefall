@@ -204,6 +204,7 @@ class Brain:
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
+        self._ground_task: asyncio.Future | None = None  # the decider's 'this/that' pick, off the critical path
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
@@ -277,7 +278,12 @@ class Brain:
 
     # --------------------------------------------------------------- grounding
     async def ground_target(self, utterance: str, frame: Frame) -> None:
-        """Resolve 'this/that' to an AX element near the cursor via `target`."""
+        """Resolve 'this/that' to an AX element near the cursor via `target`.
+
+        Never holds up the planner: the elements under the cursor go into the
+        first turn's hints at once, and the decider's pick runs alongside the
+        planner (`_ground_task`), reaching the planner as a hint on the next
+        turn."""
         if not DEICTIC.search(utterance) or not self.ax_chain or not self.cursor or frame.display is None:
             return
         try:
@@ -295,6 +301,11 @@ class Brain:
             if labels:
                 self.hints.append(f"Element under the cursor: {labels[0][0]}")
             return
+        self.hints.append("Elements under the cursor, innermost first (\"this\" or \"that\" is most likely one of "
+                          "them): " + "; ".join(lbl for lbl, _ in labels[:6]))
+        self._ground_task = asyncio.ensure_future(self._ground_pick(utterance, frame, labels))
+
+    async def _ground_pick(self, utterance: str, frame: Frame, labels: list) -> None:
         answers = await self._decide(
             [dq.target([l for l, _ in labels])], text=f"User said: {utterance}", images=[frame]
         )
@@ -985,6 +996,9 @@ class Brain:
             if released:
                 self.print(f"released held input: {' '.join(e.describe() for e in released)}")
             raise
+        finally:
+            if self._ground_task is not None and not self._ground_task.done():
+                self._ground_task.cancel()  # a pick that came too late is no use to a finished run
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
