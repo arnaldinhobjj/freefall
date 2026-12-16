@@ -87,6 +87,8 @@ class WireGate(SafetyGate):
             full_access=getattr(session, "permissions", None) == "full_access",
             created=getattr(session, "created_paths", None),
             local_files=getattr(session, "same_machine", False),
+            blocked_apps=getattr(cfg, "blocked_apps", None),
+            allowed_apps=getattr(cfg, "allowed_apps", None),
         )
 
         self.held = session.held

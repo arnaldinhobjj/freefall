@@ -119,3 +119,23 @@ def test_app_rules_run_again_in_command_order():
     assert gate.ordered_verdict(c, v).action == "confirm"
     front[0] = "1Password"
     assert gate.ordered_verdict(c, v).action == "deny"
+
+
+def test_your_blocked_and_allowed_apps():
+    gate = SafetyGate(None, frontmost=lambda: "Slack", blocked_apps=["Slack.app"])
+    assert gate.rule_check(cmd("click 10 10")).reason == "app is on your blocked list"
+    assert gate.rule_check(cmd("scroll 10 10 0 3")) is None  # looking is fine
+    assert gate.rule_check(cmd('open "Mail"')) is None  # switching away is fine
+    gate = SafetyGate(None, frontmost=lambda: "Safari", allowed_apps=["Mail", "Notes"])
+    assert gate.rule_check(cmd('type "hi"')).reason == "app is not on your allowed list"
+    gate = SafetyGate(None, frontmost=lambda: "mail", allowed_apps=["Mail", "Notes"])
+    assert gate.rule_check(cmd('type "hi"')) is None
+
+
+def test_app_lists_from_config(tmp_path):
+    from freefall.config import load_config
+
+    p = tmp_path / "c.toml"
+    p.write_text('blocked_apps = ["Slack"]\nallowed_apps = ["Mail"]\n')
+    cfg = load_config(p)
+    assert cfg.blocked_apps == ["Slack"] and cfg.allowed_apps == ["Mail"]

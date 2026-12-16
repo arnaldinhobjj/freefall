@@ -521,7 +521,8 @@ async def _run_async(args, cfg: Config) -> int:
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
                       remote=cfg.risk_remote,
                       confirm=terminal_confirm, live=live,
-                      confirmations=cfg.confirmations and not getattr(args, "no_confirm", False))
+                      confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
+                      blocked_apps=cfg.blocked_apps, allowed_apps=cfg.allowed_apps)
     tasks = TaskStore(":memory:" if cfg.zero_retention else Path(cfg.data_dir) / "tasks.sqlite",
                       session=tele.session_id)
     from .act.ax import element_chain

@@ -127,6 +127,10 @@ class Config:
     ring_size: int = 8
     display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)
     exclude_bundle_ids: list[str] = field(default_factory=list)
+    # Apps by name ("Mail", "Slack"): Freefall never clicks, types or presses
+    # keys in a blocked app, and with allowed_apps set, in no other app.
+    blocked_apps: list[str] = field(default_factory=list)
+    allowed_apps: list[str] = field(default_factory=list)
 
     # brain
     max_turns: int = 6

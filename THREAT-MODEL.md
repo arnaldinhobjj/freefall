@@ -58,5 +58,5 @@ Boundaries, from most to least trusted:
   exists only as pixels (images, canvas, video).
 - The Rust brain port does not have the injection tripwire, the repeat
   breaker, the confirmation cooldown, the Background target check or the
-  in-order app recheck, or the symlink check on deleting files the AI made
+  in-order app recheck, your blocked and allowed app lists, or the symlink check on deleting files the AI made
   yet.
