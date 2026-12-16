@@ -223,7 +223,7 @@ def is_system_path(path: str) -> bool:
     if p == home:
         return True
     if not p.startswith(home + os.sep):
-        return not p.startswith(("/tmp/", "/private/tmp/"))
+        return not p.startswith(("/tmp/", "/private/tmp/"))  # noqa: S108 (a path check, no file is made)
     rel = p[len(home) + 1:]
     # Mac disks ignore case by default, so ~/library is ~/Library: compare
     # without case everywhere (on Linux this only protects a little more).

@@ -117,7 +117,7 @@ def normalize_gemini_key(raw: str) -> str | None:
     token = raw.strip().lower()
     if not token:
         return None
-    if token == "delete":
+    if token == "delete":  # noqa: S105 (a key name, not a secret)
         # X11 / Playwright `Delete` is forward delete; macOS Backspace is `BackSpace`.
         return "forwarddelete"
     token = _GEMINI_KEY_ALIASES.get(token, token)

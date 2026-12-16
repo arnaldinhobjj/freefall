@@ -187,7 +187,7 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-TOKEN_ENV = "FREEFALL_BRAIN_TOKEN"
+TOKEN_ENV = "FREEFALL_BRAIN_TOKEN"  # noqa: S105 (an env var name)
 NONCE_HEADER = "X-Freefall-Nonce"
 PROOF_HEADER = "X-Freefall-Proof"
 

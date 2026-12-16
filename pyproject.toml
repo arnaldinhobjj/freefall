@@ -96,10 +96,15 @@ line-length = 120
 
 [tool.ruff.lint]
 # Real bugs first (undefined names, unused code, bugbear, async pitfalls),
-# then modern syntax for Python 3.11. Widened step by step: SIM and the rest
-# of RUF are next.
-select = ["F", "B", "ASYNC", "UP", "RUF006", "RUF021", "RUF100"]
+# then modern syntax for Python 3.11, then security checks (S, bandit's
+# rules). Widened step by step: SIM and the rest of RUF are next.
+select = ["F", "B", "ASYNC", "UP", "S", "RUF006", "RUF021", "RUF100"]
 ignore = [
+  "S101",      # asserts here only narrow types for mypy; no check depends on them
+  "S110",      # try/except/pass: best-effort cleanup and probes, each commented
+  "S112",      # try/except/continue: same, in loops over files and endpoints
+  "S603",      # subprocess: fixed argument lists, never a shell
+  "S607",      # subprocess: tools looked up on PATH on purpose (git, codex, screencapture)
   "B905",      # zip(strict=) would change behaviour; opt in where lengths must match
   "ASYNC109",  # a timeout= parameter is this code's convention (asyncio.timeout inside)
   "ASYNC110",  # short sleep loops poll outside state (user idle time, the frame gap)
@@ -107,7 +112,9 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"src/freefall/bench_live.py" = ["ASYNC221"]  # the benchmark runs helper processes and waits on purpose
+"src/freefall/bench_live.py" = ["ASYNC221"]
+"tests/**" = ["S"]  # fake keys, asserts and temp paths are what tests are made of
+"scripts/**" = ["S"]  # the benchmark runs helper processes and waits on purpose
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["freefall.point.wire.Rect"]
