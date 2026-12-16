@@ -415,3 +415,13 @@ def test_a_dialog_opening_mid_stream_skips_the_rest_of_the_turn():
     assert len(clicks(backend)) == 1
     assert any("a window opened" in f for f in brain.feedback) or any(
         "a window opened" in m.content for c in provider.calls for m in c["messages"])
+
+
+def test_the_same_failure_twice_tells_the_planner_to_stop_that_strategy():
+    brain, *_ = make(['done "x"\n'])
+    from freefall.commands import parse_line
+    cmd = parse_line("click 10 10")
+    assert brain._dead_end(cmd, "stale_target") == ""
+    hint = brain._dead_end(cmd, "stale_target")
+    assert "2 times" in hint and "do not repeat" in hint and "#N" in hint
+    assert brain._dead_end(cmd, "no acknowledgement") == ""  # another reason starts its own count

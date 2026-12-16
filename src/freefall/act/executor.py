@@ -26,6 +26,11 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     note: str | None = None  # not an error: feedback for the planner (e.g. an unverified press)
+    # How it ran, for the run log: tier (how the client acted: ax_press,
+    # events, ...), outcome, verified (True: a change was seen; None: not
+    # checked), latency_ms (send to acknowledgement), fallback (why another
+    # tier ran).
+    exec: dict = field(default_factory=dict)
 
 
 class Executor:

@@ -92,6 +92,18 @@ class BrainConfig:
     redact_pii: bool = False
 
 
+# What to try instead when the same kind of step keeps failing (_dead_end).
+DEAD_END_HINTS = {
+    "el_press": "click the element's position instead, or use the keyboard",
+    "el_type": "click the field, then type",
+    "el_focus": "click the field instead",
+    "click": "use the element by #N, a keyboard shortcut or a menu",
+    "type": "click the field first, or paste it",
+    "press": "use the menu bar or click the control instead",
+    "open": "check the exact app or folder name, or open it from the Dock or Finder",
+}
+
+
 # `wait idle`: no new frame for this long means the screen settled (the
 # client sends frames only when something changed).
 WAIT_IDLE_S = 0.4
@@ -231,6 +243,7 @@ class Brain:
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self._failures: dict[tuple[str, str], int] = {}  # (verb, error) -> times this task
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self._user_acted = False  # guide coaching: the screen changed while waiting
         self._shown_t: float | None = None  # guide coaching: when this turn first showed a step
@@ -457,6 +470,8 @@ class Brain:
             self._finish_timing(timing)
             return
         res = await self.executor.execute(cmd, frame)
+        if res.exec:
+            timing.extra["exec"] = res.exec
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
@@ -474,10 +489,20 @@ class Brain:
             not_run = getattr(self.gate, "not_run", None)
             if res.error == "stale_target" and not_run is not None:
                 not_run(cmd)  # refused before sending: the plan state stays as it was
-            self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+            self.feedback.append(f"{cmd.as_written} failed: {res.error}{self._dead_end(cmd, res.error)}")
         elif getattr(res, "note", None):
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         self._finish_timing(timing)
+
+    def _dead_end(self, cmd: Command, error: str) -> str:
+        """The same verb failing the same way again this run: tell the planner
+        to stop retrying that strategy (a hint appended to the failure)."""
+        key = (cmd.verb, error.split(":")[0][:60])
+        self._failures[key] = n = self._failures.get(key, 0) + 1
+        if n < 2:
+            return ""
+        alt = DEAD_END_HINTS.get(cmd.verb, "try another way to reach the goal")
+        return f" (failed this way {n} times this task: do not repeat it; {alt})"
 
     async def _wait_until(self, cmd: Command) -> str:
         """`wait idle|window|for "Name"`: poll what the client already sends

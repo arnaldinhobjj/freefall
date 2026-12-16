@@ -261,3 +261,33 @@ def test_stats_follow_the_file_and_skip_unknown_apps(tmp_path):
     assert set(BackgroundStats(path).data) == {"Notes"}
     a.record(None, "ok", via="ax-press")
     assert set(BackgroundStats(path).data) == {"Notes"}
+
+
+def exec_records(tmp_path):
+    out = []
+    for p in sorted(tmp_path.rglob("*.jsonl")):
+        for line in p.read_text().splitlines():
+            rec = json.loads(line)
+            ex = (rec.get("extra") or {}).get("exec")
+            if ex:
+                out.append(ex)
+    return out
+
+
+def test_each_step_logs_how_it_ran(tmp_path):
+    async def run():
+        async with client(tmp_path, log_sessions=True, runs_dir=str(tmp_path / "runs")) as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=["press #2"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[ack(c, title="Search")])
+            r = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[ack(r, via="pid-events")])
+            await asyncio.sleep(0.05)
+            await ws.send(frame(18, "red"))
+            await work
+    asyncio.run(run())
+    ex = exec_records(tmp_path)
+    assert ex, "no exec record in the run log"
+    e = ex[-1]
+    assert e["tier"] == "ax-press" and e["outcome"] == "retried_ok" and e["verified"] is True
+    assert "retried as events" in e["fallback"] and e["latency_ms"] >= 0
