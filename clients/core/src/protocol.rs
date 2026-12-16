@@ -310,6 +310,10 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// Background retry without the accessibility action. This client has
+    /// no AX path, so it always posts events and only accepts the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events_only: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

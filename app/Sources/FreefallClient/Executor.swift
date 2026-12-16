@@ -589,7 +589,7 @@ public final class Executor {
         case .pressElement:
             if node.isText {
                 if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
-            } else if node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
+            } else if preferAX, node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center)
             }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
@@ -638,6 +638,17 @@ public final class Executor {
         preferAX = false
         defer { preferAX = prevPreferAX }
         return execute(.type(text: text), mapping: mapping)  // keys to the focused field
+    }
+
+    /// Run `body` with the AX path off when `eventsOnly` (a background retry
+    /// after an AX press changed nothing): clicks and keys then go to the
+    /// target's process as events. Call on the executor's queue.
+    public func run<T>(eventsOnly: Bool, _ body: () -> T) -> T {
+        guard eventsOnly else { return body() }
+        let prev = preferAX
+        preferAX = false
+        defer { preferAX = prev }
+        return body()
     }
 
     func waitFrontmost(_ pid: pid_t) -> Bool {

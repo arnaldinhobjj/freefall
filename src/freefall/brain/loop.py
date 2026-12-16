@@ -422,6 +422,8 @@ class Brain:
             if res.error == "stale_target" and not_run is not None:
                 not_run(cmd)  # refused before sending: the plan state stays as it was
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+        elif getattr(res, "note", None):
+            self.feedback.append(f"{cmd.as_written}: {res.note}")
         self._finish_timing(timing)
 
     async def _point(self, cmd: Command, timing: ActionTiming, frame: Frame) -> None:

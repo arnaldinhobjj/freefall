@@ -685,6 +685,31 @@ def cmd_run(args) -> int:
 
 
 # ---------------------------------------------------------------------- replay
+def cmd_bg_stats(args) -> int:
+    """Background mode success per app, from data_dir/background-stats.json."""
+    import json
+
+    from .server.bgverify import STATS_FILE, BackgroundStats, table
+
+    try:
+        cfg = load_config(args.config)
+    except ConfigError:
+        cfg = Config()
+    path = Path(cfg.data_dir).expanduser() / STATS_FILE
+    stats = BackgroundStats(path)
+    if args.reset:
+        path.unlink(missing_ok=True)
+        print(f"cleared {path}")
+        return 0
+    if args.json:
+        print(json.dumps(stats.data, indent=1, sort_keys=True))
+        return 0
+    print(table(stats.data, min_actions=args.min_actions))
+    if getattr(cfg, "zero_retention", False):
+        print("(zero retention is on: nothing new is counted)")
+    return 0
+
+
 def cmd_replay(args) -> int:
     from .brain import timing_table
     from .clock import ActionTiming
@@ -845,6 +870,13 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default=None,
                     help="run file or runs directory (latest); default: runs_dir (~/.freefall/runs)")
     rp.set_defaults(func=cmd_replay)
+
+    bg = sub.add_parser("bg-stats", help="background mode success per app (counts only)")
+    bg.add_argument("--config", help="TOML config path")
+    bg.add_argument("--min-actions", type=int, default=1, help="hide apps with fewer actions")
+    bg.add_argument("--json", action="store_true", help="print the raw counts")
+    bg.add_argument("--reset", action="store_true", help="delete the counts")
+    bg.set_defaults(func=cmd_bg_stats)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, compare planner models (bench planners), "
                                      "or Live mode vs the planner (bench live)")
