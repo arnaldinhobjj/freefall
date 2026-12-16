@@ -289,10 +289,12 @@ def _checked(key: str, current: Any, value: Any) -> Any:
     return value
 
 
-def _apply(cfg: Config, data: dict[str, Any]) -> None:
+def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None) -> None:
     names = {f.name for f in fields(cfg)}
     for key, value in data.items():
         key = key.replace("-", "_")
+        if explicit is not None:
+            explicit.add(key)
         if key == "keys" and isinstance(value, dict):
             for vendor, env_name in value.items():
                 cfg.set_key_env(vendor, str(env_name))
@@ -335,21 +337,26 @@ LATENCY_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
-def apply_latency(cfg: Config) -> Config:
-    """Apply cfg.latency's preset to the settings still at their defaults."""
+def apply_latency(cfg: Config, explicit: set[str] | None = None) -> Config:
+    """Apply cfg.latency's preset to the settings nobody set. `explicit`
+    names the settings a file, the environment or a flag gave (even when
+    the value equals the default); without it, a setting counts as unset
+    while it still holds its default."""
     preset = LATENCY_PRESETS.get(cfg.latency.strip().lower())
     if preset is None:
         raise ConfigError(f"latency must be one of {', '.join(LATENCY_PRESETS)}, got {cfg.latency!r}")
     cfg.latency = cfg.latency.strip().lower()
     defaults = Config()
     for key, value in preset.items():
-        if getattr(cfg, key) == getattr(defaults, key):
+        unset = key not in explicit if explicit is not None else getattr(cfg, key) == getattr(defaults, key)
+        if unset:
             setattr(cfg, key, value)
     return cfg
 
 
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     cfg = Config()
+    explicit: set[str] = set()
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
         if path is None and not p.is_file():
@@ -359,7 +366,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
                 data = tomllib.load(fh)
             if path is None and p == CWD_CONFIG:
                 data = _untrusted(data)
-            _apply(cfg, data)
+            _apply(cfg, data, explicit)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
@@ -367,12 +374,14 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
+            explicit.add(f.name)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
+            explicit.add(name)
     if overrides:
-        _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
-    return apply_latency(cfg)
+        _apply(cfg, {k: v for k, v in overrides.items() if v is not None}, explicit)
+    return apply_latency(cfg, explicit)
 
 
 def split_spec(spec: str) -> tuple[str, str]:

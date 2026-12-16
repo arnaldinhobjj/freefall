@@ -87,3 +87,35 @@ def test_frontmost_errors_do_not_break_the_gate():
         raise RuntimeError("client gone")
     gate = SafetyGate(None, frontmost=broken)
     assert gate.rule_check(cmd("click 10 10")) is None
+
+
+def test_activation_keys_and_copy_count_as_acting_for_app_rules():
+    # space presses a focused control; cmd+c copies a password: neither is
+    # navigation, whatever the risk check's own shortcut list says.
+    assert verdict("press space", "System Settings").action == "confirm"
+    assert verdict("press cmd+c", "1Password").action == "deny"
+    for line in ("press tab", "press shift+tab", "press escape"):
+        assert verdict(line, "1Password").action == "allow", line
+
+
+def test_app_rules_cover_the_background_target_app():
+    # Private capture reports no front app while Background input goes to
+    # the target: the target is still checked.
+    gate = SafetyGate(None, frontmost=lambda: None)
+    gate.target_app = lambda: "Bitwarden"
+    assert gate.rule_check(cmd("click 10 10")).reason == "password manager in front"
+    gate.target_app = lambda: "System Settings"
+    assert gate.rule_check(cmd("click 10 10")).action == "confirm"
+
+
+def test_app_rules_run_again_in_command_order():
+    # Assessed while Safari was in front, dispatched after Settings came up.
+    front = ["Safari"]
+    gate = SafetyGate(None, frontmost=lambda: front[0])
+    c = cmd("press return")
+    v = asyncio.run(gate.assess(c))
+    assert v.action == "allow"
+    front[0] = "System Settings"
+    assert gate.ordered_verdict(c, v).action == "confirm"
+    front[0] = "1Password"
+    assert gate.ordered_verdict(c, v).action == "deny"

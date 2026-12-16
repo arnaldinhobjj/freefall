@@ -699,6 +699,27 @@ def _captured(fn, *a) -> str:
     return buf.getvalue()
 
 
+def _no_url_userinfo(value):
+    """Copy of `value` with any user:password@ taken out of URL strings.
+    redact() only knows configured key values, and a base URL can carry
+    its own credentials (load_config keeps them; providers refuse them)."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    if isinstance(value, dict):
+        return {k: _no_url_userinfo(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_no_url_userinfo(v) for v in value]
+    if isinstance(value, str) and "@" in value and "://" in value:
+        try:
+            parts = urlsplit(value)
+        except ValueError:
+            return "[unparsable URL removed]"
+        if "@" in parts.netloc:
+            host = parts.netloc.rsplit("@", 1)[1]
+            return urlunsplit(parts._replace(netloc="[credentials removed]@" + host))
+    return value
+
+
 def cmd_diagnostics(args) -> int:
     """Zip what a maintainer needs to reproduce a problem. Every file is run
     through redact(); run logs are listed by name and size, never copied."""
@@ -725,7 +746,7 @@ def cmd_diagnostics(args) -> int:
             versions.append(f"{pkg} not installed")
     files = {
         "versions.txt": "\n".join(versions) + "\n",
-        "config.json": cfg_note + json.dumps(dataclasses.asdict(cfg), indent=2, default=str),
+        "config.json": cfg_note + json.dumps(_no_url_userinfo(dataclasses.asdict(cfg)), indent=2, default=str),
         "doctor.txt": _captured(cmd_doctor, build_parser().parse_args(["doctor"])),
         "runs.txt": "".join(f"{p.name}\t{p.stat().st_size} bytes\n" for p in logs) or "no run logs\n",
     }
@@ -765,14 +786,14 @@ def cmd_stats(args) -> int:
 
 
 def cmd_purge(args) -> int:
-    """Delete all run logs (*.jsonl directly in runs_dir); nothing else."""
-    from .telemetry import prune_runs
+    """Delete all run logs (Freefall's *.jsonl directly in runs_dir); nothing else."""
+    from .telemetry import prune_runs, run_logs
 
     try:
         d = Path(load_config().runs_dir).expanduser()
     except ConfigError:
         d = Path(Config().runs_dir)
-    logs = [p for p in d.glob("*.jsonl") if p.is_file() and not p.is_symlink()] if d.is_dir() else []
+    logs = run_logs(d) if d.is_dir() else []
     if not logs:
         print(f"no run logs in {d}")
         return 0

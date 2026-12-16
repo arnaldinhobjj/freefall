@@ -82,23 +82,54 @@ def private_dirs(d: Path) -> None:
         p.mkdir(mode=0o700, exist_ok=True)
 
 
+def is_run_log(p: Path) -> bool:
+    """True when `p` looks like a log Freefall wrote: empty (a run that
+    ended before its first event) or a first line that is a JSON object with
+    "t" and "type". Pruning and `freefall purge` delete only these, so a
+    runs_dir pointed at other data (say by a checkout's freefall.toml)
+    loses nothing else."""
+    try:
+        with p.open("rb") as fh:
+            first = fh.readline(65536)
+    except OSError:
+        return False
+    if not first.strip():
+        return True
+    try:
+        rec = json.loads(first)
+    except ValueError:
+        return False
+    return isinstance(rec, dict) and "t" in rec and "type" in rec
+
+
+def run_logs(d: Path) -> list[Path]:
+    """Run logs directly in `d` (regular files, no symlinks), newest first."""
+    logs = []
+    for entry in d.glob("*.jsonl"):
+        try:
+            if entry.is_file() and not entry.is_symlink() and is_run_log(entry):
+                logs.append((entry.stat().st_mtime, entry))
+        except OSError:
+            continue
+    logs.sort(reverse=True)
+    return [p for _, p in logs]
+
+
 def prune_runs(d: Path, keep_days: float, keep_files: int, now: float | None = None, *,
                everything: bool = False) -> list[Path]:
     """Delete run logs older than `keep_days`, then the oldest beyond
     `keep_files` (0 turns either rule off); `everything` deletes them all
-    (`freefall purge`). Only `*.jsonl` files directly in `d` are touched.
-    Returns what was deleted."""
+    (`freefall purge`). Only run logs (`is_run_log`) directly in `d` are
+    touched. Returns what was deleted."""
     now = time.time() if now is None else now
-    logs = []
-    for entry in d.glob("*.jsonl"):
+    doomed = []
+    for i, p in enumerate(run_logs(d)):  # newest first
         try:
-            if entry.is_file() and not entry.is_symlink():
-                logs.append((entry.stat().st_mtime, entry))
+            mtime = p.stat().st_mtime
         except OSError:
             continue
-    logs.sort(reverse=True)  # newest first
-    doomed = [p for i, (mtime, p) in enumerate(logs)
-              if everything or (keep_days > 0 and now - mtime > keep_days * 86400) or (keep_files > 0 and i >= keep_files)]
+        if everything or (keep_days > 0 and now - mtime > keep_days * 86400) or (keep_files > 0 and i >= keep_files):
+            doomed.append(p)
     deleted = []
     for p in doomed:
         try:

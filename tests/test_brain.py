@@ -320,3 +320,24 @@ def test_other_actions_reset_the_repeat_count_and_zero_turns_it_off():
     brain, _, backend, _ = make("click 10 10\n" * 6 + 'done "ok"\n', max_repeats=0)
     asyncio.run(brain.run("test"))
     assert [e.kind for e in backend.posted].count("mouse_down") == 6
+
+
+def test_press_number_repeat_compares_the_element_not_the_number():
+    # Each frame's table is numbered afresh: #1 on the next dialog page is
+    # another button, so it does not count as the same click.
+    from freefall.commands import Command
+    from freefall.elements import ElementTable
+
+    brain, _, _, _ = make('done "ok"\n', max_repeats=2)
+
+    def table(name):
+        return ElementTable("t", 1, 100, 100, {1: {"role": "AXButton", "title": name, "x": 10, "y": 10, "w": 20,
+                                                   "h": 10}})
+
+    press = Command("el_press", {"el": 1, "table": "t"}, "press #1", 0)
+    for name in ("Next", "Continue", "Install", "Agree"):
+        brain.table = table(name)
+        assert brain._repeat_check(press) == "", name
+    brain.table = table("Agree")
+    assert brain._repeat_check(press) == ""
+    assert brain._repeat_check(press) == "same click 3 times in a row"

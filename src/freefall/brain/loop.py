@@ -22,7 +22,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
     GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, element_name,
-    parse_line, quote,
+    element_role, parse_line, quote,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
@@ -189,6 +189,8 @@ class Brain:
         self.gate = gate
         if gate is not None and getattr(gate, "frontmost", None) is None:
             gate.frontmost = self.frontmost_app  # terminal rule (safety/gate.py)
+        if gate is not None and getattr(gate, "target_app", None) is None and hasattr(gate, "target_app"):
+            gate.target_app = self.target_app  # app rules see where Background input goes
         self.clock = clock
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
@@ -402,6 +404,8 @@ class Brain:
             # Refused before the gate, so the user is never asked about it.
             assessment.cancel()
             verdict = Verdict("deny", repeat)
+            # Not a safety denial: the planner gets the feedback and another try.
+            timing.extra["recoverable"] = True
             self.feedback.append(f"{cmd.as_written} was refused: it already ran {self.cfg.max_repeats} times in a row "
                                  "without the task moving on. Try another way, or say what is blocking you.")
             self._log("repeat_blocked", raw=cmd.raw, repeats=self._repeats)
@@ -452,6 +456,12 @@ class Brain:
             self._last_act, self._repeats = "", 0
             return ""
         key = cmd.as_written
+        if cmd.verb == "el_press":
+            # Tables are numbered afresh each frame: #1 on the next screen of a
+            # dialog is another button. Compare what the number points at.
+            el = self.table.get(cmd.args["el"]) if self.table is not None else None
+            if el is not None:
+                key = "el_press " + repr((element_role(el), element_name(el), el.get("x"), el.get("y")))
         self._repeats = self._repeats + 1 if key == self._last_act else 1
         self._last_act = key
         if self._repeats > self.cfg.max_repeats:
@@ -900,6 +910,10 @@ class Brain:
 
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
+        return None
+
+    def target_app(self) -> str | None:
+        """The app this session's input goes to, when it has one."""
         return None
 
     def _app_check(self) -> str | None:

@@ -34,3 +34,16 @@ def test_a_failing_section_does_not_stop_the_report(tmp_path, monkeypatch):
     with zipfile.ZipFile(out) as z:
         assert "RuntimeError: no displays" in z.read("doctor.txt").decode()
         assert z.read("runs.txt").decode() == "no run logs\n"
+
+
+def test_diagnostics_drops_credentials_in_base_urls(tmp_path, monkeypatch):
+    cfg = Config(runs_dir=str(tmp_path / "none"))
+    cfg.base_urls["openai"] = "https://someone:fake-value-for-url-test@proxy.example.invalid/v1"
+    monkeypatch.setattr(cli, "load_config", lambda: cfg)
+    monkeypatch.setattr(cli, "cmd_doctor", lambda args: print("ok"))
+    out = tmp_path / "d.zip"
+    assert cli.main(["diagnostics", "-o", str(out)]) == 0
+    with zipfile.ZipFile(out) as z:
+        text = z.read("config.json").decode()
+    assert "fake-value-for-url-test" not in text and "someone" not in text
+    assert "[credentials removed]@proxy.example.invalid/v1" in text

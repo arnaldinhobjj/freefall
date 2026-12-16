@@ -161,6 +161,7 @@ pub fn is_sensitive_app(app: Option<&str>) -> bool {
 pub const WINDOWS_CONFIRM_COMBOS: &[&[&str]] = &[&["shift", "forwarddelete"]];
 /// Move to Trash, Empty Trash, delete immediately: deleting files.
 pub const CONFIRM_COMBOS: &[&[&str]] = &[&["cmd", "delete"], &["cmd", "shift", "delete"], &["cmd", "option", "delete"]];
+pub const APP_NAV_KEYS: &[&str] = &["up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"];
 pub const SAFE_KEYS: &[&str] = &["up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end", "space"];
 /// Navigation / clipboard / view combos that cannot send, delete or buy anything.
 pub const SAFE_COMBOS: &[&[&str]] = &[
@@ -631,8 +632,10 @@ impl SafetyGate {
         cmd.keys().into_iter().map(String::from).collect()
     }
 
-    /// Clicks, typing, key presses that are not plain navigation, and mouse
-    /// holds: the steps the app rules look at.
+    /// Clicks, typing, mouse holds and every key press except moving focus
+    /// (APP_NAV_KEYS, shift+tab): the steps the app rules look at. Unlike
+    /// SAFE_KEYS there is no space (it presses a focused button) and no
+    /// combos such as cmd+c (it copies a password).
     pub fn acts(&self, cmd: &Command) -> bool {
         if cmd.verb == "hold" {
             return cmd.str_arg("key") == "mouse";
@@ -643,9 +646,8 @@ impl SafetyGate {
         if cmd.verb == "press" {
             let raw = cmd.keys();
             let keys = set(raw.iter().copied());
-            let safe_keys = keys.iter().all(|k| SAFE_KEYS.contains(k));
-            let combos = if self.platform == Platform::Windows { WINDOWS_SAFE_COMBOS } else { SAFE_COMBOS };
-            return !(safe_keys || combos.iter().any(|c| equals(c, &keys)));
+            let nav = keys.iter().all(|k| APP_NAV_KEYS.contains(k));
+            return !(nav || equals(&["shift", "tab"], &keys));
         }
         true
     }

@@ -31,6 +31,14 @@ def test_explicit_settings_win_over_the_preset(tmp_path):
     assert cfg.max_edge == 1440 and cfg.jpeg_quality == 60
 
 
+def test_explicit_settings_equal_to_the_default_still_win(tmp_path, monkeypatch):
+    d = Config()
+    cfg = load(tmp_path, f'latency = "fast"\nmax_edge = {d.max_edge}')
+    assert cfg.max_edge == d.max_edge and cfg.jpeg_quality == 60
+    monkeypatch.setenv("FREEFALL_JPEG_QUALITY", str(d.jpeg_quality))
+    assert load(tmp_path, 'latency = "fast"').jpeg_quality == d.jpeg_quality
+
+
 def test_env_var_and_bad_values(tmp_path, monkeypatch):
     monkeypatch.setenv("FREEFALL_LATENCY", "fast")
     assert load(tmp_path, "").max_edge == 1024

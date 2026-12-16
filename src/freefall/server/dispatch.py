@@ -209,6 +209,10 @@ class SessionBrain(Brain):
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
 
+    def target_app(self):
+        s = self.executor.s
+        return s.target_app if isinstance(s.target_app, str) and not s.local else None
+
     async def _dispatch(self, cmd, timing, frame, assessment=None):
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
@@ -229,6 +233,12 @@ class SessionBrain(Brain):
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
         error = timing.extra.get("error")
+        if timing.extra.get("recoverable") and not error:
+            # The repeat breaker: refused without the gate, so close the
+            # safety step the client saw start, and keep the run going.
+            await s.emit("computer.safety.finished", cmd_id=s.cmd_id, outcome="block", risk=None,
+                         reason=timing.extra.get("reason", ""))
+            return
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
             self.interrupt("command rejected")

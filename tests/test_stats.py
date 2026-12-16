@@ -45,3 +45,14 @@ def test_stats_cli(tmp_path, monkeypatch, capsys):
     assert cli.main(["stats", "--last", "5"]) == 0
     out = capsys.readouterr().out
     assert "1 run(s)" in out and "total" in out
+
+
+def test_stats_skips_a_file_with_bad_timing_fields(tmp_path):
+    # Valid JSON, right event type, wrong field types: skip that file only.
+    d = tmp_path / "runs"
+    record_runs(d, 1)
+    (d / "odd.jsonl").write_text('{"t": 0, "type": "timing", "frame_t": "soon", "dispatched_t": 1.0}\n'
+                                 '{"t": 0, "type": "turn_done", "input_tokens": 5}\n')
+    spans, counts, notes = collect(run_files(d))
+    assert counts["runs"] == 1 and counts["input_tokens"] != 5
+    assert any("odd.jsonl" in n for n in notes)

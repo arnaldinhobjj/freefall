@@ -44,27 +44,43 @@ def collect(paths: Iterable[Path]) -> tuple[dict[str, list[float]], dict[str, in
         except (OSError, RunRecordError) as exc:
             notes.append(f"skipped {path.name}: {exc}")
             continue
+        # Tally each file on its own, so a record with odd field types
+        # skips that file (with a note) instead of the whole report.
+        f_spans: dict[str, list[float]] = {k: [] for k in spans}
+        f_counts = dict.fromkeys(counts, 0)
+        try:
+            for ev in events:
+                _tally(ev, fields, f_spans, f_counts)
+        except (TypeError, ValueError, ArithmeticError, AttributeError) as exc:
+            notes.append(f"skipped {path.name}: bad record ({type(exc).__name__}: {exc})")
+            continue
         counts["runs"] += 1
-        for ev in events:
-            kind = ev.get("type")
-            if kind == "timing":
-                counts["commands"] += 1
-                kw: dict[str, Any] = {k: ev[k] for k in fields if k in ev and k not in ("turn", "index", "command")}
-                t = ActionTiming(int(ev.get("turn") or 0), int(ev.get("index") or 0), str(ev.get("command") or ""), **kw)
-                for name, v in t.clocks().items():
-                    if v is not None and name in spans:
-                        spans[name].append(v)
-                risk = (ev.get("extra") or {}).get("risk_ms")
-                if isinstance(risk, (int, float)):
-                    spans["risk_check"].append(float(risk))
-            elif kind == "turn_done":
-                counts["turns"] += 1
-                if isinstance(ev.get("ttft_ms"), (int, float)):
-                    spans["ttft"].append(float(ev["ttft_ms"]))
-                for k in ("input_tokens", "output_tokens"):
-                    if isinstance(ev.get(k), int):
-                        counts[k] += ev[k]
+        for k, v in f_counts.items():
+            counts[k] += v
+        for k, vals in f_spans.items():
+            spans[k].extend(vals)
     return spans, counts, notes
+
+
+def _tally(ev: dict[str, Any], fields: Any, spans: dict[str, list[float]], counts: dict[str, int]) -> None:
+    kind = ev.get("type")
+    if kind == "timing":
+        counts["commands"] += 1
+        kw: dict[str, Any] = {k: ev[k] for k in fields if k in ev and k not in ("turn", "index", "command")}
+        t = ActionTiming(int(ev.get("turn") or 0), int(ev.get("index") or 0), str(ev.get("command") or ""), **kw)
+        for name, v in t.clocks().items():
+            if v is not None and name in spans:
+                spans[name].append(float(v))
+        risk = (ev.get("extra") or {}).get("risk_ms")
+        if isinstance(risk, (int, float)):
+            spans["risk_check"].append(float(risk))
+    elif kind == "turn_done":
+        counts["turns"] += 1
+        if isinstance(ev.get("ttft_ms"), (int, float)):
+            spans["ttft"].append(float(ev["ttft_ms"]))
+        for k in ("input_tokens", "output_tokens"):
+            if isinstance(ev.get(k), int):
+                counts[k] += ev[k]
 
 
 def _events(path: Path) -> Iterable[dict[str, Any]]:

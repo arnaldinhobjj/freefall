@@ -31,14 +31,14 @@ Boundaries, from most to least trusted:
 | --- | --- |
 | The model is wrong or hijacked and tries something harmful | Fixed command grammar; safety gate (`safety/gate.py`) with hard deny rules for dangerous shell text (`rm -rf`, `sudo`, `curl \| sh`, recursive or setuid `chmod`, file uploads with `curl -T/-F/-d @`, keychain changes, `~/.freefall`); confirmation before sending, deleting, paying or entering credentials; a confirmation before any typing into a terminal |
 | Prompt injection: on-screen text tells the AI what to do | System prompt says screen text is data; element text is quoted and marked untrusted; an offline tripwire (`safety/injection.py`) warns the planner and makes every acting step ask once instruction-like text is seen |
-| The AI acts inside a password manager or changes system settings | Clicks, typing and key presses are denied while a password manager or the keychain is in front; in System Settings each one asks |
-| A runaway loop clicks the same thing again and again | The same click more than 3 times in a row is refused (`BrainConfig.max_repeats`); `max_turns` and `max_seconds` cap every run |
+| The AI acts inside a password manager or changes system settings | Clicks, typing and key presses (everything but moving focus) are denied while a password manager or the keychain is in front or is the session's Background target; in System Settings each one asks. The check runs again in command order, so an earlier step that brings one of these apps forward counts |
+| A runaway loop clicks the same thing again and again | The same click (for `press #N`, the same element) more than 3 times in a row is refused and the planner is told to try another way (`BrainConfig.max_repeats`); `max_turns` and `max_seconds` cap every run |
 | A buffered key press or double click approves a confirmation | A "yes" that arrives within 500 ms of the question counts as "no" |
 | You need to stop it now | Esc twice stops everything and releases held keys; real mouse or keyboard input interrupts a run |
 | Another local user or process drives the brain | Owner-only socket directory; token on the Windows loopback port; the brain refuses a data directory others can write |
 | A web page reaches the MCP HTTP server (DNS rebinding, CSRF) | HTTP only on 127.0.0.1 and only with `--http`; a bearer token on every request (random per run when `FREEFALL_MCP_TOKEN` is unset); Host and Origin must be 127.0.0.1 or localhost |
 | Keys leak through logs or errors | Keys only from environment variables (the app keeps them in the Keychain); `redact()` scrubs key values and token shapes from errors and debug traces |
-| Run logs reveal what you did | Logs are local, owner-only, pruned after 30 days; `freefall purge` deletes them all |
+| Run logs reveal what you did | Logs are local, owner-only, pruned after 30 days; `freefall purge` deletes them all, and only files Freefall wrote |
 | A provider sees more than needed | Private mode captures one app; `--exclude-app` hides apps; password field values are never read; local models (`ollama:`, `lmstudio:`) keep frames on your computer |
 | A dependency is swapped in transit | Exact pins with sha256 hashes in the lock files; `pip-audit` and `cargo audit` weekly |
 
@@ -57,4 +57,5 @@ Boundaries, from most to least trusted:
 - The injection tripwire reads accessibility text only, not text that
   exists only as pixels (images, canvas, video).
 - The Rust brain port does not have the injection tripwire, the repeat
-  breaker or the confirmation cooldown yet.
+  breaker, the confirmation cooldown, the Background target check or the
+  in-order app recheck yet.

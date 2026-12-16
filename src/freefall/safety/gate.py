@@ -162,6 +162,11 @@ SAFE_COMBOS = [
 WINDOWS_SAFE_COMBOS = [
     {"control", key} for key in ("l", "t", "f", "c", "a", "z", "r", "tab", "=", "+", "-")
 ] + [{"shift", "tab"}, {"option", "tab"}, {"control", "shift", "tab"}, {"control", "shift", "t"}]
+# The app rules (password managers, settings, suspected injection) let only
+# these through: focus moves, nothing activates. Unlike SAFE_KEYS (the risk
+# check's shortcut) there is no space, and no combos besides shift+tab: space
+# presses a focused button, cmd+c copies a password.
+APP_NAV_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
@@ -344,6 +349,8 @@ class SafetyGate:
         # Name of the app in front, when the client reports one; the brain
         # wires its own frontmost_app here. None or "unknown": no terminal rule.
         self.frontmost = frontmost
+        # The session's target app, when it has one (the brain wires it).
+        self.target_app: Callable[[], str | None] | None = None
         self.held: set[str] = set()
         # Set by the brain when screen text reads like orders to the AI
         # (safety/injection.py): every acting step asks from then on.
@@ -367,17 +374,28 @@ class SafetyGate:
             return ""
 
     def acts(self, cmd: Command) -> bool:
-        """Clicks, typing, key presses that are not plain navigation, and
-        mouse holds: the steps the app rules below look at."""
+        """Clicks, typing, mouse holds and every key press except moving
+        focus (APP_NAV_KEYS, shift+tab): the steps the app rules look at."""
         if cmd.verb == "hold":
             return cmd.args.get("key") == "mouse"
         if cmd.verb not in CHECK_VERBS:
             return False
         if cmd.verb == "press":
             keys = set(cmd.args["keys"])
-            safe = WINDOWS_SAFE_COMBOS if sys.platform == "win32" else SAFE_COMBOS
-            return not (keys <= SAFE_KEYS or keys in safe)
+            return not (keys <= APP_NAV_KEYS or keys == {"shift", "tab"})
         return True
+
+    def input_apps(self) -> list[str]:
+        """The apps input can reach: the one in front and, when the session
+        has one, its target app (Background mode sends input there even while
+        another app is in front, and Private capture then reports no front
+        app at all)."""
+        apps = [self.front_app()]
+        try:
+            apps.append(app_name(self.target_app() if self.target_app else None))
+        except Exception:
+            pass
+        return [a for a in dict.fromkeys(apps) if a]
 
     def app_check(self, cmd: Command) -> Verdict | None:
         """Rules for the app in front: password managers are off limits,
@@ -386,12 +404,11 @@ class SafetyGate:
         every acting step asks."""
         if not self.acts(cmd):
             return None
-        app = self.front_app()
-        if app and cmd.verb != "open":
-            if is_sensitive_app(app):
-                return Verdict("deny", "password manager in front")
-            if app in SETTINGS_APPS:
-                return Verdict("confirm", "changes system settings")
+        apps = self.input_apps() if cmd.verb != "open" else []
+        if any(is_sensitive_app(a) for a in apps):
+            return Verdict("deny", "password manager in front")
+        if any(a in SETTINGS_APPS for a in apps):
+            return Verdict("confirm", "changes system settings")
         if self.suspicious:
             return Verdict("confirm", "screen text tried to instruct the AI")
         return None
@@ -535,6 +552,13 @@ class SafetyGate:
         # and buttons no longer need a confirmation (they are not
         # irreversible, and Esc twice releases them). With confirmations off,
         # nothing asks; deny rules still hold.
+        # The app rules run again here: an earlier command in the same batch
+        # may have brought a password manager or Settings to the front after
+        # this one was assessed.
+        if v.action != "deny":
+            app_rule = self.app_check(cmd)
+            if app_rule is not None and (app_rule.action == "deny" or v.action == "allow"):
+                v = Verdict(app_rule.action, app_rule.reason, v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and not self.confirmations:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
