@@ -51,10 +51,12 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    public func send(media: MediaFrame) {
+    /// `done` runs on the main queue once the socket has taken the frame (or failed).
+    public func send(media: MediaFrame, done: (() -> Void)? = nil) {
         sentFrames += 1
         task?.send(.data(media.encoded())) { [weak self] err in
             if let err { self?.closed("send failed: \(err.localizedDescription)") }
+            if let done { DispatchQueue.main.async(execute: done) }
         }
     }
 
