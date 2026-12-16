@@ -12,7 +12,8 @@ import asyncio
 import base64
 import json
 import ssl
-from typing import Any, AsyncIterator, Sequence
+from typing import Any
+from collections.abc import AsyncIterator, Sequence
 from urllib.parse import urlencode
 
 import certifi

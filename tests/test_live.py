@@ -47,7 +47,7 @@ def jpeg(w=1280, h=831):
 
 
 def test_match_ax_targets_and_ordinals():
-    get = lambda t: (match_ax(t, FIXTURE) or ({},))[0].get("id")  # noqa: E731
+    get = lambda t: (match_ax(t, FIXTURE) or ({},))[0].get("id")
     assert get("search field") == "search-field"
     assert get("the Search button") == "search-button"
     assert get("second result") == "result-2"
@@ -139,7 +139,7 @@ def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
         backend = OpenAIRealtimeBackend(api_key="k")
         backend.keep_images = limit
         backend._ws = AsyncMock()
-        agent = LiveAgent(session, backend, None, None)
+        agent = LiveAgent(session, backend, None, None, video="changes")
         agent.frame_gap = lambda: 0
         with pytest.raises(StopAsyncIteration):
             await agent._frames()
@@ -405,3 +405,97 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_continuous_video_sends_unchanged_frames():
+    """Continuous video: the same screen goes out again at the frame rate,
+    whole, with no change gate and no crops."""
+    from freefall.live.agent import LiveAgent
+    from freefall.capture.ring import FrameRing
+
+    buf = BytesIO()
+    Image.new("RGB", (64, 32), "white").save(buf, "JPEG")
+    sent = []
+
+    class Backend:
+        max_fps, prefers_crops = 20.0, True
+
+        async def send_frame(self, f, note=""):
+            sent.append((f.seq, note))
+            return True
+
+    async def run():
+        session = Mock()
+        session.ring = FrameRing(4)
+        session.ring.push(Frame(buf.getvalue(), 64, 32, t=0.0), seq=1)
+        session.clock.now = lambda: 0.0
+        agent = LiveAgent(session, Backend(), None, None)
+        agent.frame_gap = lambda: 0.01
+        task = asyncio.create_task(agent._frames())
+        await asyncio.sleep(0.1)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return agent
+
+    agent = asyncio.run(run())
+    assert len(sent) >= 3 and all(seq == 1 and note == "" for seq, note in sent)
+    assert agent.metrics.frames_sent == len(sent)
+
+
+def test_live_video_setting_reaches_the_agent():
+    from freefall.config import Config
+    from freefall.live.agent import LiveAgent
+
+    assert Config().live_video == "continuous"
+    assert LiveAgent(Mock(), Mock(), None, None, video="bogus").video == "continuous"
+
+
+def test_relocate_finds_a_moved_target_again():
+    from freefall.live.resolve import Resolver
+
+    frames = [Frame(b"x", 100, 100, t=0.0, seq=1)]
+    spots = [dict(role="AXButton", title="Send", x=10, y=10, w=20, h=10),
+             dict(role="AXButton", title="Send", x=60, y=40, w=20, h=10)]
+    calls = []
+
+    async def ax():
+        calls.append(1)
+        return [spots[0] if len(frames) == 1 else spots[1]]
+
+    r = Resolver(ax, None, lambda: frames[-1])
+
+    async def run():
+        f = await r.find("Send button")
+        same = await r.relocate(f)  # nothing changed: no new query
+        n = len(calls)
+        moved = Frame(b"y", 100, 100, t=1.0, seq=2)
+        moved.changed = True
+        frames.append(moved)
+        again = await r.relocate(f)
+        return f, same, n, again
+
+    f, same, n, again = asyncio.run(run())
+    assert (f.x, f.y) == (20, 15) and same is f and n == 1
+    assert (again.x, again.y) == (70, 45) and again.seq == 2
+
+
+def test_relocate_reports_a_vanished_target():
+    from freefall.live.resolve import Resolver
+
+    frames = [Frame(b"x", 100, 100, t=0.0, seq=1)]
+    found = [[dict(role="AXButton", title="Send", x=10, y=10, w=20, h=10)]]
+
+    async def ax():
+        return found[-1]
+
+    r = Resolver(ax, None, lambda: frames[-1])
+
+    async def run():
+        f = await r.find("Send button")
+        found.append([])
+        gone = Frame(b"y", 100, 100, t=1.0, seq=2)
+        gone.changed = True
+        frames.append(gone)
+        return await r.relocate(f)
+
+    assert asyncio.run(run()) is None

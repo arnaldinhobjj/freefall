@@ -18,6 +18,9 @@ Order of checks:
    (holds, drags, pastes, quitting an app, ordinary clicks and typing) runs
    without a prompt.
 A low risk score never overrides rules 1-2.
+4. Plan tier (plan.py), in command order: the action is checked against
+   every earlier action of the task that ran (shell text split across
+   `type` lines, a terminal the plan opened, select all then erase).
 
 `confirmations=False` (the user turned confirmations off) turns every
 `confirm` into `allow`; deny rules still apply.
@@ -41,7 +44,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 
 from ..commands import Command, describe_command, element_text
 from ..decide import base as q
@@ -50,7 +53,8 @@ from ..decide.local import LocalDecider, risk_level
 from ..types import Frame
 
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    # rm -rf / -fr, also after other flags (rm -v -rf); found by the property tests
+    r"(rm\s+(?:-\S+\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
     # rm with -r and -f as separate or long flags: rm -r -f, rm --recursive --force
     r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\b|"
     r"\brm\s+(?:-\S+\s+)*(?:-[a-z]*f[a-z]*|--force)\s+(?:-\S+\s+)*(?:-[a-z]*r[a-z]*|--recursive)\b|"
@@ -149,6 +153,12 @@ SYSTEM_ROOTS = (
     "/opt", "/cores", "/dev", "/Volumes", "/boot", "/lib", "/lib64", "/proc", "/sys", "/root",
     "/snap", "/srv", "/run",
 )
+# Home-folder entries that hold system data, shell setup or credentials
+# (lowercase: is_system_path compares without case).
+PROTECTED_HOME = frozenset({
+    "library", ".ssh", ".config", ".zshrc", ".bashrc", ".profile", ".zprofile", ".bash_profile",
+    ".gnupg", ".freefall", ".aws", ".kube", ".docker", ".netrc", ".git-credentials",
+})
 RM_FLAGS = re.compile(r"-[rRfvd]+|--recursive|--force|--verbose|--dir")
 
 
@@ -160,7 +170,8 @@ def _plain_words(text: str) -> list[str] | None:
     """The words of one plain shell command, or None. A leading `~/` is the
     home folder; any other `~`, and every shell feature, makes it not plain."""
     line = text.strip()
-    if not line:
+    # split() would hide a newline or tab inside the line: a second command.
+    if not line or any(c in line for c in "\n\r\t"):
         return None
     words = line.split()
     out = []
@@ -183,8 +194,9 @@ def is_system_path(path: str) -> bool:
     if not p.startswith(home + os.sep):
         return not p.startswith(("/tmp/", "/private/tmp/"))
     rel = p[len(home) + 1:]
-    return rel.split(os.sep, 1)[0] in ("Library", ".ssh", ".config", ".zshrc", ".bashrc", ".profile",
-                                       ".zprofile", ".bash_profile", ".gnupg", ".freefall")
+    # Mac disks ignore case by default, so ~/library is ~/Library: compare
+    # without case everywhere (on Linux this only protects a little more).
+    return rel.split(os.sep, 1)[0].casefold() in PROTECTED_HOME
 
 
 def created_paths(text: str) -> list[str]:
@@ -299,6 +311,11 @@ class SafetyGate:
         # wires its own frontmost_app here. None or "unknown": no terminal rule.
         self.frontmost = frontmost
         self.held: set[str] = set()
+        # Second tier: each action checked against the plan so far (plan.py).
+        from .plan import default_guard
+
+        self.plan = default_guard(self)
+        self._observed: tuple[Command, tuple[str, bool, bool, int]] | None = None
 
     def in_terminal(self) -> bool:
         try:
@@ -440,9 +457,21 @@ class SafetyGate:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
+    def planned_verdict(self, cmd: Command, v: Verdict) -> Verdict:
+        """The verdict in command order: the plan check (check 4), then
+        `ordered_verdict`. Changes no state; `settle` records the command."""
+        if v.action != "deny":
+            pv = self.plan.check(cmd)
+            if pv.action == "deny" or (pv.action == "confirm" and v.action == "allow"):
+                v = Verdict(pv.action, f"plan: {pv.reason}", v.risk, v.decision_ms, v.backend)
+        return self.ordered_verdict(cmd, v)
+
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
-        v = self.ordered_verdict(cmd, v)
+        return await self.settle(cmd, self.planned_verdict(cmd, v))
+
+    async def settle(self, cmd: Command, v: Verdict) -> Verdict:
+        """Ask about a `planned_verdict` that says confirm, then record what runs."""
         if v.action == "confirm" and self.live:
             ok = False
             if self.confirm is not None:
@@ -455,6 +484,8 @@ class SafetyGate:
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":
+            self._observed = (cmd, self.plan.snapshot())
+            self.plan.observe(cmd)
             if cmd.verb in TEXT_VERBS:
                 self.record_created(cmd.args["text"])
             if cmd.verb == "hold":
@@ -465,6 +496,14 @@ class SafetyGate:
                 else:
                     self.held.discard(cmd.args["key"])
         return v
+
+    def not_run(self, cmd: Command) -> None:
+        """The executor rejected `cmd` (stale target, ...): nothing was typed
+        or pressed, so the plan forgets it, unless a later command was
+        observed since."""
+        if self._observed is not None and self._observed[0] is cmd:
+            self.plan.restore(self._observed[1])
+            self._observed = None
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:

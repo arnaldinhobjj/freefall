@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use freefall_client_core::media::HEADER_BYTES;
-use freefall_client_core::privacy::{CaptureScope, TargetBinding, element_table, AxNode};
+use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding, element_table};
 use freefall_client_core::protocol::*;
 use serde_json::{Value, json};
 
@@ -69,27 +69,70 @@ fn client_payloads_fit_the_spec() {
     let s = spec();
     let display = DisplayInfo { id: 1, width_pt: 1280.0, height_pt: 800.0, scale: 1.0, origin: [0.0, 0.0] };
     keys_fit(&s, "Display", &display);
-    keys_fit(&s, "SessionCreate", &SessionCreate {
-        client: "freefall-windows/0.1".into(),
-        displays: vec![display],
-        modes: vec![Mode::DryRun, Mode::Background],
-        mode: Mode::Background,
-        input_backend: "uia".into(),
-        target_app: Some("FixtureApp".into()),
-        capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
-        drive_consent: None,
-    });
-    keys_fit(&s, "FrameMeta", &FrameMeta { seq: 1, width: 2, height: 3, display: 1, scale: 1.0, changed_rect: Some(vec![]), region: Some([0.0; 4]), windows: Some(1) });
+    keys_fit(
+        &s,
+        "SessionCreate",
+        &SessionCreate {
+            client: "freefall-windows/0.1".into(),
+            displays: vec![display],
+            modes: vec![Mode::DryRun, Mode::Background],
+            mode: Mode::Background,
+            input_backend: "uia".into(),
+            target_app: Some("FixtureApp".into()),
+            capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
+            drive_consent: None,
+        },
+    );
+    keys_fit(
+        &s,
+        "FrameMeta",
+        &FrameMeta {
+            seq: 1,
+            width: 2,
+            height: 3,
+            display: 1,
+            scale: 1.0,
+            changed_rect: Some(vec![]),
+            region: Some([0.0; 4]),
+            windows: Some(1),
+        },
+    );
     keys_fit(&s, "CommandResults", &CommandResults { results: vec![] });
-    keys_fit(&s, "CommandResult", &CommandResult { cmd_id: "c".into(), ok: false, at: 1.0, error: Some("stale_target".into()), observed: Some(json!({})) });
+    keys_fit(
+        &s,
+        "CommandResult",
+        &CommandResult { cmd_id: "c".into(), ok: false, at: 1.0, error: Some("stale_target".into()), observed: Some(json!({})) },
+    );
     keys_fit(&s, "InputNack", &InputNack { scope: NackScope::Escape, cmd_ids: vec![], released: vec![] });
     keys_fit(&s, "ConfirmReply", &ConfirmReply { confirm_id: "c".into(), approved: false });
-    keys_fit(&s, "ClientState", &ClientState { held: vec![], frontmost_app: None, pointer: Point { x: 1.0, y: 2.0 }, drive_consent: Some(false) });
+    keys_fit(
+        &s,
+        "ClientState",
+        &ClientState { held: vec![], frontmost_app: None, pointer: Point { x: 1.0, y: 2.0 }, drive_consent: Some(false) },
+    );
     let me = TargetBinding { pid: 1, start_time: 2 };
-    let node = AxNode { role: "button".into(), title: Some("Go".into()), enabled: false, owner: Some(me), rect: [1, 1, 4, 4], ..Default::default() };
+    let node = AxNode {
+        role: "button".into(),
+        title: Some("Go".into()),
+        enabled: false,
+        owner: Some(me),
+        rect: [1, 1, 4, 4],
+        ..Default::default()
+    };
     let (els, _) = element_table(&[node], me, [10, 10]);
     keys_fit(&s, "AXElement", &els[0]);
-    keys_fit(&s, "AXElements", &AxElements { table: "t1".into(), frame_seq: 1, frame: [10, 10], elements: Some(els.clone()), truncated: Some(true), unchanged: None });
+    keys_fit(
+        &s,
+        "AXElements",
+        &AxElements {
+            table: "t1".into(),
+            frame_seq: 1,
+            frame: [10, 10],
+            elements: Some(els.clone()),
+            truncated: Some(true),
+            unchanged: None,
+        },
+    );
     keys_fit(&s, "AXResult", &AxResult { query_id: "q".into(), app: None, elements: els, frame: Some([10, 10]) });
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));
     let _ = CaptureScope::FullScreen { display: 1 };

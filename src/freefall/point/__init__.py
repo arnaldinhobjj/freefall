@@ -8,6 +8,9 @@ scroll). Each line goes through the safety gate and the client like any other.
     pointer = ""                          off (default)
     pointer = "dexter"                    dexter-server at FREEFALL_DEXTER_URL
     pointer = "dexter:ws://host:8765/ws"  dexter-server at that URL
+    pointer = "grounder"                  a small vision model (the `grounder`
+                                          setting) finds the target; grounder.py
+    pointer = "grounder:<provider spec>"  that model instead
 """
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ from typing import Protocol
 from ..config import Config, split_spec
 from .dexter import DexterPointer, PointerError, PointResult, check_url, cleartext_remote
 
-__all__ = ["Pointer", "PointResult", "PointerError", "get_pointer", "pointer_url", "guard_for"]
+__all__ = ["Pointer", "PointResult", "PointerError", "get_pointer", "pointer_url", "pointer_where", "guard_for"]
 
 
 class Pointer(Protocol):
@@ -42,6 +45,26 @@ def pointer_url(spec: str, cfg: Config) -> str:
     return url
 
 
+def is_grounder(spec: str) -> bool:
+    return split_spec(spec)[0] == "grounder"
+
+
+def grounder_model(spec: str, cfg: Config) -> str:
+    model = split_spec(spec)[1] or cfg.grounder
+    if not model:
+        raise PointerError("pointer grounder needs a model: set grounder, or pointer = \"grounder:<spec>\"")
+    return model
+
+
+def pointer_where(spec: str, cfg: Config) -> str:
+    """Where the lane sends frames, for startup and doctor lines: the Dexter
+    URL, or the grounder's model. Raises PointerError when misconfigured."""
+    if is_grounder(spec):
+        guard_for(cfg)  # a bad guard box fails at startup, not on the first point
+        return f"grounder model {grounder_model(spec, cfg)}"
+    return pointer_url(spec, cfg)
+
+
 def guard_for(cfg: Config) -> Callable[[bytes], None] | None:
     """privacy.check against cfg.pointer_guard_box, or None when unset."""
     if not cfg.pointer_guard_box:
@@ -58,6 +81,11 @@ def guard_for(cfg: Config) -> Callable[[bytes], None] | None:
 def get_pointer(spec: str, cfg: Config) -> Pointer | None:
     if not spec or spec.strip().lower() in ("off", "none"):
         return None
+    if is_grounder(spec):
+        from ..live.resolve import ProviderGrounder
+        from .grounder import GrounderPointer
+
+        return GrounderPointer(ProviderGrounder(grounder_model(spec, cfg), cfg), guard=guard_for(cfg))
     from .. import __version__
 
     return DexterPointer(

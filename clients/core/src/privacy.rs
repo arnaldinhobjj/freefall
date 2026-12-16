@@ -99,8 +99,8 @@ pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[W
         y2 = y2.max(r[1] + r[3]);
     }
     let p = CROP_PADDING_PT;
-    let region = intersect([x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p], display_bounds)
-        .ok_or(Refusal::NoTargetWindow)?;
+    let region =
+        intersect([x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p], display_bounds).ok_or(Refusal::NoTargetWindow)?;
     Ok(CapturePlan { region, windows: Some(mine.len() as u32), keep: Some(mine) })
 }
 

@@ -1,0 +1,60 @@
+# Known security advisories in the pinned dependencies: pip-audit for the
+# brain's lock files, cargo audit for the Rust workspace. Runs on changes
+# and every Monday, since new advisories appear without any change here.
+# No secrets, read-only token. Actions are pinned by commit.
+name: Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  CARGO_AUDIT_VERSION: "0.23.0"
+
+jobs:
+  python:
+    name: pip-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit (pinned, hash-checked)
+        run: python -m pip install --disable-pip-version-check --require-hashes -r requirements-audit.lock
+      - name: Audit requirements.lock (what make app installs)
+        run: python -m pip_audit --require-hashes --disable-pip -r requirements.lock
+      - name: Audit requirements-dev.lock (tests and lint)
+        run: python -m pip_audit --require-hashes --disable-pip -r requirements-dev.lock
+
+  rust:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (pinned) and cargo-audit (pinned, locked)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          cargo install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
+      - name: Audit clients/Cargo.lock
+        working-directory: clients
+        run: cargo audit

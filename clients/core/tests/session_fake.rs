@@ -81,14 +81,18 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
     let meta = brain.expect("media.frame.meta");
     assert_eq!((meta["width"].clone(), meta.get("region")), (json!(1280), None));
     assert!(brain.idle(), "no element table without a bound target");
-    let r = command(&mut brain, &mut c, json!([
-        {"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"},
-        {"cmd_id": "c2", "line": "type \"hello\"", "frame_seq": 1, "mode": "dry-run"},
-        {"cmd_id": "c3", "line": "say \"hi\"", "frame_seq": 1, "mode": "dry-run"},
-        {"cmd_id": "c4", "line": "click 640 360", "frame_seq": 99, "mode": "dry-run"},
-        {"cmd_id": "c5", "line": "click 640 360", "frame_seq": 1, "mode": "drive"},
-        {"cmd_id": "c6", "line": "press #1", "frame_seq": 1, "mode": "dry-run", "element": {"table": "t1", "n": 1}},
-    ]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "type \"hello\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c3", "line": "say \"hi\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c4", "line": "click 640 360", "frame_seq": 99, "mode": "dry-run"},
+            {"cmd_id": "c5", "line": "click 640 360", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c6", "line": "press #1", "frame_seq": 1, "mode": "dry-run", "element": {"table": "t1", "n": 1}},
+        ]),
+    );
     assert_eq!(r[0]["observed"]["via"], json!("dry-run"));
     assert_eq!(r[0]["observed"]["planned"], json!(["mouse_move 640.5 360.5", "mouse_down left", "mouse_up left"]));
     assert_eq!(r[1]["observed"]["planned"], json!(["unicode 5 chars"]));
@@ -104,7 +108,8 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
 fn confirmations_are_denied_and_queries_never_read_other_apps() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert_eq!(c.cfg.confirm, ConfirmPolicy::Deny);
-    brain.say("confirm.request", json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}));
+    brain
+        .say("confirm.request", json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}));
     c.pump(T).unwrap();
     assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "k1", "approved": false}));
     brain.say("ax.query", json!({"query_id": "q1"}));
@@ -132,13 +137,17 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     assert_eq!(brain.expect("ax.elements")["unchanged"], json!(true));
 
     let el = |n| json!({"table": "t1", "n": n});
-    let r = command(&mut brain, &mut c, json!([
-        {"cmd_id": "c1", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)},
-        {"cmd_id": "c2", "line": "type #1 \"Jev\"", "frame_seq": 2, "mode": "background", "element": el(1)},
-        {"cmd_id": "c3", "line": "press #2", "frame_seq": 2, "mode": "background", "element": el(2)},
-        {"cmd_id": "c4", "line": "press #1", "frame_seq": 2, "mode": "background", "element": {"table": "t9", "n": 1}},
-        {"cmd_id": "c5", "line": "click 10 10", "frame_seq": 2, "mode": "background"},
-    ]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)},
+            {"cmd_id": "c2", "line": "type #1 \"Jev\"", "frame_seq": 2, "mode": "background", "element": el(1)},
+            {"cmd_id": "c3", "line": "press #2", "frame_seq": 2, "mode": "background", "element": el(2)},
+            {"cmd_id": "c4", "line": "press #1", "frame_seq": 2, "mode": "background", "element": {"table": "t9", "n": 1}},
+            {"cmd_id": "c5", "line": "click 10 10", "frame_seq": 2, "mode": "background"},
+        ]),
+    );
     assert_eq!(r[0]["observed"]["via"], json!("ax-press"));
     assert_eq!(r[1]["observed"]["via"], json!("ax-insert"));
     assert_eq!(r[2]["error"], json!("element_disabled"));
@@ -149,7 +158,11 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
 
     // The element moved: the old table no longer holds.
     h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];
-    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c6", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)}]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c6", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)}]),
+    );
     assert_eq!(r[0]["error"], json!("stale_target"));
     // Queries answer with the target's elements only.
     brain.say("ax.query", json!({"query_id": "q1"}));

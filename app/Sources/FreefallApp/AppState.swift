@@ -128,6 +128,17 @@ final class AppState: ObservableObject {
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    /// Zero retention: no history on disk, and the brain writes no prompts
+    /// or typed text (FREEFALL_ZERO_RETENTION, read when the brain starts).
+    @Published var zeroRetention: Bool {
+        didSet {
+            defaults.set(zeroRetention, forKey: HistoryStore.zeroRetentionKey)
+            if zeroRetention { HistoryStore.erase() }
+            // Tasks kept in memory while zero retention was on must not reach
+            // disk on the next save after it is turned off.
+            else if oldValue { tasks.removeAll() }
+        }
+    }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
@@ -185,6 +196,11 @@ final class AppState: ObservableObject {
     @Published var live = false
     @Published var liveDetail: String?
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    /// Start in Live mode when the live model's key is saved and the user
+    /// already agreed to send it the screen and voice. On by default; turning
+    /// Live off in the popover turns this off too, so it stays off.
+    @Published var liveByDefault: Bool { didSet { defaults.set(liveByDefault, forKey: "liveByDefault") } }
+    private var liveAutoTried = false
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -220,11 +236,13 @@ final class AppState: ObservableObject {
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
+        zeroRetention = d.bool(forKey: HistoryStore.zeroRetentionKey)
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        liveByDefault = d.object(forKey: "liveByDefault") as? Bool ?? true
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
@@ -449,6 +467,7 @@ final class AppState: ObservableObject {
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
             if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
+            else { self.startLiveByDefault() }
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -545,7 +564,12 @@ final class AppState: ObservableObject {
 
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
-    func setLive(_ on: Bool) {
+    /// UserDefaults key: the user has turned Live on themselves at least once.
+    /// Starting in Live at launch needs it, so the microphone never opens on
+    /// its own for someone who only agreed to push-to-talk.
+    static let liveOptInKey = "liveOptedIn"
+
+    func setLive(_ on: Bool, byUser: Bool = true) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // The Live model's company must be in what the user accepted; if it
@@ -568,9 +592,24 @@ final class AppState: ObservableObject {
             return
         }
         live = true
+        if byUser { defaults.set(true, forKey: Self.liveOptInKey) }
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
+    }
+
+    /// Once per launch: Live by default for streaming models, only when its
+    /// key is saved, the consent already covers the live provider (never a
+    /// disclosure prompt out of nowhere) and the user has turned Live on
+    /// themselves before (the consent alone does not say "always-on mic").
+    func startLiveByDefault() {
+        guard liveByDefault, !liveAutoTried, !live, demo != .running else { return }
+        liveAutoTried = true
+        let spec = LiveProviders.forApp(liveProvider)
+        guard let account = BrainLaunch.liveKeyAccount(spec), KeychainStore.has(account: account),
+              consent.covers(recipients(includeLive: true)),
+              defaults.bool(forKey: Self.liveOptInKey) else { return }
+        setLive(true, byUser: false)
     }
 
     func endLive(notify: Bool) {
@@ -670,6 +709,9 @@ extension Step {
 }
 
 enum HistoryStore {
+    /// UserDefaults key of the zero-retention setting (also read by BrainProcess).
+    static let zeroRetentionKey = "zeroRetention"
+    static var zeroRetention: Bool { UserDefaults.standard.bool(forKey: zeroRetentionKey) }
     static var url: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -679,7 +721,9 @@ enum HistoryStore {
         guard let d = try? Data(contentsOf: url) else { return [] }
         return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
     }
+    static func erase() { try? FileManager.default.removeItem(at: url) }
     static func save(_ t: [TaskRecord]) {
+        if zeroRetention { return erase() }
         if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? d.write(to: url, options: .atomic) }
     }
 }

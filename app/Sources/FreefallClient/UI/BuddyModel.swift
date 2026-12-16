@@ -79,6 +79,10 @@ public final class BuddyModel: ObservableObject {
         /// points); nil draws anywhere.
         public var clip: [CGRect]?
         public var fade: Double = 0.8
+        /// Callouts: text size (small, medium, large) and the side of the
+        /// anchor the box sits on (above, below, left, right).
+        public var size: String? = nil
+        public var side: String? = nil
 
         public func opacity(at t: Double) -> Double {
             guard fade > 0 else { return t < until ? 1 : 0 }

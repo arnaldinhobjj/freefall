@@ -10,6 +10,7 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..safety.gate import SafetyGate
+from . import bgverify
 
 
 def target(cmd, frame):
@@ -49,6 +50,11 @@ def stale(cmd, frame, latest, now):
             return im.crop(box).tobytes()
 
     return pixels(frame) != pixels(latest)
+
+
+async def changed_after_seq(ring, seq, timeout):
+    """A changed frame newer than frame `seq`, or None after `timeout` s."""
+    return await ring.wait_for(lambda f: f.changed and f.seq > seq, timeout)
 
 
 class WireGate(SafetyGate):
@@ -96,7 +102,8 @@ class WireGate(SafetyGate):
         return approved is True
 
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+        # The plan check runs before the event, so the app shows a plan block.
+        v = self.planned_verdict(cmd, v)
         s = self.s
         await s.emit(
             "computer.safety.finished",
@@ -105,7 +112,17 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        v = await self.settle(cmd, v)
+        # The sink may repeat a press that changed nothing (bgverify): only
+        # one this verdict allowed outright.
+        self.s.last_verdict = v
+        self.s.last_gate = self
+        return v
+
+
+# How long a callout stays up (the client fades it at the end): long enough
+# to read a sentence while doing the step.
+CALLOUT_TTL_MS = 12_000
 
 
 class DryRunOnly(ValueError):
@@ -144,6 +161,17 @@ class WireSink(Executor):
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb in ("task", "note"):
             await s.publish_tasks()
+        if cmd.verb == "callout":
+            # Drawn by the brain, not run by the client: a text box next to
+            # X Y on the overlay (ClientSession.ink, shape "callout").
+            if frame is not None and stale(cmd, frame, s.ring.newest(), s.clock.now()):
+                return ExecResult(cmd, error="stale_target")  # the screen moved under it
+            a = cmd.args
+            await s.emit("ink.draw", shape="callout",
+                         params={"x": a["x"], "y": a["y"], "w": 1, "h": 1, "text": a["text"],
+                                 "size": a["size"], "side": a["side"]},
+                         color=a["color"], ttl_ms=CALLOUT_TTL_MS)
+            return ExecResult(cmd, posted_t=s.clock.now())
         if s.local:
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:
@@ -171,19 +199,78 @@ class WireSink(Executor):
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         await s.label("Working")
+        sent = s.ring.seq  # a change from the action can arrive before its acknowledgement
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
-            return ExecResult(
-                cmd, error=(reply or {}).get("error") or "no acknowledgement"
-            )
+            error = (reply or {}).get("error") or "no acknowledgement"
+            self.count("error", via=bgverify.via_of(reply), error=error)
+            return ExecResult(cmd, error=error)
+        via = bgverify.via_of(reply)
+        outcome, error = await self.verify(cmd, item, reply, via, sent, frame)
+        self.count(outcome, via=via, error=error)
+        if error:
+            return ExecResult(cmd, error=error)
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        return ExecResult(cmd, posted_t=s.clock.now())
+        # no_change is not a failure (it may have worked invisibly), but the
+        # planner should look before relying on it.
+        note = "acknowledged, but the screen did not change; check that it worked" if outcome == "no_change" else None
+        return ExecResult(cmd, posted_t=s.clock.now(), note=note)
+
+    async def verify(self, cmd, item, reply, via, sent=None, frame=None):
+        """Background mode: after an AX press, wait for the screen to change.
+        Returns (stats outcome, error for the model or None)."""
+        s = self.s
+        cfg = s.cfg
+        if (s.mode != "background" or via not in bgverify.VERIFY_VIA or not getattr(cfg, "bg_verify", True)
+                or s.ring.newest() is None):
+            return "ok", None
+        # By frame sequence, not clock time (Windows' clock ticks in ~15 ms steps).
+        since = s.ring.seq if sent is None else sent
+        wait = float(getattr(cfg, "bg_verify_s", 0.8))
+        if await changed_after_seq(s.ring, since, wait):
+            return "ok", None
+        if not bgverify.retry_allowed(getattr(s, "last_verdict", None), getattr(s, "last_gate", None), cmd, reply):
+            # Never repeated: it may have worked without a visible change.
+            return "no_change", None
+        if bgverify.EVENTS_ONLY not in getattr(s, "capabilities", set()):
+            return "no_change", None  # an older client would run the AX press again
+        if frame is not None and stale(cmd, frame, s.ring.newest(), s.clock.now()):
+            return "no_change", None  # the target moved: the same point may be another control
+        # Once more as events to the app's process, under a new command id.
+        s.serial += 1
+        s.cmd_id = f"c_{s.serial:012d}"
+        await s.emit("computer.safety.started", cmd_id=s.cmd_id)
+        await s.emit("computer.safety.finished", cmd_id=s.cmd_id, outcome="allow", risk=None,
+                     reason="retry as a click: the accessibility press changed nothing")
+        # The original frame binding stays: the client maps the point with it
+        # and refuses the retry as stale when the app moved since.
+        retry = dict(item, cmd_id=s.cmd_id, events_only=True)
+        resent = s.ring.seq
+        again = await s.request(s.cmd_id, "computer.commands", 30, cmds=[retry])
+        if not again or again.get("ok") is not True:
+            return "error", (again or {}).get("error") or "no acknowledgement"
+        if await changed_after_seq(s.ring, resent, wait):
+            return "retried_ok", None
+        return "no_change", None
+
+    def count(self, outcome, via="", error=None):
+        """Per-app background stats (bgverify.BackgroundStats): background
+        mode, and only results that say how the client acted (`via`)."""
+        s = self.s
+        stats = getattr(s, "bg_stats", None)
+        if stats is None or s.mode != "background" or not via:
+            return
+        # Only under the app the client acted on: without a target app (whole
+        # screen) the click may reach another window than the frontmost app's.
+        stats.record(s.target_app or None, outcome, via=via, error=error)
 
 
 class SessionBrain(Brain):
+    executor: WireSink  # always a WireSink here: it carries the session (.s)
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -258,15 +345,16 @@ class SessionBrain(Brain):
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
-        commands = [
+        parsed = [
             parse_line(line, width=frame.width, height=frame.height, elements=table)
             for line in lines
         ]
         if any(
             not isinstance(c, Command) or "\n" in line or "\r" in line
-            for c, line in zip(commands, lines)
+            for c, line in zip(parsed, lines)
         ):
             raise ValueError("invalid command batch")
+        commands = [c for c in parsed if isinstance(c, Command)]  # all of them, checked above
         self.task = "Direct commands"
         for i, cmd in enumerate(commands, 1):
             t = self.clock.now()

@@ -227,6 +227,11 @@ struct SettingsView: View {
                      : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+            Section(header: FormHeader("What stays on your Mac")) {
+                Toggle("Zero retention", isOn: $state.zeroRetention)
+                Text("On: Freefall keeps no history and writes none of your requests, transcripts or typed text to disk. Takes effect for the brain the next time it starts.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
@@ -283,6 +288,8 @@ struct SettingsView: View {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
+                Toggle("Start in Live mode", isOn: $state.liveByDefault)
+                Text("When the live model's key is saved, Freefall starts listening and watching right away instead of waiting for the talk keys.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle("Speak replies", isOn: $state.voiceOn)

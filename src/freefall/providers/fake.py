@@ -3,7 +3,7 @@ small chunks with optional delays, like a real model."""
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Sequence
 
 from .base import Frame, Message, StreamTiming, ToolSpec
 

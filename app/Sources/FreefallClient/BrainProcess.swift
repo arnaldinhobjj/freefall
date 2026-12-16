@@ -114,7 +114,10 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
         let token = BrainLaunch.newToken()
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, token: token)
+        var env = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, token: token)
+        // Settings > Privacy > Zero retention (HistoryStore.zeroRetentionKey in the app).
+        if UserDefaults.standard.bool(forKey: "zeroRetention") { env["FREEFALL_ZERO_RETENTION"] = "1" }
+        p.environment = env
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])

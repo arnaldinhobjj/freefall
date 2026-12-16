@@ -360,7 +360,7 @@ def test_computer_use_stream_sse_and_request_shape():
                 },
             ]
             for ev in events:
-                yield f"data: {json.dumps(ev)}\n\n".encode("utf-8")
+                yield f"data: {json.dumps(ev)}\n\n".encode()
 
     def handle(request: httpx.Request) -> httpx.Response:
         captured_requests.append(request)
