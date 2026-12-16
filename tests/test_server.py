@@ -1,6 +1,7 @@
 """No TCP, external services or real OS input. Exercise actual WebSocket frames."""
 
 import asyncio
+import os
 import json
 import sys
 from contextlib import asynccontextmanager
@@ -666,3 +667,43 @@ def test_warm_up_skips_vendors_without_a_key(monkeypatch):
         assert s.warm_urls() == []
     finally:
         s.tasks.close()
+
+
+def test_mcp_http_makes_up_a_token_when_none_is_set(monkeypatch):
+    from freefall.mcp import ensure_token
+
+    monkeypatch.delenv("FREEFALL_MCP_TOKEN", raising=False)
+    made = ensure_token()
+    assert made and len(made) == 64 and os.environ["FREEFALL_MCP_TOKEN"] == made
+    assert ensure_token() is None  # set now: kept
+    build(http=True).streamable_http_app()  # the new token passes the length check
+
+
+def test_mcp_http_refuses_other_hosts_and_origins(monkeypatch):
+    """DNS rebinding: a web page that points its own name at 127.0.0.1 sends
+    its own Host and Origin, and is refused even with the right token."""
+    import httpx
+    import secrets
+
+    token = secrets.token_hex(32)
+    monkeypatch.setenv("FREEFALL_MCP_TOKEN", token)
+
+    async def run():
+        app = build(http=True).streamable_http_app()
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8766") as c,
+        ):
+            base = {"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json"}
+            body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            ok = await c.post("/mcp", headers=base, json=body)
+            assert ok.status_code == 200
+            evil_host = await c.post("/mcp", headers={**base, "Host": "evil.example:8766"}, json=body)
+            assert evil_host.status_code in (403, 421)
+            evil_origin = await c.post("/mcp", headers={**base, "Origin": "http://evil.example"}, json=body)
+            assert evil_origin.status_code == 403
+            local_origin = await c.post("/mcp", headers={**base, "Origin": "http://localhost:3000"}, json=body)
+            assert local_origin.status_code == 200
+
+    asyncio.run(run())

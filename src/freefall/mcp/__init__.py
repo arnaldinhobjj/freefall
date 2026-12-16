@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import json
 import os
+import secrets
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -196,12 +197,26 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     return m
 
 
+def ensure_token() -> str | None:
+    """Make up a random bearer token for this run when FREEFALL_MCP_TOKEN is
+    unset. Returns the new token (to show once), or None when one was set."""
+    if os.environ.get("FREEFALL_MCP_TOKEN"):
+        return None
+    token = secrets.token_hex(32)
+    os.environ["FREEFALL_MCP_TOKEN"] = token
+    return token
+
+
 def run(http):
     if not http:
         return build().run()
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
+    if (made := ensure_token()) is not None:
+        print("FREEFALL_MCP_TOKEN is not set, so this run uses a new random token. Send it as\n"
+              f"  Authorization: Bearer {made}\n"
+              "Set FREEFALL_MCP_TOKEN yourself to keep one token across restarts.", file=sys.stderr, flush=True)
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
