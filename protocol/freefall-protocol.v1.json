@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "events_only"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop"],
   "$ref": "#/$defs/Envelope",
@@ -108,7 +108,7 @@
         "confirmations": {"type": "boolean"},
         "permissions": {"enum": ["default", "full_access"]}
       },
-      "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
+      "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out", "events_only"]}]
     },
     "Display": {
       "x-swift": "DisplayInfo", "x-direction": "client-to-brain",

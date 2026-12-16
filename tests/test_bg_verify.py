@@ -40,12 +40,13 @@ def ack(c, via="ax-press", ok=True, **obs):
 
 
 @asynccontextmanager
-async def client(tmp_path, mode="background", **cfg):
+async def client(tmp_path, mode="background", capabilities=("events_only",), **cfg):
     cfg.setdefault("bg_verify_s", 0.3)
     hub = Hub(Config(provider="fake", decider="local", stt="fake:search", data_dir=str(tmp_path), **cfg))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
-            await send(ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], target_app="FixtureApp")
+            await send(ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], target_app="FixtureApp",
+                       capabilities=list(capabilities))
             await until(ws, "session.created")
             await ws.send(frame(17, "white"))
             await send(ws, "media.frame.meta", seq=17, display=7)
@@ -205,3 +206,58 @@ def test_bg_stats_cli(tmp_path, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["Finder"]["ok"] == 1
     assert cli_main(["bg-stats", "--config", str(cfgfile), "--reset"]) == 0
     assert not (tmp_path / bgverify.STATS_FILE).exists()
+
+
+def test_icon_button_with_only_a_send_identifier_is_not_repeated(tmp_path):
+    async def run():
+        async with client(tmp_path, confirmations=False) as (ws, s):
+            s.confirmations = False
+            work = asyncio.create_task(s.call("act", lines=["click 19 68"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            # No title or label: only the Mac client's AX identifier ("id").
+            await send(ws, "computer.command.results", results=[ack(c, role="AXButton", id="send-button")])
+            assert "ok" in (await work)[-1]
+        assert counts(tmp_path)["no_change"] == 1
+
+    asyncio.run(run())
+
+
+def test_older_client_gets_no_retry_and_the_planner_is_told(tmp_path):
+    async def run():
+        async with client(tmp_path, capabilities=()) as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=["press #2"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[ack(c, title="Search")])
+            out = await work
+            assert "ok" in out[-1]  # no second command: until() would have failed on one
+        assert counts(tmp_path)["no_change"] == 1
+
+    asyncio.run(run())
+
+
+def test_change_before_the_acknowledgement_counts(tmp_path):
+    async def run():
+        async with client(tmp_path) as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=["press #2"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ws.send(frame(18, "red"))  # the app reacted before the client acknowledged
+            await asyncio.sleep(0.1)
+            await send(ws, "computer.command.results", results=[ack(c, title="Search")])
+            assert "ok" in (await work)[-1]
+        row = counts(tmp_path)
+        assert row["ok"] == 1 and "no_change" not in row
+
+    asyncio.run(run())
+
+
+def test_stats_follow_the_file_and_skip_unknown_apps(tmp_path):
+    path = tmp_path / "s.json"
+    a, b = BackgroundStats(path), BackgroundStats(path)
+    a.record("Mail", "ok", via="ax-press")
+    b.record("Mail", "ok", via="ax-press")  # a second session does not erase the first's count
+    assert BackgroundStats(path).data["Mail"]["total"] == 2
+    path.unlink()  # bg-stats --reset
+    a.record("Notes", "ok", via="ax-press")
+    assert set(BackgroundStats(path).data) == {"Notes"}
+    a.record(None, "ok", via="ax-press")
+    assert set(BackgroundStats(path).data) == {"Notes"}

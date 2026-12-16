@@ -27,6 +27,9 @@ from typing import Any
 from ..commands import Command, describe_command
 
 STATS_FILE = "background-stats.json"
+# session.create capability: the client honours `events_only` (skips the AX
+# action). Older clients ignore the key, so they never get a retry.
+EVENTS_ONLY = "events_only"
 # Results worth checking: the client says the AX action ran, but an app can
 # accept AXPress and do nothing. Focus changes and typed text are not checked
 # (often invisible, and typing twice is never safe).
@@ -52,7 +55,8 @@ def observed_text(reply: Any) -> str:
     obs = reply.get("observed") if isinstance(reply, dict) else None
     if not isinstance(obs, dict):
         return ""
-    keys = ("role", "title", "label", "description", "help", "identifier", "value")
+    # The Mac client sends the AX identifier as "id".
+    keys = ("role", "title", "label", "description", "help", "id", "identifier", "value")
     return " ".join(str(obs[k]) for k in keys if isinstance(obs.get(k), str) and obs[k])
 
 
@@ -93,6 +97,12 @@ class BackgroundStats:
     def __init__(self, path: str | Path | None):
         self.path = Path(path) if path else None
         self.data: dict[str, dict] = {}
+        self.load()
+
+    def load(self) -> None:
+        """The counts on disk now (another session may have written, or
+        `bg-stats --reset` deleted them)."""
+        self.data = {}
         if self.path is not None and self.path.exists() and _trusted(self.path):
             try:
                 raw = json.loads(self.path.read_text())
@@ -104,7 +114,11 @@ class BackgroundStats:
     def record(self, app: str | None, outcome: str, via: str = "", error: str | None = None) -> None:
         if outcome not in OUTCOMES:
             raise ValueError(f"unknown outcome {outcome!r}")
-        name = (app or "unknown").strip()[:80] or "unknown"
+        if not app or not app.strip():
+            return  # unknown app: not counted under a guess
+        if self.path is not None:
+            self.load()  # read, update and write the current file, not a stale snapshot
+        name = app.strip()[:80]
         if name not in self.data and len(self.data) >= MAX_APPS:
             return
         row = self.data.setdefault(name, {})
