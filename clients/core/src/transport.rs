@@ -75,9 +75,7 @@ impl Transport for WsTransport {
                 Ok(Message::Binary(b)) => Ok(Some(Incoming::Binary(b.to_vec()))),
                 Ok(Message::Close(_)) => Ok(Some(Incoming::Closed)),
                 Ok(_) => continue, // ping/pong: tungstenite answers on the next write
-                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                    Ok(None)
-                }
+                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Ok(None),
                 Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => Ok(Some(Incoming::Closed)),
                 Err(e) => Err(e.to_string()),
             };

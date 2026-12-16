@@ -30,13 +30,15 @@ def planner(monkeypatch):
 # ---------------------------------------------------------------- read-back
 
 
-@pytest.mark.parametrize("text", ["yes", "Yes, go ahead.", "yeah do it", "okay", "sim", "Sure!"])
+@pytest.mark.parametrize("text", ["yes", "Yes, go ahead.", "yeah do it", "okay", "sim", "Sure!",
+                                  "Oui", "oui, vas-y", "d'accord", "Ja", "ja, mach das"])
 def test_yes_answers(text):
     assert is_yes(text)
 
 
 @pytest.mark.parametrize("text", ["no", "yeah no", "yes but wait", "don't", "open Safari",
-                                  "yes please open the other file and then send it to Bob", ""])
+                                  "yes please open the other file and then send it to Bob", "",
+                                  "non", "oui non", "nein", "ja, nicht jetzt", "oui attends"])
 def test_other_answers_decline(text):
     assert not is_yes(text)
 
@@ -122,8 +124,17 @@ def test_dry_run_never_reads_back():
     async def run():
         async with client("dry-run", permissions="default") as (ws, s):
             await send(ws, "input.text.append", text="test")
-            await until(ws, "computer.label.updated", label="Thinking")
-            await s.job
+            # Dry run still sends each simulated command to the app and waits
+            # for its acknowledgement (30 s), so play the app and ack them.
+            async with asyncio.timeout(3):
+                while not s.job or not s.job.done():
+                    try:
+                        event = json.loads(await asyncio.wait_for(ws.recv(), 0.2))
+                    except TimeoutError:
+                        continue
+                    assert not event["data"].get("read_back"), event
+                    if event["type"] == "computer.commands":
+                        await ack(ws, event["data"]["cmds"][0])
             assert s.readback is None
 
     asyncio.run(run())
@@ -244,6 +255,18 @@ def test_full_access_never_deletes_system_files(tmp_path, monkeypatch):
     # Even a recorded system path is never deletable.
     assert not own_delete("rm -rf /Library/x", {"/Library/x"})
     assert not own_delete("rm -rf /", {"/"})
+
+
+@posix
+@pytest.mark.parametrize("name", ["library", "LIBRARY", "Library", ".SSH", ".aws", ".kube", ".docker",
+                                  ".netrc", ".git-credentials", ".AWS"])
+def test_protected_home_entries_ignore_case(tmp_path, monkeypatch, name):
+    # Mac disks ignore case: ~/library/x is ~/Library/x.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert is_system_path(f"{tmp_path}/{name}") and is_system_path(f"{tmp_path}/{name}/x")
+    assert created_paths(f"touch {tmp_path}/{name}/x") == []
+    assert not own_delete(f"rm -rf {tmp_path}/{name}", {f"{tmp_path}/{name}"})
+    assert not is_system_path(f"{tmp_path}/{name}-notes/x")
 
 
 @posix

@@ -71,7 +71,11 @@ dependencies = [
 [project.optional-dependencies]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
-dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0"]
+dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",
+       # Property tests for the safety rules (tests/test_safety_properties.py).
+       "hypothesis==6.174.1", "sortedcontainers==2.4.0",
+       # Coverage report in CI (make coverage).
+       "pytest-cov==7.1.0", "coverage==7.18.0"]
 # Linter and type checker (make lint, and the Lint job in CI).
 lint = ["ruff==0.17.7", "mypy==2.4.1", "mypy-extensions==1.2.0", "pathspec==1.1.1", "librt==0.17.0",
         "ast-serialize==0.13.1"]
@@ -91,9 +95,19 @@ target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]
-# Real bugs only (undefined names, unused code, bugbear). Style is not enforced.
-select = ["F", "B"]
-ignore = ["B905"]  # zip(strict=) would change behaviour; opt in where lengths must match
+# Real bugs first (undefined names, unused code, bugbear, async pitfalls),
+# then modern syntax for Python 3.11. Widened step by step: SIM and the rest
+# of RUF are next.
+select = ["F", "B", "ASYNC", "UP", "RUF006", "RUF021", "RUF100"]
+ignore = [
+  "B905",      # zip(strict=) would change behaviour; opt in where lengths must match
+  "ASYNC109",  # a timeout= parameter is this code's convention (asyncio.timeout inside)
+  "ASYNC110",  # short sleep loops poll outside state (user idle time, the frame gap)
+  "ASYNC240",  # small config and endpoint files read inline on purpose
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/freefall/bench_live.py" = ["ASYNC221"]  # the benchmark runs helper processes and waits on purpose
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["freefall.point.wire.Rect"]
@@ -103,3 +117,4 @@ python_version = "3.11"
 files = ["src/freefall"]
 ignore_missing_imports = true
 warn_unused_ignores = true
+check_untyped_defs = true

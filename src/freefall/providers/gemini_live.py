@@ -16,7 +16,8 @@ import json
 import ssl
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable, Mapping, Sequence
+from typing import Any
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
 import certifi

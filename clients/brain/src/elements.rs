@@ -16,9 +16,24 @@ pub const MAX_TEXT: usize = 200;
 pub const PROMPT_VALUE_CHARS: usize = 60;
 pub const TEXT_KEYS: &[&str] = &["title", "label", "placeholder", "id", "value"];
 pub const ACTIONABLE: &[&str] = &[
-    "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXLink",
-    "AXDisclosureTriangle", "AXTab", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXCell", "AXRow",
-    "AXSlider", "AXIncrementor", "AXColorWell",
+    "AXButton",
+    "AXCheckBox",
+    "AXRadioButton",
+    "AXMenuItem",
+    "AXMenuButton",
+    "AXPopUpButton",
+    "AXLink",
+    "AXDisclosureTriangle",
+    "AXTab",
+    "AXTextField",
+    "AXTextArea",
+    "AXSearchField",
+    "AXComboBox",
+    "AXCell",
+    "AXRow",
+    "AXSlider",
+    "AXIncrementor",
+    "AXColorWell",
 ];
 
 /// One line of printable text, capped; `None` when empty or not a string.
@@ -101,11 +116,8 @@ impl ElementTable {
             if name.is_empty() && value.is_none() {
                 continue;
             }
-            let mut s = if name.is_empty() {
-                element_role(el)
-            } else {
-                format!("{} {}", element_role(el), quote(take(&name, 40)))
-            };
+            let mut s =
+                if name.is_empty() { element_role(el) } else { format!("{} {}", element_role(el), quote(take(&name, 40))) };
             if let Some(v) = value.filter(|v| *v != name) {
                 s += &format!(" = {}", quote(take(v, PROMPT_VALUE_CHARS)));
             }
@@ -127,9 +139,8 @@ pub fn parse_table(data: &Value) -> Result<ElementTable, String> {
         return Err("invalid element table frame_seq".into());
     };
     let frame = get("frame").and_then(Value::as_array);
-    let size: Option<Vec<i64>> = frame
-        .filter(|f| f.len() == 2)
-        .and_then(|f| f.iter().map(|v| int(Some(v)).filter(|n| *n > 0)).collect());
+    let size: Option<Vec<i64>> =
+        frame.filter(|f| f.len() == 2).and_then(|f| f.iter().map(|v| int(Some(v)).filter(|n| *n > 0)).collect());
     let Some(size) = size else { return Err("invalid element table frame size".into()) };
     let Some(els) = get("elements").and_then(Value::as_array).filter(|e| e.len() <= MAX_WIRE_ELEMENTS) else {
         return Err("invalid or oversized element list".into());

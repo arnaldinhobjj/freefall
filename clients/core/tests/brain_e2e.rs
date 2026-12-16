@@ -111,10 +111,8 @@ fn dry_run_demo_with_the_real_brain_posts_nothing() {
 #[test]
 fn the_binaries_runner_finishes_the_demo() {
     let Some(b) = brain() else { return };
-    let args: Vec<String> = ["--fake", "--brain", &b.url, "--text", "show me a dry run", "--seconds", "20"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let args: Vec<String> =
+        ["--fake", "--brain", &b.url, "--text", "show me a dry run", "--seconds", "20"].iter().map(|s| s.to_string()).collect();
     let a = freefall_client_core::runner::parse_args(&args).unwrap();
     let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
     assert!(out[0].starts_with("session s_"), "{out:?}");
@@ -127,8 +125,12 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     let Some(b) = brain() else { return };
     let (backends, h) = fakes::backends(Some(APP));
     h.tree.borrow_mut().push(AxNode {
-        role: "button".into(), title: Some("Search".into()), enabled: true, owner: Some(APP),
-        rect: [600, 300, 80, 30], ..Default::default()
+        role: "button".into(),
+        title: Some("Search".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [600, 300, 80, 30],
+        ..Default::default()
     });
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = Mode::Background;
