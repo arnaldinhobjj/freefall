@@ -817,3 +817,20 @@ def test_request_to_first_action_is_logged(monkeypatch, tmp_path):
             assert len(firsts) == 1 and firsts[0]["source"] == "text" and firsts[0]["ms"] >= 0
 
     asyncio.run(run())
+
+
+def test_confirmation_names_the_app_and_why_it_asks(monkeypatch):
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: FakeProvider())
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "client.state", held=[], frontmost_app="Mail")
+            work = asyncio.create_task(s.call("act", lines=[DELETE]))
+            q = await until(ws, "confirm.request")
+            assert q["app"] == "Mail" and "deletes" in q["kinds"]
+            assert " in Mail (" in q["summary"] and "deletes" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await work
+
+    asyncio.run(run())

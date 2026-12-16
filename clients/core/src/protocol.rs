@@ -331,6 +331,12 @@ pub struct ConfirmRequest {
     /// true: the read-back of a whole request (permissions "default").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_back: Option<bool>,
+    /// The app the step reaches ("" if unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Why it asks: the kinds of irreversible step (sends a message or posts, pays or buys, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

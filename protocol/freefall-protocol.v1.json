@@ -310,16 +310,18 @@
     },
     "ConfirmRequest": {
       "x-events": ["confirm.request"], "x-direction": "brain-to-client", "x-swift": "ConfirmRequest",
-      "description": "A client without UI answers from its policy; the default is deny. A timeout is a denial. read_back true: the read-back of a whole request (permissions \"default\"), which the user may also answer by voice or typed text; missing: one risky command.",
+      "description": "A client without UI answers from its policy; the default is deny. summary names the step, the app it reaches and why it asks. A timeout is a denial. read_back true: the read-back of a whole request (permissions \"default\"), which the user may also answer by voice or typed text; missing: one risky command.",
       "type": "object", "required": ["confirm_id", "summary", "countdown_s"], "additionalProperties": false,
       "properties": {
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
         "countdown_s": {"type": "number"},
-        "read_back": {"type": "boolean"}
+        "read_back": {"type": "boolean"},
+        "app": {"type": "string", "description": "the app the step reaches, as the client named it; empty if unknown"},
+        "kinds": {"type": "array", "items": {"type": "string"}, "description": "why it asks: sends a message or posts, pays or buys, deletes, enters credentials, grants access, shuts down or resets"}
       },
-      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60},
+      "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return in Mail (sends a message or posts)", "countdown_s": 60, "app": "Mail", "kinds": ["sends a message or posts"]},
                    {"confirm_id": "rb_1", "cmd_id": null, "summary": "open Safari and search for Jev", "countdown_s": 30, "read_back": true}]
     },
     "InkDraw": {

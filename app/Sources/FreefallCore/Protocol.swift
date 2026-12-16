@@ -443,12 +443,19 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     /// true: the read-back of a whole request (Permissions: Default).
     /// nil: one risky command.
     public var read_back: Bool?
-    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, readBack: Bool? = nil) {
+    /// The app the step reaches ("" if unknown).
+    public var app: String?
+    /// Why it asks: "sends a message or posts", "pays or buys", "deletes", ...
+    public var kinds: [String]?
+    public init(confirmID: String, cmdID: String?, summary: String, countdown: Double, readBack: Bool? = nil,
+                app: String? = nil, kinds: [String]? = nil) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID
         self.summary = summary
         self.countdown_s = countdown
         self.read_back = readBack
+        self.app = app
+        self.kinds = kinds
     }
     public var isReadBack: Bool { read_back == true }
 }
