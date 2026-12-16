@@ -283,10 +283,28 @@ def own_delete_targets(text: str, created: set[str]) -> list[str]:
         if not os.path.isabs(t) or is_system_path(t):
             return []
         p = os.path.normpath(t)
-        if not any(p == c or p.startswith(c + os.sep) for c in created):
+        root = next((c for c in created if p == c or p.startswith(c + os.sep)), None)
+        if root is None or _links_below(root, p):
             return []
         out.append(p)
     return out
+
+
+def _links_below(root: str, p: str) -> bool:
+    """Is `root` or any part of `p` below it a symlink now? A link the AI
+    made inside its own folder can point anywhere (`rm -rf mine/docs/`
+    follows `docs` to its target), so such a path is not its own to delete."""
+    parts = [root] + [x for x in p[len(root):].split(os.sep) if x]
+    cur = parts[0]
+    for i, part in enumerate(parts):
+        if i:
+            cur = os.path.join(cur, part)
+        try:
+            if os.path.islink(cur):
+                return True
+        except OSError:
+            return True
+    return False
 
 
 @dataclass
