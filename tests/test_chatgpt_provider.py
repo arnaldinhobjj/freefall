@@ -146,7 +146,7 @@ def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monk
     assert planted.exists()
 
 
-def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypatch, capsys):
+def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypatch, caplog):
     import freefall.config as config
 
     planted = make_exe(tmp_path / "repo/tools/codex")
@@ -155,7 +155,7 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
     (tmp_path / "repo/freefall.toml").write_text(f"codex_bin = '{planted}'\ncodex_effort = 'medium'\n", encoding="utf-8")
     cfg = config.load_config()
     assert cfg.codex_bin == "" and cfg.codex_effort == "medium"  # harmless settings still apply
-    assert "codex_bin" in capsys.readouterr().err
+    assert "codex_bin" in caplog.text
     assert config.load_config(tmp_path / "repo/freefall.toml").codex_bin == str(planted)  # explicit --config
 
 
@@ -220,7 +220,7 @@ def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     (0, "something new", "unknown"),
 ])
 def test_login_status_is_a_category_never_the_output(rc, out, expected):
-    run = lambda argv: SimpleNamespace(returncode=rc, stdout=out, stderr="")  # noqa: E731
+    run = lambda argv: SimpleNamespace(returncode=rc, stdout=out, stderr="")
     assert chatgpt.login_status("/x/codex", run) == expected
     assert chatgpt.login_status("/x/codex", lambda argv: None) == "unknown"
 
@@ -330,10 +330,10 @@ def test_mcp_list_that_cannot_be_read_stops_the_launch(codex, monkeypatch, mode)
     (None, 0), ("[]", 2),
 ])
 def test_mcp_names_are_all_or_nothing(stdout, rc):
-    run = lambda argv: SimpleNamespace(returncode=rc, stdout=stdout, stderr="")  # noqa: E731
+    run = lambda argv: SimpleNamespace(returncode=rc, stdout=stdout, stderr="")
     assert chatgpt.mcp_server_names("/x/codex", run) is None
     assert chatgpt.mcp_server_names("/x/codex", lambda argv: None) is None
-    ok = lambda argv: SimpleNamespace(returncode=0, stdout="[]", stderr="")  # noqa: E731
+    ok = lambda argv: SimpleNamespace(returncode=0, stdout="[]", stderr="")
     assert chatgpt.mcp_server_names("/x/codex", ok) == []
 
 

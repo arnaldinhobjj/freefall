@@ -97,12 +97,58 @@ jobs:
           echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
       - name: Rust toolchain (pinned)
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,rustfmt --no-self-update
           rustup default "$RUST_TOOLCHAIN"
           cargo --version
+      - name: cargo fmt --check
+        if: runner.os == 'Linux'
+        run: cargo fmt --manifest-path clients/Cargo.toml --all -- --check
+      - name: cargo clippy (warnings are errors; each OS checks its own code)
+        run: cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Re-record the golden fixtures from this commit's Python brain
+        # The Rust parity tests below then compare Rust against the Python
+        # code as it is now, not against fixtures recorded earlier. (The
+        # corpus also takes every string in tests/, so a committed copy goes
+        # stale with any new test; it need not be re-committed each time.)
+        if: runner.os == 'Linux'
+        run: |
+          python clients/brain/scripts/gen_golden.py
+          python clients/brain/scripts/gen_golden_stage2.py
       - name: Protocol spec against the brain and the Swift sources
         run: python -m pytest -p no:cacheprovider tests/test_protocol_spec.py
       - name: Client tests (core, Windows, Linux; end-to-end with the fake brain)
         run: cargo test --locked --manifest-path clients/Cargo.toml
       - name: Release build
         run: cargo build --locked --release --manifest-path clients/Cargo.toml
+
+  coverage:
+    name: Coverage (Python and Rust, report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_LLVM_COV_VERSION: "0.9.4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the brain (pinned, hash-checked dependencies)
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements-dev.lock
+          python -m pip install --disable-pip-version-check --no-deps -e .
+          echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+      - name: Python coverage
+        run: |
+          python -m pytest -p no:cacheprovider --cov=freefall --cov-report=term-missing:skip-covered --cov-report=markdown:py-coverage.md
+          { echo "## Python coverage"; cat py-coverage.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Rust toolchain (pinned) and cargo-llvm-cov (pinned, locked)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component llvm-tools --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          cargo install --locked cargo-llvm-cov --version "$CARGO_LLVM_COV_VERSION"
+      - name: Rust coverage
+        run: |
+          cargo llvm-cov --locked --manifest-path clients/Cargo.toml --workspace --summary-only | tee rust-coverage.txt
+          { echo "## Rust coverage"; echo '```'; tail -n 1 rust-coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

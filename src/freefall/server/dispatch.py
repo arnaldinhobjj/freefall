@@ -96,7 +96,8 @@ class WireGate(SafetyGate):
         return approved is True
 
     async def finalize(self, cmd, v):
-        v = self.ordered_verdict(cmd, v)
+        # The plan check runs before the event, so the app shows a plan block.
+        v = self.planned_verdict(cmd, v)
         s = self.s
         await s.emit(
             "computer.safety.finished",
@@ -105,7 +106,7 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        return await self.settle(cmd, v)
 
 
 # How long a callout stays up (the client fades it at the end): long enough
@@ -198,6 +199,8 @@ class WireSink(Executor):
 
 
 class SessionBrain(Brain):
+    executor: WireSink  # always a WireSink here: it carries the session (.s)
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -272,15 +275,16 @@ class SessionBrain(Brain):
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         table = self.elements.for_frame(frame.width, frame.height) if self.elements else None
-        commands = [
+        parsed = [
             parse_line(line, width=frame.width, height=frame.height, elements=table)
             for line in lines
         ]
         if any(
             not isinstance(c, Command) or "\n" in line or "\r" in line
-            for c, line in zip(commands, lines)
+            for c, line in zip(parsed, lines)
         ):
             raise ValueError("invalid command batch")
+        commands = [c for c in parsed if isinstance(c, Command)]  # all of them, checked above
         self.task = "Direct commands"
         for i, cmd in enumerate(commands, 1):
             t = self.clock.now()

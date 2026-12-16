@@ -95,7 +95,8 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert seen[0].url.host == "openrouter.ai" and seen[0].headers["authorization"] == "Bearer o"
     assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert body["reasoning"] == {"enabled": False}
-    assert body["provider"] == {"sort": "latency"} and "session_id" not in body
+    assert body["provider"] == {"sort": "latency", "data_collection": "deny", "zdr": True}
+    assert "session_id" not in body
     local = get_provider("ollama:llava", cfg)
     collect(local, images=())
     assert seen[1].url.host == "localhost" and seen[1].url.port == 11434
@@ -137,7 +138,7 @@ def test_registry_and_config(monkeypatch, tmp_path):
     assert load_config(toml).max_turns == 4
 
 
-def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypatch, tmp_path, capsys):
+def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypatch, tmp_path, caplog):
     import freefall.config as config
 
     user = tmp_path / "user.toml"
@@ -158,7 +159,7 @@ def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypat
     assert cfg.dexter_url == "" and cfg.key_envs["openai"] == ["OPENAI_API_KEY"]
     assert cfg.base_url("openai") == "https://api.openai.com/v1"
     assert cfg.base_url("ollama") == "http://localhost:9999/v1"  # the user config is trusted
-    assert "ignoring decider, risk_threshold, confirmations, dexter_url, keys, base_urls" in capsys.readouterr().err
+    assert "ignoring decider, risk_threshold, confirmations, dexter_url, keys, base_urls" in caplog.text
     # An explicit --config path keeps full trust.
     explicit = load_config(tmp_path / "freefall.toml")
     assert explicit.decider == "fake" and explicit.confirmations is False
@@ -219,8 +220,18 @@ def test_openrouter_sort_setting_and_session_id(mock, monkeypatch):
     seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 5\n"}}]}]))
     cfg = cfg_with(monkeypatch, OPENROUTER_API_KEY="o")
     cfg.openrouter_sort = ""
+    cfg.openrouter_privacy = ""
     p = get_provider("openrouter:any/model", cfg)
     p.session_id = "s_abc"
     collect(p)
     body = json.loads(seen[0].content)
     assert "provider" not in body and body["session_id"] == "s_abc"
+
+
+def test_openrouter_privacy_deny_only(mock, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    cfg = Config()
+    cfg.openrouter_sort = ""
+    cfg.openrouter_privacy = "deny"
+    p = get_provider("openrouter:any/model", cfg)
+    assert p.payload([Message("user", "x")], [], 10)["provider"] == {"data_collection": "deny"}

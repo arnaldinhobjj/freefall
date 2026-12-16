@@ -13,3 +13,6 @@ build/
 dist/
 .pytest_cache/
 *.sqlite
+.coverage
+*.coverage.md
+.hypothesis/

@@ -197,7 +197,9 @@ pub fn gemini_stt_text(resp: &Value) -> String {
 pub fn transcription_form(model: &str, wav: &[u8], boundary: &str) -> Vec<u8> {
     let mut out = Vec::new();
     for (name, value) in [("model", model), ("response_format", "json")] {
-        out.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
+        out.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+        );
     }
     out.extend_from_slice(
         format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes(),
@@ -303,7 +305,11 @@ impl Stt for GeminiStt {
     }
 
     fn transcribe(&mut self, pcm: &[u8], rate: u32) -> Result<String, ProviderError> {
-        let key = self.key.clone().filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new(format!("no API key for STT {}", self.name)))?;
+        let key = self
+            .key
+            .clone()
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| ProviderError::new(format!("no API key for STT {}", self.name)))?;
         let t0 = Instant::now();
         let body = serde_json::to_vec(&gemini_stt_payload(pcm, rate)).map_err(|e| ProviderError::new(e.to_string()))?;
         let (status, bytes) = self.http.post_bytes(
@@ -358,10 +364,34 @@ pub fn make_stt(spec: &str, config: &ProviderConfig, http: Http) -> Result<Box<d
 // ------------------------------------------------------------- read-back
 
 pub const YES_WORDS: &[&str] = &[
-    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "right", "confirm", "confirmed", "go", "do",
-    "proceed", "affirmative", "sim", "si", "sí",
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "sure",
+    "ok",
+    "okay",
+    "correct",
+    "right",
+    "confirm",
+    "confirmed",
+    "go",
+    "do",
+    "proceed",
+    "affirmative",
+    "sim",
+    "si",
+    "sí",
+    "oui",
+    "ouais",
+    "d'accord",
+    "ja",
+    "jawohl",
 ];
-pub const NO_WORDS: &[&str] = &["no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao"];
+pub const NO_WORDS: &[&str] = &[
+    "no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao", "non", "attends", "nein",
+    "nicht", "warte",
+];
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w'’]+").unwrap());
 
 /// A short answer that starts with yes (or the like) and holds no "no",

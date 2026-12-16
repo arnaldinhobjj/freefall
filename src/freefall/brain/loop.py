@@ -13,7 +13,8 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Callable, TextIO, Protocol
+from typing import TextIO, Protocol
+from collections.abc import Callable
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
@@ -385,6 +386,10 @@ class Brain:
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
         verdict: Verdict = await self.gate.finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
+        if verdict.reason:
+            # Which rule fired ("types a command into a terminal", ...): no
+            # typed text, so the run log can show which rules fire most.
+            timing.extra["reason"] = verdict.reason
         if verdict.risk is not None:
             timing.extra["risk"] = round(verdict.risk, 3)
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
@@ -410,6 +415,9 @@ class Brain:
             self._opened = cmd.args["text"]
         if res.error:
             timing.extra["error"] = res.error
+            not_run = getattr(self.gate, "not_run", None)
+            if res.error == "stale_target" and not_run is not None:
+                not_run(cmd)  # refused before sending: the plan state stays as it was
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
         self._finish_timing(timing)
 

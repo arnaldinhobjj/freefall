@@ -4,11 +4,7 @@
 /// Python's `round(x)`: half to even (`round(2.5) == 2`).
 pub fn round_half_even(x: f64) -> f64 {
     let r = x.round();
-    if (x - x.trunc()).abs() == 0.5 && r % 2.0 != 0.0 {
-        r - x.signum()
-    } else {
-        r
-    }
+    if (x - x.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - x.signum() } else { r }
 }
 
 /// `round(x)` as an integer.
@@ -75,7 +71,6 @@ pub fn take(s: &str, n: usize) -> &str {
         None => s,
     }
 }
-
 
 /// Python's `repr()` of a str, as error messages quote user text with `!r`.
 pub fn repr(s: &str) -> String {

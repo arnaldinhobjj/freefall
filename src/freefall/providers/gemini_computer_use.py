@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import math
 import sys
-from typing import Any, AsyncIterator, Mapping, Sequence
+from typing import Any
+from collections.abc import AsyncIterator, Mapping, Sequence
 
 from ..act.keys import normalize_key
 from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS

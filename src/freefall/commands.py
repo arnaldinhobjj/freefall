@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Union
+from typing import Any
 
 from .act.keys import MODIFIERS, normalize_key, parse_combo
 
@@ -104,7 +104,7 @@ def element_role(el: dict) -> str:
     return (r[2:] if r.startswith("AX") else r).lower() or "element"
 
 
-def element_text(cmd: "Command") -> str:
+def element_text(cmd: Command) -> str:
     """What an element id stands for: `button "Send"` (name capped at 80
     characters), or "" for other commands. Role and name come from the
     target app, so callers treat this as untrusted app text."""
@@ -115,7 +115,7 @@ def element_text(cmd: "Command") -> str:
     return f"{element_role(el)}{' ' + quote(name[:80]) if name else ''}"
 
 
-def describe_command(cmd: "Command") -> str:
+def describe_command(cmd: Command) -> str:
     """The line plus what an element id stands for, for the confirmation pill
     and logs: `press #12 (button "Send")`."""
     what = element_text(cmd)
@@ -147,7 +147,7 @@ class Rejected:
     index: int = 0
 
 
-Parsed = Union[Command, Rejected]
+Parsed = Command | Rejected
 
 _PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
 _NUM = r"-?\d+(?:\.\d+)?"
@@ -728,7 +728,7 @@ class LineParser:
             self.in_fence = not self.in_fence
             rest = stripped.lstrip("`").strip()
             # ```text  -> language tag, ignore; ```click 1 2``` -> command
-            if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
+            if not rest or (re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS):
                 return []
             line = rest
         if self.space == NORM1000:

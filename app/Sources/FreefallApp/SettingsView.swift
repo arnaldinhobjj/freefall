@@ -227,6 +227,11 @@ struct SettingsView: View {
                      : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
+            Section(header: FormHeader("What stays on your Mac")) {
+                Toggle("Zero retention", isOn: $state.zeroRetention)
+                Text("On: Freefall keeps no history and writes none of your requests, transcripts or typed text to disk. Takes effect for the brain the next time it starts.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
