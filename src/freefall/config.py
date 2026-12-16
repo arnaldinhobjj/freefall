@@ -182,12 +182,22 @@ class Config:
     # keys are held ("" = off). Any failure falls back to `stt` on the same audio.
     stt_stream: str = "openai-realtime:gpt-live-transcribe"
     stt_stream_timeout_s: float = 2.5
+    # Push to talk in Full access, Guide and Dry-run: transcribe the audio so
+    # far every partial_every_s and start planning and acting as soon as the
+    # decider judges it a complete request (p >= partial_threshold). The
+    # final transcript then updates the running task. Needs a decider key.
+    start_on_partial: bool = True
+    partial_threshold: float = 0.7
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
+    # "continuous": a steady low-frame-rate video of the whole screen (about 1
+    # fps while you talk or it acts, one frame every 3 s when idle);
+    # "changes": only changed frames, small changes as crops (fewer tokens).
+    live_video: str = "continuous"
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual

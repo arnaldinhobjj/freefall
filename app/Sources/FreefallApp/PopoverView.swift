@@ -143,7 +143,7 @@ struct PopoverView: View {
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }
             Spacer()
-            Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0) }))
+            Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0); state.liveByDefault = $0 }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
                 .accessibilityLabel("Live mode")
         }
