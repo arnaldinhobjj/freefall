@@ -2,14 +2,20 @@
 
 One file per session under the runs directory (~/.freefall/runs by default).
 Each line is a JSON object with `t` (session seconds), `type` and fields.
-Frames are not stored, only their sizes and timestamps. Typed text is stored,
-so the directory and every log are owner-only, and old logs are deleted when
-a new one starts (`runs_keep_days`, `runs_keep_files`).
+Frames are not stored, only their sizes and timestamps. Every event is
+scrubbed before it is written (`scrub`): the text of `type` lines becomes
+`[typed N chars]` and API keys and tokens become `[redacted]`. With
+zero retention (`zero_retention = true` in the config) every free-text value
+is dropped as well, so prompts, transcripts, spoken replies and error text
+never reach the disk; only timings, counts and fixed labels stay. The
+directory and every log are owner-only, and old logs are deleted when a new
+one starts (`runs_keep_days`, `runs_keep_files`).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import Iterator
@@ -17,6 +23,50 @@ from pathlib import Path
 from typing import Any
 
 from .clock import SessionClock
+from .redact import redact
+
+# Typing lines anywhere in a logged string (raw lines, confirmed-command
+# lists, feedback), in every form the parser accepts (commands.py): `type`
+# or `write`, an optional `#N`, then double-quoted, single-quoted or bare
+# text up to the end of the line.
+_TYPED = re.compile(
+    r"""(\b(?:type|write)\s+(?:\#\d+\s+)?+)
+        (?!"\[typed\ \d+\ chars\]")          # already scrubbed
+        (?:"((?:[^"\\\n]|\\.)*)(?:"|$)      # "text"
+          |'((?:[^'\\\n]|\\.)*)(?:'|$)      # 'text'
+          |([^\n]+))                           # bare text to the end of the line
+    """,
+    re.I | re.X | re.M,
+)
+# Zero retention keeps a string only under these keys: fixed labels and ids,
+# never text from the user, the model, the screen or a provider error.
+SAFE_KEYS = frozenset({
+    "type", "status", "mode", "verb", "verdict", "backend", "risk_backend", "provider", "decider", "model",
+    "version", "session", "session_id", "task_id", "instant", "kind", "lane", "phase", "space", "source",
+    "coordinate_space", "action", "result", "state", "stt", "live",
+})
+_OMITTED = "[omitted]"
+
+
+def _typed(m: re.Match) -> str:
+    text = next(g for g in (m.group(2), m.group(3), m.group(4), "") if g is not None)
+    return f'{m.group(1)}"[typed {len(text)} chars]"'
+
+
+def scrub(value: Any, *, zero_retention: bool = False, key: str = "") -> Any:
+    """`value` safe to write to a run log. Typed text and keys are always
+    scrubbed; with `zero_retention` every free-text string is dropped."""
+    if isinstance(value, dict):
+        return {k: scrub(v, zero_retention=zero_retention, key=str(k)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrub(v, zero_retention=zero_retention, key=key) for v in value]
+    if isinstance(value, str):
+        if zero_retention and key not in SAFE_KEYS:
+            return _OMITTED if value else value
+        return redact(_TYPED.sub(_typed, value))
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return scrub(str(value), zero_retention=zero_retention, key=key)
 
 
 def private_dirs(d: Path) -> None:
@@ -61,8 +111,9 @@ def prune_runs(d: Path, keep_days: float, keep_files: int, now: float | None = N
 
 class Telemetry:
     def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True,
-                 keep_days: float = 0, keep_files: int = 0):
+                 keep_days: float = 0, keep_files: int = 0, zero_retention: bool = False):
         self.clock = clock
+        self.zero_retention = zero_retention
         self.session_id = session_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self.enabled = enabled
         self.path: Path | None = None
@@ -80,7 +131,8 @@ class Telemetry:
     def event(self, type_: str, **fields: Any) -> None:
         if not self._fh:
             return
-        rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
+        rec = {"t": round(self.clock.now(), 4), "type": type_,
+               **scrub(fields, zero_retention=self.zero_retention)}
         self._fh.write(json.dumps(rec, default=str) + "\n")
         self._fh.flush()
 

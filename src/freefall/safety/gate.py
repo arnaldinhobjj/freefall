@@ -22,6 +22,9 @@ Order of checks:
    (holds, drags, pastes, quitting an app, ordinary clicks and typing) runs
    without a prompt.
 A low risk score never overrides rules 1-2.
+4. Plan tier (plan.py), in command order: the action is checked against
+   every earlier action of the task that ran (shell text split across
+   `type` lines, a terminal the plan opened, select all then erase).
 
 `confirmations=False` (the user turned confirmations off) turns every
 `confirm` into `allow`; deny rules still apply.
@@ -345,6 +348,11 @@ class SafetyGate:
         # Set by the brain when screen text reads like orders to the AI
         # (safety/injection.py): every acting step asks from then on.
         self.suspicious = False
+        # Second tier: each action checked against the plan so far (plan.py).
+        from .plan import default_guard
+
+        self.plan = default_guard(self)
+        self._observed: tuple[Command, tuple[str, bool, bool, int]] | None = None
 
     def in_terminal(self) -> bool:
         try:
@@ -531,9 +539,21 @@ class SafetyGate:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
+    def planned_verdict(self, cmd: Command, v: Verdict) -> Verdict:
+        """The verdict in command order: the plan check (check 4), then
+        `ordered_verdict`. Changes no state; `settle` records the command."""
+        if v.action != "deny":
+            pv = self.plan.check(cmd)
+            if pv.action == "deny" or (pv.action == "confirm" and v.action == "allow"):
+                v = Verdict(pv.action, f"plan: {pv.reason}", v.risk, v.decision_ms, v.backend)
+        return self.ordered_verdict(cmd, v)
+
     async def finalize(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask the user for confirmation in command order."""
-        v = self.ordered_verdict(cmd, v)
+        return await self.settle(cmd, self.planned_verdict(cmd, v))
+
+    async def settle(self, cmd: Command, v: Verdict) -> Verdict:
+        """Ask about a `planned_verdict` that says confirm, then record what runs."""
         if v.action == "confirm" and self.live:
             ok = False
             if self.confirm is not None:
@@ -546,6 +566,8 @@ class SafetyGate:
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
         if v.action != "deny":
+            self._observed = (cmd, self.plan.snapshot())
+            self.plan.observe(cmd)
             if cmd.verb in TEXT_VERBS:
                 self.record_created(cmd.args["text"])
             if cmd.verb == "hold":
@@ -556,6 +578,14 @@ class SafetyGate:
                 else:
                     self.held.discard(cmd.args["key"])
         return v
+
+    def not_run(self, cmd: Command) -> None:
+        """The executor rejected `cmd` (stale target, ...): nothing was typed
+        or pressed, so the plan forgets it, unless a later command was
+        observed since."""
+        if self._observed is not None and self._observed[0] is cmd:
+            self.plan.restore(self._observed[1])
+            self._observed = None
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:

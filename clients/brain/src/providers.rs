@@ -292,19 +292,47 @@ pub fn openai_compatible_payload(model: &str, messages: &[Message], images: &[&F
 /// OpenRouter routing orders (`provider.sort`); anything else keeps its default routing.
 pub const OPENROUTER_SORTS: &[&str] = &["latency", "throughput", "price"];
 
+/// OpenRouter data retention (`openrouter_privacy`): "zdr" = only hosts with
+/// zero data retention, "deny" = only hosts that do not store or train on
+/// prompts; anything else = any host.
+pub const OPENROUTER_PRIVACY: &[&str] = &["zdr", "deny"];
+
 /// OpenRouter: Chat Completions plus no reasoning tokens and usage in the
-/// stream, with hosts tried fastest first (`openrouter_sort = "latency"`).
+/// stream, with hosts tried fastest first (`openrouter_sort = "latency"`) and
+/// only zero-retention hosts (`openrouter_privacy = "zdr"`).
 pub fn openrouter_payload(model: &str, messages: &[Message], images: &[&Frame], max_tokens: u32) -> Value {
-    openrouter_payload_sorted(model, messages, images, max_tokens, "latency")
+    openrouter_payload_with(model, messages, images, max_tokens, "latency", "zdr")
 }
 
 /// [`openrouter_payload`] with another routing order ("" = OpenRouter's default).
 pub fn openrouter_payload_sorted(model: &str, messages: &[Message], images: &[&Frame], max_tokens: u32, sort: &str) -> Value {
+    openrouter_payload_with(model, messages, images, max_tokens, sort, "zdr")
+}
+
+/// [`openrouter_payload`] with another routing order and privacy setting.
+pub fn openrouter_payload_with(
+    model: &str,
+    messages: &[Message],
+    images: &[&Frame],
+    max_tokens: u32,
+    sort: &str,
+    privacy: &str,
+) -> Value {
     let mut p = openai_compatible_payload(model, messages, images, max_tokens);
     p["reasoning"] = json!({"enabled": false});
     p["usage"] = json!({"include": true});
+    let mut prov = Map::new();
     if OPENROUTER_SORTS.contains(&sort) {
-        p["provider"] = json!({"sort": sort});
+        prov.insert("sort".into(), json!(sort));
+    }
+    if OPENROUTER_PRIVACY.contains(&privacy) {
+        prov.insert("data_collection".into(), json!("deny"));
+        if privacy == "zdr" {
+            prov.insert("zdr".into(), json!(true));
+        }
+    }
+    if !prov.is_empty() {
+        p["provider"] = Value::Object(prov);
     }
     p
 }

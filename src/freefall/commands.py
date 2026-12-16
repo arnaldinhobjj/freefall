@@ -17,6 +17,9 @@ One command per line; a line is executed as soon as its newline arrives.
     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
                                                     (ink on the overlay; an
                                                      `ink ` prefix is accepted)
+    circle #N | highlight #N                         (ink around element N)
+    callout X Y "text" [small|medium|large] [above|below|left|right] [COLOUR]
+    callout #N "text" [...]                          (a floating text box)
 
 Coordinates are screenshot pixels. Element lines are valid only when the
 parser has the element table the model was shown (`elements=`); the id must
@@ -34,9 +37,18 @@ from typing import Any
 from .act.keys import MODIFIERS, normalize_key, parse_combo
 
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
+# A floating text box on the overlay. The brain draws it (ink.draw), so the
+# client never gets a `callout` line.
+CALLOUT_SIZES = ("small", "medium", "large")
+CALLOUT_SIDES = ("above", "below", "left", "right")
+CALLOUT_COLORS = {
+    "blue": "#4285ff", "green": "#22a06b", "orange": "#f08c2e", "red": "#e5484d",
+    "purple": "#8e4ec6", "yellow": "#f5c518",
+}
+MAX_CALLOUT_CHARS = 160
 VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-    "wait", "inspect", "say", "done", "task", "note", "point", "focus", "open", "ink",
+    "wait", "inspect", "say", "done", "task", "note", "point", "focus", "open", "ink", "callout",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
@@ -52,11 +64,11 @@ MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open"
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
 # (el_point) and ink only draw on the client's overlay.
-SHOW_VERBS = {"point_at", "el_point"} | INK_VERBS
+SHOW_VERBS = {"point_at", "el_point", "callout"} | INK_VERBS
 # Element-id lines the client resolves in its table (acting or not).
 ELEMENT_REF_VERBS = ELEMENT_VERBS | {"el_point"}
 # Lines with screenshot coordinates (grid conversion, stale checks).
-COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight"}
+COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "callout"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
@@ -272,6 +284,111 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+def _callout_options(tail: str) -> tuple[str, dict[str, str]] | None:
+    """The quoted text and the options after it, or None when malformed."""
+    t = tail.strip()
+    if not t or t[0] not in "\"'":
+        return None
+    q = t[0]
+    i, esc = 1, False
+    while i < len(t):
+        if esc:
+            esc = False
+        elif t[i] == "\\":
+            esc = True
+        elif t[i] == q:
+            break
+        i += 1
+    if i >= len(t):
+        return None
+    text = _unquote(t[: i + 1])
+    opts = {"size": "medium", "side": "below", "color": CALLOUT_COLORS["blue"]}
+    for word in t[i + 1:].replace(",", " ").split():
+        w = word.lower()
+        if w in CALLOUT_SIZES:
+            opts["size"] = w
+        elif w in CALLOUT_SIDES:
+            opts["side"] = w
+        elif w in CALLOUT_COLORS:
+            opts["color"] = CALLOUT_COLORS[w]
+        elif re.fullmatch(r"#[0-9a-f]{6}", w):
+            opts["color"] = w
+        else:
+            return None
+    return text, opts
+
+
+def _callout_command(x: int, y: int, text: str, opts: dict[str, str], raw: str, index: int,
+                     extra: dict | None = None) -> Command:
+    args: dict[str, Any] = {"x": x, "y": y, "text": text, **opts, **(extra or {})}
+    return Command("callout", args, raw, index)
+
+
+def _callout_line(verb_word: str, rest: str, raw: str, index: int, in_bounds) -> Parsed | None:
+    """`callout X Y "text" [small|medium|large] [above|below|left|right] [colour]`."""
+
+    def bad(reason: str) -> Rejected:
+        return Rejected(raw=raw, reason=reason, index=index)
+
+    pm = re.match(rf"({_NUM})[\s,]+({_NUM})(.*)$", rest, re.S)
+    if pm is None:
+        return None if verb_word[0].isupper() else bad('callout needs X Y "text"')
+    xy = _nums([pm.group(1), pm.group(2)], 2)
+    if xy is None:
+        return bad('callout needs X Y "text"')
+    if not in_bounds(*xy):
+        return bad(f"callout {xy[0]},{xy[1]} outside screenshot")
+    parsed = _callout_options(pm.group(3))
+    if parsed is None:
+        return bad('callout X Y "text" takes size (small, medium, large), side (above, below, left, right) '
+                   "and a colour (blue, green, orange, red, purple, yellow or #rrggbb)")
+    text, opts = parsed
+    if not (text.strip() and len(text) <= MAX_CALLOUT_CHARS and text.isprintable()):
+        return bad(f"callout text must be 1-{MAX_CALLOUT_CHARS} printable chars")
+    return _callout_command(xy[0], xy[1], text, opts, raw, index)
+
+
+def _element_ink(verb: str, rest: str, raw: str, index: int, elements) -> Parsed:
+    """`circle #N`, `highlight #N`, `callout #N "text" ...`: ink around an
+    element of the table, in the frame pixels of its rect. The client gets
+    the pixel line (`highlight X Y W H`), never the id."""
+
+    def bad(reason: str) -> Rejected:
+        return Rejected(raw=raw, reason=reason, index=index)
+
+    m = _ELEMENT.match(rest)
+    if not m:
+        return bad(f"{verb} needs #N (an element id from the table)")
+    n, tail = int(m.group(1)), m.group(2).strip()
+    if elements is None:
+        return bad("no element table this turn; use coordinates")
+    el = elements.get(n)
+    if not isinstance(el, dict) or not all(isinstance(el.get(k), int) for k in ("x", "y", "w", "h")):
+        return bad(f"no element #{n} in the table")
+    x, y, w, h = (el[k] for k in ("x", "y", "w", "h"))
+    cx, cy = x + w // 2, y + h // 2
+    src = {"px": True}  # already frame pixels: no grid conversion
+    if verb == "highlight":
+        if tail:
+            return bad("highlight #N takes no options")
+        return Command("highlight", {"x": x, "y": y, "w": max(1, w), "h": max(1, h), **src},
+                       f"highlight {x} {y} {max(1, w)} {max(1, h)}", index, source=raw)
+    if verb == "circle":
+        if tail:
+            return bad("circle #N takes no options")
+        r = max(8, round(max(w, h) / 2) + 6)
+        return Command("circle", {"x": cx, "y": cy, "r": r, **src}, f"circle {cx} {cy} {r}", index, source=raw)
+    parsed = _callout_options(tail)
+    if parsed is None:
+        return bad('callout #N needs quoted text: callout #N "text" [size] [side] [colour]')
+    text, opts = parsed
+    if not (text.strip() and len(text) <= MAX_CALLOUT_CHARS and text.isprintable()):
+        return bad(f"callout text must be 1-{MAX_CALLOUT_CHARS} printable chars")
+    # Next to the element's edge on the chosen side, not on its centre.
+    ax, ay = {"above": (cx, y), "below": (cx, y + h), "left": (x, cy), "right": (x + w, cy)}[opts["side"]]
+    return _callout_command(ax, ay, text, opts, raw, index, {**src, "el": n})
+
+
 def _ink_line(verb: str, verb_word: str, rest: str, raw: str, index: int, in_bounds) -> Parsed | None:
     """`circle X Y R`, `arrow X1 Y1 X2 Y2`, `highlight X Y W H`, `clear`.
     A line that does not start with a number ("Circle the total") is prose."""
@@ -345,6 +462,12 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         if not ink or ink.group(1).lower() not in INK_VERBS:
             return None if m.group(1)[0].isupper() else bad("ink needs circle, arrow, highlight or clear")
         verb, rest = ink.group(1).lower(), ink.group(2).strip()
+
+    if verb in {"circle", "highlight", "callout"} and rest.startswith("#"):
+        return _element_ink(verb, rest, raw, index, elements)
+
+    if verb == "callout":
+        return _callout_line(m.group(1), rest, raw, index, in_bounds)
 
     if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
         return _element_line(verb, verb_raw, m.group(1), rest, raw, index, elements)
@@ -538,6 +661,8 @@ def format_command(cmd: Command) -> str:
         return f"circle {a['x']} {a['y']} {a['r']}"
     if cmd.verb == "arrow":
         return f"arrow {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
+    if cmd.verb == "callout":
+        return f"callout {a['x']} {a['y']} {quote(a['text'])} {a['size']} {a['side']} {a['color']}"
     return cmd.raw
 
 
@@ -549,8 +674,8 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Command:
     the two axes differently). Scroll amounts (DX DY) stay as they are, since
     the grammar defines them as an amount to scroll, not a place.
     """
-    if cmd.verb not in COORD_VERBS:
-        return cmd
+    if cmd.verb not in COORD_VERBS or cmd.args.get("px"):
+        return cmd  # element ink is in frame pixels already
     a = dict(cmd.args)
     for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
         if kx in a:

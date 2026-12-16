@@ -128,6 +128,17 @@ final class AppState: ObservableObject {
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    /// Zero retention: no history on disk, and the brain writes no prompts
+    /// or typed text (FREEFALL_ZERO_RETENTION, read when the brain starts).
+    @Published var zeroRetention: Bool {
+        didSet {
+            defaults.set(zeroRetention, forKey: HistoryStore.zeroRetentionKey)
+            if zeroRetention { HistoryStore.erase() }
+            // Tasks kept in memory while zero retention was on must not reach
+            // disk on the next save after it is turned off.
+            else if oldValue { tasks.removeAll() }
+        }
+    }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
@@ -220,6 +231,7 @@ final class AppState: ObservableObject {
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
+        zeroRetention = d.bool(forKey: HistoryStore.zeroRetentionKey)
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
@@ -670,6 +682,9 @@ extension Step {
 }
 
 enum HistoryStore {
+    /// UserDefaults key of the zero-retention setting (also read by BrainProcess).
+    static let zeroRetentionKey = "zeroRetention"
+    static var zeroRetention: Bool { UserDefaults.standard.bool(forKey: zeroRetentionKey) }
     static var url: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Freefall")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -679,7 +694,9 @@ enum HistoryStore {
         guard let d = try? Data(contentsOf: url) else { return [] }
         return (try? JSONDecoder().decode([TaskRecord].self, from: d)) ?? []
     }
+    static func erase() { try? FileManager.default.removeItem(at: url) }
     static func save(_ t: [TaskRecord]) {
+        if zeroRetention { return erase() }
         if let d = try? JSONEncoder().encode(Array(t.prefix(200))) { try? d.write(to: url, options: .atomic) }
     }
 }

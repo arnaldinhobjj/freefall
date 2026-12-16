@@ -40,6 +40,7 @@ pub const VERBS: &[&str] = &[
     "focus",
     "open",
     "ink",
+    "callout",
     "circle",
     "arrow",
     "highlight",
@@ -67,13 +68,38 @@ pub const MUTATING: &[&str] =
     &["click", "double", "drag", "type", "press", "hold", "scroll", "open", "el_press", "el_type", "el_focus"];
 pub const POINTER: &[&str] = &["move", "click", "double", "drag", "scroll", "inspect"];
 /// Guide mode shows, it never acts.
-pub const SHOW_VERBS: &[&str] = &["point_at", "el_point", "circle", "arrow", "highlight", "clear"];
+pub const SHOW_VERBS: &[&str] = &["point_at", "el_point", "callout", "circle", "arrow", "highlight", "clear"];
 pub const ELEMENT_REF_VERBS: &[&str] = &["el_press", "el_type", "el_focus", "el_point"];
 pub const COORD_VERBS: &[&str] =
-    &["move", "click", "double", "drag", "scroll", "inspect", "point_at", "circle", "arrow", "highlight"];
+    &["move", "click", "double", "drag", "scroll", "inspect", "point_at", "circle", "arrow", "highlight", "callout"];
 /// Everything Guide mode lets through; anything else is refused.
-pub const GUIDE_VERBS: &[&str] =
-    &["say", "done", "note", "task", "wait", "inspect", "point_at", "el_point", "circle", "arrow", "highlight", "clear"];
+pub const GUIDE_VERBS: &[&str] = &[
+    "say",
+    "done",
+    "note",
+    "task",
+    "wait",
+    "inspect",
+    "point_at",
+    "el_point",
+    "callout",
+    "circle",
+    "arrow",
+    "highlight",
+    "clear",
+];
+/// A floating text box on the overlay (the brain draws it; the client never gets a `callout` line).
+pub const CALLOUT_SIZES: &[&str] = &["small", "medium", "large"];
+pub const CALLOUT_SIDES: &[&str] = &["above", "below", "left", "right"];
+pub const CALLOUT_COLORS: &[(&str, &str)] = &[
+    ("blue", "#4285ff"),
+    ("green", "#22a06b"),
+    ("orange", "#f08c2e"),
+    ("red", "#e5484d"),
+    ("purple", "#8e4ec6"),
+    ("yellow", "#f5c518"),
+];
+pub const MAX_CALLOUT_CHARS: usize = 160;
 pub const STRING_VERBS: &[&str] = &["type", "say", "done", "note", "point", "open"];
 pub const MAX_WAIT_MS: i64 = 10_000;
 pub const MAX_TYPE_CHARS: usize = 2_000;
@@ -96,6 +122,7 @@ static NUM_PREFIX: LazyLock<Regex> = LazyLock::new(|| re(&format!("^{NUM}")));
 static NUM_FULL: LazyLock<Regex> = LazyLock::new(|| re(&format!("^{NUM}$")));
 static POINT_XY: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"(?s)^({NUM})[\s,]+({NUM})(.*)$")));
 static SPLIT: LazyLock<Regex> = LazyLock::new(|| re(r"[\s,]+"));
+static HEX_COLOR: LazyLock<Regex> = LazyLock::new(|| re(r"^#[0-9a-f]{6}$"));
 static CLICK_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"^x[1-3]$"));
 static TASK_ID: LazyLock<Regex> = LazyLock::new(|| re(r"^[0-9]{1,18}$"));
 static FENCE_TAG: LazyLock<Regex> = LazyLock::new(|| re(r"^[A-Za-z0-9_-]+$"));
@@ -449,6 +476,151 @@ fn element_line(
     Some(Parsed::Command(Command { verb: kind.into(), args, raw: line, index: cx.index, source }))
 }
 
+/// The quoted text of a callout and the options after it, or `None` when malformed.
+fn callout_options(tail: &str) -> Option<(String, Map<String, Value>)> {
+    let t: Vec<char> = strip(tail).chars().collect();
+    let q = *t.first()?;
+    if q != '"' && q != '\'' {
+        return None;
+    }
+    let (mut i, mut esc) = (1, false);
+    while i < t.len() {
+        if esc {
+            esc = false;
+        } else if t[i] == '\\' {
+            esc = true;
+        } else if t[i] == q {
+            break;
+        }
+        i += 1;
+    }
+    if i >= t.len() {
+        return None;
+    }
+    let text = unquote(&t[..=i].iter().collect::<String>());
+    let (mut size, mut side, mut color) = ("medium".to_string(), "below".to_string(), "#4285ff".to_string());
+    let after: String = t[i + 1..].iter().collect::<String>().replace(',', " ");
+    for word in split_ws(&after) {
+        let w = word.to_lowercase();
+        if has(CALLOUT_SIZES, &w) {
+            size = w;
+        } else if has(CALLOUT_SIDES, &w) {
+            side = w;
+        } else if let Some((_, c)) = CALLOUT_COLORS.iter().find(|(n, _)| *n == w) {
+            color = c.to_string();
+        } else if is_match(&HEX_COLOR, &w) {
+            color = w;
+        } else {
+            return None;
+        }
+    }
+    let mut opts = Map::new();
+    opts.insert("size".into(), json!(size));
+    opts.insert("side".into(), json!(side));
+    opts.insert("color".into(), json!(color));
+    Some((text, opts))
+}
+
+fn callout_text_ok(text: &str) -> bool {
+    !strip(text).is_empty() && clen(text) <= MAX_CALLOUT_CHARS && is_printable(text)
+}
+
+fn callout_command(
+    x: i64,
+    y: i64,
+    text: String,
+    opts: Map<String, Value>,
+    extra: Map<String, Value>,
+    cx: &Ctx,
+) -> Option<Parsed> {
+    let mut args = Map::new();
+    args.insert("x".into(), json!(x));
+    args.insert("y".into(), json!(y));
+    args.insert("text".into(), json!(text));
+    args.extend(opts);
+    args.extend(extra);
+    Some(Parsed::Command(Command { verb: "callout".into(), args, raw: cx.raw.into(), index: cx.index, source: None }))
+}
+
+/// `callout X Y "text" [small|medium|large] [above|below|left|right] [colour]`.
+fn callout_line(verb_word: &str, rest: &str, cx: &Ctx, in_bounds: &dyn Fn(i64, i64) -> bool) -> Option<Parsed> {
+    let Some(pm) = POINT_XY.captures(rest).ok().flatten() else {
+        return if upper_first(verb_word) { None } else { cx.bad("callout needs X Y \"text\"") };
+    };
+    let Some(xy) = nums(&[&pm[1], &pm[2]], 2) else { return cx.bad("callout needs X Y \"text\"") };
+    if !in_bounds(xy[0], xy[1]) {
+        return cx.bad(format!("callout {},{} outside screenshot", xy[0], xy[1]));
+    }
+    let Some((text, opts)) = callout_options(&pm[3]) else {
+        return cx.bad(
+            "callout X Y \"text\" takes size (small, medium, large), side (above, below, left, right) \
+             and a colour (blue, green, orange, red, purple, yellow or #rrggbb)",
+        );
+    };
+    if !callout_text_ok(&text) {
+        return cx.bad(format!("callout text must be 1-{MAX_CALLOUT_CHARS} printable chars"));
+    }
+    callout_command(xy[0], xy[1], text, opts, Map::new(), cx)
+}
+
+/// `circle #N`, `highlight #N`, `callout #N "text" ...`: ink around an element
+/// of the table, in the frame pixels of its rect. The client gets the pixel
+/// line (`highlight X Y W H`), never the id.
+fn element_ink(verb: &str, rest: &str, cx: &Ctx, elements: Option<&ElementTable>) -> Option<Parsed> {
+    let Some(m) = ELEMENT.captures(rest).ok().flatten() else {
+        return cx.bad(format!("{verb} needs #N (an element id from the table)"));
+    };
+    let n: i64 = ascii_digits(&m[1]).parse().unwrap_or(0);
+    let tail = strip(&m[2]).to_string();
+    let Some(elements) = elements else { return cx.bad("no element table this turn; use coordinates") };
+    let rect = elements.get(n).and_then(|el| {
+        let v: Vec<i64> = ["x", "y", "w", "h"].iter().filter_map(|k| el.get(*k).and_then(Value::as_i64)).collect();
+        (v.len() == 4).then_some(v)
+    });
+    let Some(r) = rect else { return cx.bad(format!("no element #{n} in the table")) };
+    let (x, y, w, h) = (r[0], r[1], r[2], r[3]);
+    let (cxx, cyy) = (x + w.div_euclid(2), y + h.div_euclid(2));
+    let source = Some(cx.raw.to_string());
+    let mut px = Map::new();
+    px.insert("px".into(), json!(true));
+    if verb == "highlight" {
+        if !tail.is_empty() {
+            return cx.bad("highlight #N takes no options");
+        }
+        let (w, h) = (w.max(1), h.max(1));
+        let mut args = px;
+        args.extend([("x".into(), json!(x)), ("y".into(), json!(y)), ("w".into(), json!(w)), ("h".into(), json!(h))]);
+        let raw = format!("highlight {x} {y} {w} {h}");
+        return Some(Parsed::Command(Command { verb: "highlight".into(), args, raw, index: cx.index, source }));
+    }
+    if verb == "circle" {
+        if !tail.is_empty() {
+            return cx.bad("circle #N takes no options");
+        }
+        let r = (py_round(w.max(h) as f64 / 2.0) + 6).max(8);
+        let mut args = px;
+        args.extend([("x".into(), json!(cxx)), ("y".into(), json!(cyy)), ("r".into(), json!(r))]);
+        let raw = format!("circle {cxx} {cyy} {r}");
+        return Some(Parsed::Command(Command { verb: "circle".into(), args, raw, index: cx.index, source }));
+    }
+    let Some((text, opts)) = callout_options(&tail) else {
+        return cx.bad("callout #N needs quoted text: callout #N \"text\" [size] [side] [colour]");
+    };
+    if !callout_text_ok(&text) {
+        return cx.bad(format!("callout text must be 1-{MAX_CALLOUT_CHARS} printable chars"));
+    }
+    // Next to the element's edge on the chosen side, not on its centre.
+    let (ax, ay) = match opts["side"].as_str().unwrap_or("below") {
+        "above" => (cxx, y),
+        "left" => (x, cyy),
+        "right" => (x + w, cyy),
+        _ => (cxx, y + h),
+    };
+    let mut extra = px;
+    extra.insert("el".into(), json!(n));
+    callout_command(ax, ay, text, opts, extra, cx)
+}
+
 fn ink_line(verb: &str, rest: &str, cx: &Ctx, in_bounds: &dyn Fn(i64, i64) -> bool) -> Option<Parsed> {
     if verb == "clear" {
         return if rest.is_empty() { cx.ok("clear", json!({})) } else { None };
@@ -545,6 +717,14 @@ pub fn parse_line_for(
         let (v, r) = (sub[1].to_lowercase(), strip(&sub[2]).to_string());
         verb = v;
         rest = r;
+    }
+
+    if ["circle", "highlight", "callout"].contains(&verb.as_str()) && rest.starts_with('#') {
+        return element_ink(&verb, &rest, &cx, elements);
+    }
+
+    if verb == "callout" {
+        return callout_line(&verb_word, &rest, &cx, &in_bounds);
     }
 
     if verb == "focus" || (["press", "click", "type", "point"].contains(&verb.as_str()) && rest.starts_with('#')) {
@@ -771,6 +951,15 @@ pub fn format_command(cmd: &Command) -> String {
         }
         "circle" => format!("circle {} {} {}", a("x"), a("y"), a("r")),
         "arrow" => format!("arrow {} {} {} {}", a("x1"), a("y1"), a("x2"), a("y2")),
+        "callout" => format!(
+            "callout {} {} {} {} {} {}",
+            a("x"),
+            a("y"),
+            quote(cmd.str_arg("text")),
+            cmd.str_arg("size"),
+            cmd.str_arg("side"),
+            cmd.str_arg("color")
+        ),
         _ => cmd.raw.clone(),
     }
 }
@@ -778,8 +967,8 @@ pub fn format_command(cmd: &Command) -> String {
 /// Convert a command written on the 0-1000 grid to frame pixels. Scroll
 /// amounts stay as they are; a circle's radius scales by the mean side.
 pub fn grid_to_frame(cmd: &Command, width: i64, height: i64) -> Command {
-    if !has(COORD_VERBS, &cmd.verb) {
-        return cmd.clone();
+    if !has(COORD_VERBS, &cmd.verb) || cmd.args.get("px") == Some(&Value::Bool(true)) {
+        return cmd.clone(); // element ink is in frame pixels already
     }
     let mut out = cmd.clone();
     for (kx, ky) in [("x", "y"), ("x1", "y1"), ("x2", "y2")] {

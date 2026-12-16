@@ -153,8 +153,9 @@ class Session:
         # Full access: paths the AI created (SafetyGate), kept across
         # restarts in the data folder. Only for a client on this machine:
         # those paths are this machine's files.
-        self.created_paths = CreatedPaths(
-            Path(cfg.data_dir) / CREATED_FILE if self.same_machine and getattr(cfg, "data_dir", "") else None)
+        # Zero retention: kept in memory only, forgotten when the brain stops.
+        keep = self.same_machine and getattr(cfg, "data_dir", "") and not getattr(cfg, "zero_retention", False)
+        self.created_paths = CreatedPaths(Path(cfg.data_dir) / CREATED_FILE if keep else None)
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -178,7 +179,8 @@ class Session:
             from ..telemetry import Telemetry
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id,
-                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files)
+                                       keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
+                                       zero_retention=getattr(cfg, "zero_retention", False))
 
     async def emit(self, kind, **data):
         if self.ws is not None:
@@ -629,6 +631,8 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
+                coach=guide and getattr(cfg, "guide_coach", True),
+                coach_wait_s=getattr(cfg, "guide_coach_wait_s", 90.0),
                 background=self.mode == "background",
             ),
         )
@@ -752,7 +756,13 @@ class Session:
             if ask and not await self.permitted(t.title):
                 return await self.not_confirmed(t)
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            # Coaching waits for the user between steps; the brain keeps that
+            # time off its own budget, so the deadline here allows for it too.
+            limit = self.cfg.max_seconds
+            bc = getattr(b, "cfg", None)
+            if bc is not None and bc.guide and bc.coach:
+                limit += bc.coach_max_steps * bc.coach_wait_s
+            async with asyncio.timeout(limit):
                 await self.fresh()
                 result = await b.run(t.title)
             if b.cfg.guide:
@@ -764,11 +774,12 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
-                await self.emit(
-                    "error",
-                    code=result.status,
-                    message="Task ended without verification",
-                )
+                message = "Task ended without verification"
+                if "openrouter_privacy" in (result.error or ""):
+                    # A fixed sentence, not the provider's error text.
+                    message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
+                               "model, or set openrouter_privacy = \"deny\" or \"\" in the config.")
+                await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)

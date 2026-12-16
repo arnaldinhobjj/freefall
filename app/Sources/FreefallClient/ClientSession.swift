@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import FreefallCore
+import SwiftUI
 
 public struct SessionConfig {
     public var brainURL = URL(string: Freefall.defaultBrainURL)!
@@ -535,10 +536,16 @@ public final class ClientSession {
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
         let h = i.params["h"]?.double ?? w
         let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
-        let color = Theme.Palette.canopy
+        let color = Self.inkColor(i.color) ?? Theme.Palette.canopy
         o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), color: color,
                            until: BuddyModel.now + Double(i.ttl_ms ?? 1200) / 1000, text: i.params["text"]?.string,
-                           clip: inkClip(m)))
+                           clip: inkClip(m), size: i.params["size"]?.string, side: i.params["side"]?.string))
+    }
+
+    /// `#rrggbb` from the brain (callout colours), else nil (the theme colour).
+    static func inkColor(_ hex: String?) -> Color? {
+        guard let h = hex, h.count == 7, h.hasPrefix("#"), let v = UInt32(h.dropFirst(), radix: 16) else { return nil }
+        return Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
     }
 
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
