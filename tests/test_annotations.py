@@ -145,3 +145,54 @@ def test_coach_note_only_in_coaching():
     base = dict(task="x", frame=f, turn=1, max_turns=3, held="none", confirmed=[], feedback=[], guide=True)
     assert "Coaching:" in build_context(**base, coach=True)
     assert "Coaching:" not in build_context(**base)
+
+
+def test_coach_sees_a_step_done_before_the_turn_ends():
+    # The user acts while the turn is still streaming (right after the point
+    # line): that change counts, with no further change needed.
+    brain, ring, rec = coach_brain([
+        'say "Open the File menu."\npoint 10 5 "File"\n',
+        'done "shown"\n',
+    ], wait_s=0.5)
+    execute = rec.execute
+
+    async def acting(cmd, fr):
+        res = await execute(cmd, fr)
+        if cmd.verb == "point_at":
+            await asyncio.sleep(0.01)
+            f = Frame(frame()[13:], W, H, brain.clock.now())
+            f.changed = True
+            ring.push(f, seq=2)
+        return res
+
+    rec.execute = acting
+    result = asyncio.run(brain.run("how do I export"))
+    assert result.status == "done" and result.summary == "shown" and result.turns == 2
+
+
+def test_stale_callout_is_not_drawn(monkeypatch):
+    import freefall.server.dispatch as dispatch
+
+    sent = []
+
+    class S:
+        mode, local = "guide", False
+        ring = FrameRing(2)
+
+        class clock:
+            @staticmethod
+            def now():
+                return 9.0
+
+        def scripted_ok(self, mode):
+            return True
+
+        async def emit(self, kind, **data):
+            sent.append((kind, data))
+
+    monkeypatch.setattr(dispatch, "stale", lambda *a: True)
+    sink = WireSink.__new__(WireSink)
+    sink.s, sink.scripted = S(), False
+    cmd = parse_line('callout 10 20 "Open Settings"', width=W, height=H)
+    res = asyncio.run(sink.execute(cmd, Frame(frame()[13:], W, H, 0.0)))
+    assert res.error == "stale_target" and sent == []

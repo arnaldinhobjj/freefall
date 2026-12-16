@@ -153,6 +153,8 @@ class WireSink(Executor):
         if cmd.verb == "callout":
             # Drawn by the brain, not run by the client: a text box next to
             # X Y on the overlay (ClientSession.ink, shape "callout").
+            if frame is not None and stale(cmd, frame, s.ring.newest(), s.clock.now()):
+                return ExecResult(cmd, error="stale_target")  # the screen moved under it
             a = cmd.args
             await s.emit("ink.draw", shape="callout",
                          params={"x": a["x"], "y": a["y"], "w": 1, "h": 1, "text": a["text"],

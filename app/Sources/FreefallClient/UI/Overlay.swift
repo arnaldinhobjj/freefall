@@ -143,6 +143,9 @@ struct InkLayer: View {
                 case "label":
                     Self.label(&c, ink.text ?? "", near: r, size: size, color: ink.color)
                 case "callout":
+                    // Every display's canvas gets the same inks: draw a callout
+                    // only on the display its anchor is on.
+                    guard CGRect(origin: .zero, size: size).contains(CGPoint(x: r.minX, y: r.minY)) else { continue }
                     Self.callout(&c, ink.text ?? "", at: CGPoint(x: r.minX, y: r.minY), textSize: ink.size,
                                  side: ink.side, canvas: size, color: ink.color)
                 case "text":

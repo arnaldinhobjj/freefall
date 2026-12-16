@@ -210,6 +210,7 @@ class Brain:
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self._user_acted = False  # guide coaching: the screen changed while waiting
+        self._shown_t: float | None = None  # guide coaching: when this turn first showed a step
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -361,6 +362,8 @@ class Brain:
             self._refuse(cmd, timing, assessment)
             return
         self._showed = True
+        if self._shown_t is None:
+            self._shown_t = self.clock.now()
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
@@ -813,7 +816,10 @@ class Brain:
         sets `_user_acted`."""
         t0 = self.clock.now()
         self._user_acted = False
-        frame = await self.ring.wait_change_after(t0, self.cfg.coach_wait_s)
+        # Watch from when the step was shown, not from the end of the stream:
+        # the user may already have done it while the turn was finishing.
+        since = self._shown_t if self._shown_t is not None else t0
+        frame = await self.ring.wait_change_after(since, self.cfg.coach_wait_s)
         if frame is not None and not self.killswitch.stopped:
             self._user_acted = True
             # Let the app finish reacting (a menu opening, a page loading).
@@ -957,6 +963,7 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
+            self._shown_t = None
             self._turn_verbs = set()
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None and hold is not None and threshold is not None:
