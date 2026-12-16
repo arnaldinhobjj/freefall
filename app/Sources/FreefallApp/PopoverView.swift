@@ -241,6 +241,9 @@ struct PopoverView: View {
             Button("History", action: openHistory).buttonStyle(LinkButton())
             Button("Settings", action: openSettings).buttonStyle(LinkButton())
             Spacer()
+            if Updater.configured {
+                Button("Updates") { Updater.shared.checkForUpdates(nil) }.buttonStyle(LinkButton())
+            }
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(LinkButton())
         }
     }

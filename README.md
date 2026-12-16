@@ -32,6 +32,8 @@ open app/build/Freefall.app
 
 The app starts its own brain. Onboarding asks for three permissions, lets you pick a model and paste its key (saved in your login Keychain), tells you plainly what it will send and to whom (see [What leaves your computer](#what-leaves-your-computer)), then runs a **dry run**: Freefall plans steps on your real screen and shows where it would act, and clicks nothing. No key yet? Pick **Demo**, a scripted model that needs no key and no network.
 
+**Download instead of building** (from the first tagged release on): a signed and notarized `Freefall-<version>.dmg` on the [Releases](https://github.com/arnaldinhobjj/freefall/releases) page, or `brew install --cask arnaldinhobjj/freefall/freefall`. That app carries its own Python brain, so it needs no clone, Command Line Tools or Python, and it updates itself (Sparkle, signed updates). How releases are built: [app/RELEASING.md](app/RELEASING.md).
+
 Terminal only, no app:
 
 ```bash

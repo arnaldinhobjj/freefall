@@ -1,0 +1,226 @@
+# Tag vX.Y.Z: build Freefall.app with its Python brain inside, sign it with
+# the Developer ID, notarize and staple a .dmg, publish it on GitHub Releases
+# with a Sparkle appcast, and update the Homebrew cask.
+#
+# Needs these repository secrets (Settings > Secrets and variables > Actions):
+#   MACOS_CERT_P12           base64 of the "Developer ID Application" certificate + key (.p12)
+#   MACOS_CERT_PASSWORD      the .p12 password
+#   NOTARY_KEY_P8            base64 of an App Store Connect API key (.p8)
+#   NOTARY_KEY_ID            that key's id
+#   NOTARY_ISSUER            its issuer id
+#   SPARKLE_ED_PRIVATE_KEY   Sparkle EdDSA private key (from Sparkle's generate_keys -x)
+#   HOMEBREW_TAP_TOKEN       optional: a token that can push to arnaldinhobjj/homebrew-freefall
+# and this repository variable:
+#   SPARKLE_PUBLIC_KEY       the matching public key (goes into Info.plist)
+# Without the signing secrets the job stops at the first step and says which are missing.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build without publishing (e.g. 0.3.0-test)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Sign, notarize and publish (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    # Each secret is given only to the step that uses it, so the app and
+    # brain build (which runs third-party build backends) never sees them.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Check secrets and version
+        id: v
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+          # Only whether each is set reaches this step, never the value.
+          HAS_MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 != '' }}
+          HAS_MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
+          HAS_NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 != '' }}
+          HAS_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID != '' }}
+          HAS_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER != '' }}
+          HAS_SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY != '' }}
+          HAS_SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY != '' }}
+        run: |
+          missing=""
+          for n in MACOS_CERT_P12 MACOS_CERT_PASSWORD NOTARY_KEY_P8 NOTARY_KEY_ID NOTARY_ISSUER SPARKLE_ED_PRIVATE_KEY SPARKLE_PUBLIC_KEY; do
+            eval "val=\${HAS_$n:-false}"
+            [ "$val" = "true" ] || missing="$missing $n"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing release secrets or variables:$missing (see the top of .github/workflows/release.yml)"
+            exit 1
+          fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            version="$VERSION_INPUT"; publish=0
+          else
+            version="${GITHUB_REF_NAME#v}"; publish=1
+          fi
+          case "$version" in
+            *[!0-9A-Za-z.-]*|"") echo "::error::bad version '$version'"; exit 1 ;;
+          esac
+          # Only X.Y.Z is stable. A tag like v0.3.0-rc.1 is published as a
+          # GitHub prerelease (not served by releases/latest, so Sparkle skips
+          # it) and does not touch the Homebrew cask.
+          if printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            stable=1
+          else
+            stable=0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Import the Developer ID certificate
+        id: cert
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/release.keychain-db"
+          KC_PASS="$(uuidgen)"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          ID="$(security find-identity -v -p codesigning "$KC" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)"
+          [ -n "$ID" ] || { echo "::error::No 'Developer ID Application' identity in MACOS_CERT_P12"; exit 1; }
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+
+      - name: Build, bundle the brain, sign
+        working-directory: app
+        env:
+          FREEFALL_SIGN_ID: ${{ steps.cert.outputs.id }}
+          FREEFALL_VERSION: ${{ steps.v.outputs.version }}
+          FREEFALL_BUILD: ${{ steps.v.outputs.build }}
+          FREEFALL_BUNDLE_BRAIN: "1"
+          FREEFALL_SPARKLE: "1"
+          FREEFALL_SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: scripts/bundle.sh
+
+      - name: Check the bundle
+        working-directory: app
+        run: |
+          codesign --verify --deep --strict --verbose=2 build/Freefall.app
+          build/Freefall.app/Contents/Resources/brain/bin/python3 -I -m freefall.cli --help >/dev/null
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Freefall.app/Contents/Info.plist
+
+      - name: Disk image, notarize, staple
+        working-directory: app
+        env:
+          FREEFALL_SIGN_ID: ${{ steps.cert.outputs.id }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          scripts/make-dmg.sh "${{ steps.v.outputs.version }}"
+          echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          NOTARY_KEY_PATH="$RUNNER_TEMP/notary.p8" scripts/notarize.sh "build/Freefall-${{ steps.v.outputs.version }}.dmg"
+          rm -f "$RUNNER_TEMP/notary.p8"
+
+      - name: Sparkle appcast
+        working-directory: app
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          DMG="build/Freefall-$V.dmg"
+          SIGN="$(find .build/artifacts -path '*Sparkle*/bin/sign_update' -type f | head -1)"
+          [ -n "$SIGN" ] || { echo "::error::sign_update not found in the Sparkle package"; exit 1; }
+          printf '%s' "$SPARKLE_ED_PRIVATE_KEY" > "$RUNNER_TEMP/ed.key"
+          ATTRS="$("$SIGN" --ed-key-file "$RUNNER_TEMP/ed.key" "$DMG")"
+          rm -f "$RUNNER_TEMP/ed.key"
+          URL="https://github.com/${{ github.repository }}/releases/download/v$V/Freefall-$V.dmg"
+          cat > build/appcast.xml <<XML
+          <?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>
+              <title>Freefall</title>
+              <item>
+                <title>Freefall $V</title>
+                <pubDate>$(date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
+                <sparkle:version>${{ steps.v.outputs.build }}</sparkle:version>
+                <sparkle:shortVersionString>$V</sparkle:shortVersionString>
+                <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+                <link>https://github.com/${{ github.repository }}/releases/tag/v$V</link>
+                <enclosure url="$URL" type="application/octet-stream" $ATTRS />
+              </item>
+            </channel>
+          </rss>
+          XML
+          xmllint --noout build/appcast.xml
+
+      - name: Keep the build (every run)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: Freefall-${{ steps.v.outputs.version }}
+          path: |
+            app/build/Freefall-${{ steps.v.outputs.version }}.dmg
+            app/build/appcast.xml
+
+      - name: Publish the GitHub release
+        if: steps.v.outputs.publish == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          # A rerun after a later step failed finds the release already there:
+          # keep it (its DMG is what users download) and go on to the cask.
+          if gh release view "v$V" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release v$V already exists: keeping its assets"
+            exit 0
+          fi
+          PRE=""
+          [ "${{ steps.v.outputs.stable }}" = "1" ] || PRE="--prerelease"
+          gh release create "v$V" "app/build/Freefall-$V.dmg" app/build/appcast.xml \
+            --repo "${{ github.repository }}" --title "Freefall $V" --generate-notes $PRE
+
+      - name: Update the Homebrew cask
+        if: steps.v.outputs.publish == '1' && steps.v.outputs.stable == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set: skipping the cask update"; exit 0
+          fi
+          V="${{ steps.v.outputs.version }}"
+          # Hash the DMG that is actually on the release, which differs from
+          # this run's build when the release came from an earlier run.
+          gh release download "v$V" --repo "${{ github.repository }}" \
+            --pattern "Freefall-$V.dmg" --dir "$RUNNER_TEMP/published" --clobber
+          SHA="$(shasum -a 256 "$RUNNER_TEMP/published/Freefall-$V.dmg" | cut -d' ' -f1)"
+          git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/arnaldinhobjj/homebrew-freefall.git" "$RUNNER_TEMP/tap"
+          mkdir -p "$RUNNER_TEMP/tap/Casks"
+          sed -e "s/version \"VERSION\"/version \"$V\"/" -e "s/sha256 \"SHA256\"/sha256 \"$SHA\"/" \
+            packaging/homebrew/freefall.rb > "$RUNNER_TEMP/tap/Casks/freefall.rb"
+          cd "$RUNNER_TEMP/tap"
+          git config user.name "freefall-release"
+          git config user.email "freefall-release@users.noreply.github.com"
+          git add Casks/freefall.rb
+          if git diff --cached --quiet; then
+            echo "Cask already at $V"; exit 0
+          fi
+          git commit -m "freefall $V"
+          git push
+
+      - name: Remove the signing keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
