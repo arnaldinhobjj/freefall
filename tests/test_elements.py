@@ -359,3 +359,20 @@ def test_click_by_name_still_asks_before_send():
             await asyncio.wait_for(s.job, 2)
 
     asyncio.run(run())
+
+
+def test_element_table_stays_inside_its_prompt_budget():
+    """Worst case for the planner prompt: the most elements the client may
+    send, each with the longest name and value. One line per element, and
+    about 2 tokens per 7 characters keeps the table under ~6.5k tokens."""
+    from freefall.elements import MAX_ELEMENTS, PROMPT_VALUE_CHARS
+
+    els = [dict(n=i, role="AXTextField", title="N" * 500 + '"\n', value="V" * 500, x=i, y=i, w=10, h=10)
+           for i in range(1, MAX_ELEMENTS + 50)]
+    t = parse_table(payload(*els, size=(1920, 1080)))
+    lines = t.lines("norm1000")
+    assert len(lines) == MAX_ELEMENTS
+    assert all("\n" not in line and len(line) <= 2 * PROMPT_VALUE_CHARS + 60 for line in lines)
+    assert sum(len(line) + 1 for line in lines) <= 23_000  # 22.4k today
+    golden = t.lines("pixels")[0]
+    assert golden == f'#1 text field "{"N" * PROMPT_VALUE_CHARS}" = "{"V" * PROMPT_VALUE_CHARS}" @6,6'

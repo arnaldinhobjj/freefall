@@ -707,3 +707,25 @@ def test_mcp_http_refuses_other_hosts_and_origins(monkeypatch):
             assert local_origin.status_code == 200
 
     asyncio.run(run())
+
+
+def test_concurrent_mcp_calls_run_one_task_at_a_time():
+    """Two agents call at once: one task starts, the other is told the
+    session is busy; read-only calls keep working while it runs."""
+    async def run():
+        async with (
+            client() as (ws, s),
+            create_connected_server_and_client_session(build(s)) as c,
+        ):
+            results = await asyncio.gather(
+                *(c.call_tool("freefall_run_task", {"text": f"task {i}"}) for i in range(4)))
+            ok = [r for r in results if not r.isError]
+            busy = [r for r in results if r.isError]
+            assert len(ok) == 1 and len(busy) == 3
+            assert all("busy" in r.content[0].text for r in busy)
+            reads = await asyncio.gather(c.call_tool("freefall_tasks", {}), c.call_tool("freefall_tasks", {}))
+            assert not any(r.isError for r in reads)
+            await until(ws, "computer.commands")
+            assert not (await c.call_tool("freefall_stop", {})).isError
+
+    asyncio.run(run())
