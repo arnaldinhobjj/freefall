@@ -680,6 +680,31 @@ def cmd_run(args) -> int:
 
 
 # ---------------------------------------------------------------------- replay
+def cmd_purge(args) -> int:
+    """Delete all run logs (*.jsonl directly in runs_dir); nothing else."""
+    from .telemetry import prune_runs
+
+    try:
+        d = Path(load_config().runs_dir).expanduser()
+    except ConfigError:
+        d = Path(Config().runs_dir)
+    logs = [p for p in d.glob("*.jsonl") if p.is_file() and not p.is_symlink()] if d.is_dir() else []
+    if not logs:
+        print(f"no run logs in {d}")
+        return 0
+    if not args.yes:
+        try:
+            answer = input(f"Delete {len(logs)} run log(s) in {d}? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in {"y", "yes"}:
+            print("nothing deleted")
+            return 1
+    deleted = prune_runs(d, keep_days=0, keep_files=0, now=None, everything=True)
+    print(f"deleted {len(deleted)} run log(s) from {d}")
+    return 0 if len(deleted) == len(logs) else 1
+
+
 def cmd_replay(args) -> int:
     from .brain import timing_table
     from .clock import ActionTiming
@@ -830,6 +855,10 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default=None,
                     help="run file or runs directory (latest); default: runs_dir (~/.freefall/runs)")
     rp.set_defaults(func=cmd_replay)
+
+    pg = sub.add_parser("purge", help="delete every recorded run log in runs_dir (~/.freefall/runs)")
+    pg.add_argument("--yes", action="store_true", help="do not ask first")
+    pg.set_defaults(func=cmd_purge)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
     common(b)

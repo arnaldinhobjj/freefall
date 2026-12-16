@@ -32,10 +32,12 @@ def private_dirs(d: Path) -> None:
         p.mkdir(mode=0o700, exist_ok=True)
 
 
-def prune_runs(d: Path, keep_days: float, keep_files: int, now: float | None = None) -> list[Path]:
+def prune_runs(d: Path, keep_days: float, keep_files: int, now: float | None = None, *,
+               everything: bool = False) -> list[Path]:
     """Delete run logs older than `keep_days`, then the oldest beyond
-    `keep_files` (0 turns either rule off). Only `*.jsonl` files directly in
-    `d` are touched. Returns what was deleted."""
+    `keep_files` (0 turns either rule off); `everything` deletes them all
+    (`freefall purge`). Only `*.jsonl` files directly in `d` are touched.
+    Returns what was deleted."""
     now = time.time() if now is None else now
     logs = []
     for entry in d.glob("*.jsonl"):
@@ -46,7 +48,7 @@ def prune_runs(d: Path, keep_days: float, keep_files: int, now: float | None = N
             continue
     logs.sort(reverse=True)  # newest first
     doomed = [p for i, (mtime, p) in enumerate(logs)
-              if (keep_days > 0 and now - mtime > keep_days * 86400) or (keep_files > 0 and i >= keep_files)]
+              if everything or (keep_days > 0 and now - mtime > keep_days * 86400) or (keep_files > 0 and i >= keep_files)]
     deleted = []
     for p in doomed:
         try:
