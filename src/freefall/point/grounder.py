@@ -55,7 +55,7 @@ class GrounderPointer:
         self.guard = guard  # pointer_guard_box: refuse frames lit outside it, before any upload
         self.name = f"grounder:{grounder.name}"
 
-    async def point(self, instruction: str, *, frames, dispatch: Callable[[str], Awaitable[bool]],
+    async def point(self, instruction: str, *, frames, dispatch: Callable[..., Awaitable[bool]],
                     should_stop: Callable[[], bool] = lambda: False, stop_after_press: bool = False) -> PointResult:
         t0 = time.perf_counter()
         parsed = split_instruction(instruction)
@@ -81,7 +81,7 @@ class GrounderPointer:
         if should_stop():
             return PointResult("stopped", steps=1, step_ms=[ms])
         line = line_for(kind, *pt)
-        ok = await dispatch(line)
+        ok = await dispatch(line, frame)  # the frame the coordinates came from
         status = ("pressed" if stop_after_press else "done") if ok else "error"
         return PointResult(status, "" if ok else "the line was refused or failed", steps=1, step_ms=[ms],
                            lines=[line], first_press_ms=ms if kind != "move" else None)

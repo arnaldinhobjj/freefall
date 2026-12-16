@@ -158,8 +158,11 @@ async def run_trial(provider, scene: Scene, index: int, max_tokens: int = 200) -
         async with asyncio.timeout(60):
             async for chunk in provider.stream(messages, images=[frame], max_tokens=max_tokens):
                 for p in parser.feed(chunk):
-                    if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
+                    if isinstance(p, Command) and trial.first_line_ms is None:
+                        # The loop runs the first command as soon as it parses
+                        # (a say or wait too): that is the latency ranked on.
                         trial.first_line_ms = (time.perf_counter() - t0) * 1000
+                    if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
                         trial.line = p.raw
                         trial.hit = is_hit(p, scene.box)
                         break
@@ -167,8 +170,9 @@ async def run_trial(provider, scene: Scene, index: int, max_tokens: int = 200) -
                     break
             if not trial.line:
                 for p in parser.flush():
-                    if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
+                    if isinstance(p, Command) and trial.first_line_ms is None:
                         trial.first_line_ms = (time.perf_counter() - t0) * 1000
+                    if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
                         trial.line = p.raw
                         trial.hit = is_hit(p, scene.box)
         if not trial.line:

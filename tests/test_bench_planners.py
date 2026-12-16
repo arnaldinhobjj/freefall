@@ -89,14 +89,17 @@ def test_grounder_pointer_dispatches_one_line():
         def newest(self):
             return object()
 
-    sent = []
+    sent, sources = [], []
 
-    async def dispatch(line):
+    async def dispatch(line, source=None):
         sent.append(line)
+        sources.append(source)
         return True
 
-    r = asyncio.run(GrounderPointer(G()).point("Right click the Apply button", frames=Frames(), dispatch=dispatch))
+    frames = Frames()
+    r = asyncio.run(GrounderPointer(G()).point("Right click the Apply button", frames=frames, dispatch=dispatch))
     assert r.status == "done" and sent == ["click 40 60 right"] and r.lines == sent
+    assert sources[0] is not None  # the frame the coordinates came from, for the stale check
 
 
 def test_grounder_pointer_not_found_and_unsupported():
@@ -110,7 +113,7 @@ def test_grounder_pointer_not_found_and_unsupported():
         def newest(self):
             return object()
 
-    async def dispatch(line):  # pragma: no cover - must not be called
+    async def dispatch(line, source=None):  # pragma: no cover - must not be called
         raise AssertionError(line)
 
     p = GrounderPointer(G())
@@ -155,7 +158,7 @@ def test_grounder_pointer_applies_the_frame_guard():
     def guard(jpeg):
         raise ValueError("lit outside the box")
 
-    async def dispatch(line):  # pragma: no cover - must not be called
+    async def dispatch(line, source=None):  # pragma: no cover - must not be called
         raise AssertionError(line)
 
     r = asyncio.run(GrounderPointer(G(), guard=guard).point("Click Apply", frames=Frames(), dispatch=dispatch))
@@ -174,3 +177,17 @@ def test_grounder_lane_starts_and_gets_its_own_prompt(monkeypatch):
     assert status.startswith("ok") and fix is None
     lane = system_prompt(pointer="grounder")
     assert "Write drag and scroll lines yourself" in lane and "drag or scroll" not in lane
+
+
+def test_first_command_latency_counts_a_say_before_the_click():
+    scene = make_scene(3)
+
+    class SayFirst(Stub):
+        async def stream(self, messages, images=(), max_tokens=200):
+            yield 'say "On it."\n'
+            await asyncio.sleep(0.05)
+            x0, y0, x1, y1 = scene.box
+            yield f"click {(x0 + x1) // 2} {(y0 + y1) // 2}\n"
+
+    t = asyncio.run(run_trial(SayFirst(), scene, 0))
+    assert t.hit and t.first_line_ms is not None and t.first_line_ms < 40
