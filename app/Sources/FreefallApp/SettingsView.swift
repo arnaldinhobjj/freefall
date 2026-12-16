@@ -22,6 +22,8 @@ struct SettingsView: View {
 
     @ObservedObject var state: AppState
     @State var pane: Pane? = .general
+    @State var launchAtLogin = LoginItem.isOn
+    @State var loginItemFailed = false
     @StateObject var mic = MicrophonePermission()
 
     var body: some View {
@@ -79,6 +81,19 @@ struct SettingsView: View {
                 }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                Toggle("Open Freefall at login", isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { on in
+                        loginItemFailed = !LoginItem.set(on)
+                        launchAtLogin = LoginItem.isOn
+                    }))
+                if loginItemFailed {
+                    Text("macOS did not allow it. Move Freefall to Applications and try again.")
+                        .font(T.callout).foregroundStyle(P.cutaway)
+                } else if LoginItem.needsApproval {
+                    Text("Approve Freefall in System Settings > General > Login Items.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
             }
             safetySection
             brainSection

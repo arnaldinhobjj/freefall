@@ -8,8 +8,24 @@ public struct AXNode: CustomStringConvertible {
 
     public init(_ element: AXUIElement) { self.element = element }
 
-    public static func application(pid: pid_t) -> AXNode { AXNode(AXUIElementCreateApplication(pid)) }
-    public static var systemWide: AXNode { AXNode(AXUIElementCreateSystemWide()) }
+    /// How long one Accessibility call may wait for the target app. The
+    /// system default is 6 s, so a hung app could freeze the executor; at
+    /// 0.5 s the call fails instead and the executor falls back to events.
+    public static let messagingTimeout: Float = 0.5
+    /// Set once, on the system-wide element: that makes it the default for
+    /// every element this process asks about.
+    private static let timeoutSet: Bool = {
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), AXNode.messagingTimeout) == .success
+    }()
+
+    public static func application(pid: pid_t) -> AXNode {
+        _ = timeoutSet
+        return AXNode(AXUIElementCreateApplication(pid))
+    }
+    public static var systemWide: AXNode {
+        _ = timeoutSet
+        return AXNode(AXUIElementCreateSystemWide())
+    }
 
     public func attr(_ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
