@@ -28,6 +28,7 @@ press KEY[+KEY]           (e.g. press {modifier}+l, press return, press {modifie
 hold KEY | release KEY    (modifiers only, release what you hold)
 hold mouse [left|right|middle] | release mouse   (press or release a button at the pointer; move while held drags)
 wait MS                   (max 10000)
+wait idle | wait window | wait for "Name"   [MS]   (wait until the screen settles, a window opens or closes, or an element with that name appears; at most MS, default 5000. Prefer these to a fixed wait)
 open "App Name"           (launch or bring forward an app, or open a folder)
 inspect X Y W H           (zoom into a region; you get it next turn)
 say "short reply"         (spoken/printed to the user, keep it brief)

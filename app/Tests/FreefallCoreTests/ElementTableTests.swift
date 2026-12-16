@@ -76,6 +76,15 @@ import Testing
         #expect(!ElementOrdering.sameTable(all, few))
     }
 
+    @Test func tableSkipsSliversAndNamelessLayoutNodes() {
+        let sliver = ElementEntry(info: AXElementInfo(role: "AXButton", title: "Hidden", x: 0, y: 0, w: 1, h: 30), actionable: true,
+                                  snapshot: snap("AXButton", name: "Hidden"), ref: 1)
+        let group = ElementEntry(info: AXElementInfo(role: "AXGroup", x: 0, y: 0, w: 200, h: 200), actionable: false,
+                                 snapshot: snap("AXGroup", name: ""), ref: 2)
+        let (t, cut) = ElementOrdering.numbered([sliver, group, entry("AXButton", 5, 5, actionable: true, ref: 3)])
+        #expect(t.map(\.ref) == [3] && !cut)
+    }
+
     @Test func storeKeepsTheLastTables() {
         var s = ElementTableStore<Int>(capacity: 2)
         let (t, _) = ElementOrdering.numbered([entry("AXButton", 0, 0, actionable: true, ref: 9)])

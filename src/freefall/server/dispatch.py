@@ -231,16 +231,23 @@ class WireSink(Executor):
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         await s.label("Working")
         sent = s.ring.seq  # a change from the action can arrive before its acknowledgement
+        t0 = s.clock.now()
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        latency_ms = round((s.clock.now() - t0) * 1000, 1)
+        via = bgverify.via_of(reply)
+        info = {"tier": via or "client", "latency_ms": latency_ms}
         if not reply or reply.get("ok") is not True:
             error = (reply or {}).get("error") or "no acknowledgement"
-            self.count("error", via=bgverify.via_of(reply), error=error)
-            return ExecResult(cmd, error=error)
-        via = bgverify.via_of(reply)
+            self.count("error", via=via, error=error)
+            return ExecResult(cmd, error=error, exec=dict(info, outcome="error", verified=False))
         outcome, error = await self.verify(cmd, item, reply, via, sent, frame)
         self.count(outcome, via=via, error=error)
+        info.update(outcome=outcome, verified=(True if outcome in ("ok", "retried_ok") and self.verifies(via) else
+                                               False if outcome in ("no_change", "error") else None))
+        if outcome in ("retried_ok", "error") and self.verifies(via):
+            info["fallback"] = "the accessibility press changed nothing; retried as events"
         if error:
-            return ExecResult(cmd, error=error)
+            return ExecResult(cmd, error=error, exec=info)
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
@@ -248,15 +255,20 @@ class WireSink(Executor):
         # no_change is not a failure (it may have worked invisibly), but the
         # planner should look before relying on it.
         note = "acknowledged, but the screen did not change; check that it worked" if outcome == "no_change" else None
-        return ExecResult(cmd, posted_t=s.clock.now(), note=note)
+        return ExecResult(cmd, posted_t=s.clock.now(), note=note, exec=info)
+
+    def verifies(self, via) -> bool:
+        """Whether verify() checks this result for a screen change."""
+        s = self.s
+        return (s.mode == "background" and via in bgverify.VERIFY_VIA and getattr(s.cfg, "bg_verify", True)
+                and s.ring.newest() is not None)
 
     async def verify(self, cmd, item, reply, via, sent=None, frame=None):
         """Background mode: after an AX press, wait for the screen to change.
         Returns (stats outcome, error for the model or None)."""
         s = self.s
         cfg = s.cfg
-        if (s.mode != "background" or via not in bgverify.VERIFY_VIA or not getattr(cfg, "bg_verify", True)
-                or s.ring.newest() is None):
+        if not self.verifies(via):
             return "ok", None
         # By frame sequence, not clock time (Windows' clock ticks in ~15 ms steps).
         since = s.ring.seq if sent is None else sent
@@ -402,6 +414,8 @@ class SessionBrain(Brain):
             await self._dispatch(
                 cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame
             )
+            if self.timings:
+                self._log("timing", **self.timings[-1].to_dict())  # direct steps get a run-log line too
             if self.interrupted.is_set() or self.timings[-1].extra["verdict"] == "deny":
                 break
         return self.confirmed

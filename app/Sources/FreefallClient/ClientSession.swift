@@ -207,12 +207,14 @@ public final class ClientSession {
         appObservers.removeAll()
         capturing = true  // no more retries
         capturer?.stop()
+        frameWindow.reset()
         tap?.stop()
         stateTimer?.invalidate()
         connection.close()
     }
 
     func opened() {
+        frameWindow.reset()
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations,
@@ -351,9 +353,25 @@ public final class ClientSession {
         }
     }
 
+    /// At most two frames on the socket at once; while it is full only the
+    /// newest waits (FrameSendWindow), so a slow brain never plans on a
+    /// screen that sat in a send queue.
+    var frameWindow = FrameSendWindow<CapturedFrame>(limit: 2)
+
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen else { return }
-        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
+        if let now = frameWindow.offer(f) { transmit(now) }
+    }
+
+    func transmit(_ f: CapturedFrame) {
+        guard connection.isOpen, !stopped else {
+            frameWindow.reset()
+            return
+        }
+        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg)) { [weak self] in
+            guard let self, let next = self.frameWindow.completed() else { return }
+            self.transmit(next)
+        }
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping

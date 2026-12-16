@@ -92,6 +92,24 @@ class BrainConfig:
     redact_pii: bool = False
 
 
+# What to try instead when the same kind of step keeps failing (_dead_end).
+DEAD_END_HINTS = {
+    "el_press": "click the element's position instead, or use the keyboard",
+    "el_type": "click the field, then type",
+    "el_focus": "click the field instead",
+    "click": "use the element by #N, a keyboard shortcut or a menu",
+    "type": "click the field first, or paste it",
+    "press": "use the menu bar or click the control instead",
+    "open": "check the exact app or folder name, or open it from the Dock or Finder",
+}
+
+
+# `wait idle`: no new frame for this long means the screen settled (the
+# client sends frames only when something changed).
+WAIT_IDLE_S = 0.4
+WAIT_POLL_S = 0.05
+
+
 # Shortcuts the system handles, not the app in front (macOS names).
 GLOBAL_COMBOS = [
     {"cmd", "space"}, {"cmd", "option", "space"}, {"control", "space"},
@@ -225,6 +243,7 @@ class Brain:
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self._failures: dict[tuple[str, str], int] = {}  # (verb, error) -> times this task
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self._user_acted = False  # guide coaching: the screen changed while waiting
         self._shown_t: float | None = None  # guide coaching: when this turn first showed a step
@@ -394,6 +413,15 @@ class Brain:
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
+        if cmd.verb == "wait_until":
+            if assessment is not None:
+                assessment.cancel()  # waiting changes nothing: no gate, no client
+            timing.dispatched_t = self.clock.now()
+            outcome = await self._wait_until(cmd)
+            self.confirmed.append(f"{cmd.as_written} ({outcome})")
+            timing.extra["wait"] = outcome
+            self._finish_timing(timing)
+            return
         if cmd.verb == "point":
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
@@ -442,6 +470,8 @@ class Brain:
             self._finish_timing(timing)
             return
         res = await self.executor.execute(cmd, frame)
+        if res.exec:
+            timing.extra["exec"] = res.exec
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
@@ -459,10 +489,46 @@ class Brain:
             not_run = getattr(self.gate, "not_run", None)
             if res.error == "stale_target" and not_run is not None:
                 not_run(cmd)  # refused before sending: the plan state stays as it was
-            self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+            self.feedback.append(f"{cmd.as_written} failed: {res.error}{self._dead_end(cmd, res.error)}")
         elif getattr(res, "note", None):
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         self._finish_timing(timing)
+
+    def _dead_end(self, cmd: Command, error: str) -> str:
+        """The same verb failing the same way again this run: tell the planner
+        to stop retrying that strategy (a hint appended to the failure)."""
+        key = (cmd.verb, error.split(":")[0][:60])
+        self._failures[key] = n = self._failures.get(key, 0) + 1
+        if n < 2:
+            return ""
+        alt = DEAD_END_HINTS.get(cmd.verb, "try another way to reach the goal")
+        return f" (failed this way {n} times this task: do not repeat it; {alt})"
+
+    async def _wait_until(self, cmd: Command) -> str:
+        """`wait idle|window|for "Name"`: poll what the client already sends
+        (frames, their window count, element tables) instead of sleeping a
+        fixed time. Returns what happened, for the planner's history."""
+        until, end = cmd.args["until"], self.clock.now() + cmd.args["ms"] / 1000
+        start = self.ring.newest()
+        windows = start.meta.get("windows") if start is not None else None
+        name = cmd.args.get("name", "").casefold()
+        while True:
+            now, f = self.clock.now(), self.ring.newest()
+            if self.killswitch.stopped or self.interrupted.is_set():
+                return "interrupted"
+            if until == "idle" and f is not None and now - f.t >= WAIT_IDLE_S:
+                return "screen idle"
+            if until == "window" and f is not None and isinstance(windows, int):
+                now_w = f.meta.get("windows")
+                if isinstance(now_w, int) and now_w != windows:
+                    return "a window opened" if now_w > windows else "a window closed"
+            if until == "element" and self.elements is not None and (t := self.elements.latest) is not None:
+                if any(name in (element_name(el) or "").casefold() or name in (el.get("value") or "").casefold()
+                       for el in t.elements.values()):
+                    return "found"
+            if now >= end:
+                return "timed out"
+            await asyncio.sleep(WAIT_POLL_S)
 
     def _repeat_check(self, cmd: Command) -> str:
         """The deny reason when `cmd` would be the same click once too often
@@ -857,6 +923,7 @@ class Brain:
         right after our own action) triggers a `needs_replan` question."""
         checked_seq = 0
         base = self.ring.newest()  # what the planner was shown
+        base_front = self.frontmost_app()
         while True:
             await asyncio.sleep(0.1)
             f = self.ring.newest()
@@ -865,6 +932,17 @@ class Brain:
             if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
                 continue
             checked_seq = f.seq
+            shift = self._focus_shift(f, base, base_front)
+            if shift:
+                # A dialog or another app took over on its own: the rest of
+                # the plan was written for a screen that is gone. No model
+                # question needed (it would only add latency).
+                self.print(f"focus shift ({shift}): stopping this turn")
+                self._log("focus_shift", reason=shift)
+                self.feedback.append(f"{shift} while the plan ran, so the rest of it was skipped. "
+                                     "Re-plan from the new screenshot.")
+                self.interrupt("needs_replan")
+                return
             if self._small_change(f, base):
                 continue  # a caret, a counter, the pointer: not a stale plan
             plan = "; ".join(self.confirmed[-6:]) or self.task
@@ -874,6 +952,19 @@ class Brain:
                 self.feedback.append("The screen changed unexpectedly; re-plan from the new screenshot.")
                 self.interrupt("needs_replan")
                 return
+
+    def _focus_shift(self, f: Frame, base: Frame | None, base_front: str | None) -> str | None:
+        """Why the screen is no longer the one the plan was written for, when
+        a window opened or closed or another app came to the front (not right
+        after one of our own actions: the caller checks that). None: no shift."""
+        front = self.frontmost_app()
+        if base_front and front and not same_app(base_front, front):
+            return f'"{front}" came to the front instead of "{base_front}"'
+        if base is not None:
+            was, now = base.meta.get("windows"), f.meta.get("windows")
+            if isinstance(was, int) and isinstance(now, int) and was != now:
+                return "a window opened" if now > was else "a window closed"
+        return None
 
     def _small_change(self, f: Frame, base: Frame | None = None) -> bool:
         """True when the client says only a small region changed ([] = none).

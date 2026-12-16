@@ -14,6 +14,8 @@ pub const MAX_ELEMENTS: usize = 150;
 pub const MAX_WIRE_ELEMENTS: usize = 300;
 pub const MAX_TEXT: usize = 200;
 pub const PROMPT_VALUE_CHARS: usize = 60;
+/// Pixels: a thinner element is collapsed or hidden.
+pub const MIN_SIDE: i64 = 2;
 pub const TEXT_KEYS: &[&str] = &["title", "label", "placeholder", "id", "value"];
 pub const ACTIONABLE: &[&str] = &[
     "AXButton",
@@ -170,6 +172,9 @@ pub fn parse_table(data: &Value) -> Result<ElementTable, String> {
             if let Some(v) = clean_text(e.get(*k)) {
                 el.insert((*k).into(), Value::String(v));
             }
+        }
+        if ew < MIN_SIDE || eh < MIN_SIDE || (!ACTIONABLE.contains(&role.as_str()) && el.len() == 5) {
+            continue; // a sliver, or a layout node with no text: nothing to act on
         }
         if e.get("enabled") == Some(&Value::Bool(false)) {
             el.insert("enabled".into(), Value::Bool(false));

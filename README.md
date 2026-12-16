@@ -381,6 +381,7 @@ Details for other products as of December 2026.
 move X Y            click X Y [left|right|middle] [xN]     double X Y
 drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
 press KEY[+KEY]     hold KEY | release KEY                  wait MS
+wait idle [MS]      wait window [MS]      wait for "Name" [MS]   (until the screen settles, a window opens or closes, an element appears)
 hold mouse [left|right|middle] | release mouse
 inspect X Y W H     say "short spoken reply"                done "summary"
 task add "..." | task activate ID | task done ID | note "..."

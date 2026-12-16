@@ -10,7 +10,10 @@ pixels. The client re-reads the element before acting and refuses with
 Privacy: tables are accepted only from a client that limits capture and input
 to one target app; the client reads only that app's process. Elements whose
 centre is outside the frame are dropped here as well, so nothing the
-screenshot does not show reaches a model through the table.
+screenshot does not show reaches a model through the table. So are slivers
+(under MIN_SIDE px a side: hidden or collapsed) and nameless layout nodes
+(a group or scroll area with no text), which cost prompt tokens and say
+nothing the model could act on.
 """
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ from .commands import element_name, element_role, quote
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
+MIN_SIDE = 2  # px: a thinner element is collapsed or hidden
 PROMPT_VALUE_CHARS = 60
 TEXT_KEYS = ("title", "label", "placeholder", "id", "value")
 ACTIONABLE = {
@@ -133,6 +137,8 @@ def parse_table(data: dict) -> ElementTable:
             v = _clean_text(e.get(k))
             if v:
                 el[k] = v
+        if ew < MIN_SIDE or eh < MIN_SIDE or (el["role"] not in ACTIONABLE and len(el) == 5):
+            continue  # a sliver, or a layout node with no text: nothing to act on
         if e.get("enabled") is False:
             el["enabled"] = False
         out[n] = el
