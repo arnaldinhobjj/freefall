@@ -32,12 +32,14 @@ WORD = re.compile(r"[\w'’-]+")
 
 SYSTEM = (
     "You sort what a microphone near a computer picked up. The computer has a voice assistant "
-    "called Freefall that can operate the computer (open apps, click, type, search, scroll, send). "
-    "Reply with exactly one word: yes or no.\n"
-    "yes: the speaker is giving Freefall an instruction or request about the computer, answering "
-    "Freefall's question, correcting or stopping it, or asking it something.\n"
-    "no: the speaker is talking to another person, on a call, reading aloud, thinking aloud, "
-    "singing, or it is background speech (TV, video, music), or it is not a request."
+    "called Freefall that can operate the computer (open or quit apps, click, type, search, scroll, send). "
+    "Reply with exactly one word: yes or no. When unsure, answer no.\n"
+    "yes only when the speaker gives the computer a direct instruction (an imperative such as "
+    "\"open Safari\", \"scroll down\", \"search for flights to Lisbon\"), asks Freefall something "
+    "about the screen, or names Freefall.\n"
+    "no for everything else: talking to another person, a call, a question to someone in the room, "
+    "reading aloud, thinking aloud, describing what they are doing, comments about Freefall, "
+    "background speech (TV, video, music), or a sentence that is not a request."
 )
 
 

@@ -211,17 +211,55 @@ def test_hear_answers_a_waiting_readback_and_stops_on_stop():
     asyncio.run(run())
 
 
-def test_new_request_replaces_running_task():
+def test_running_task_is_replaced_only_by_name_or_stopped():
     async def run():
         s = hands_free_session("yes")
         s.job = asyncio.get_running_loop().create_task(asyncio.sleep(10))
         s.stop = AsyncMock()
         r = await s.hear("actually open Notes instead")
+        assert r["heard"] == "busy"  # talk while it works cannot restart it
+        s.stop.assert_not_awaited()
+        r = await s.hear("Freefall, open Notes instead")
         assert r["heard"] == "request"
         s.stop.assert_awaited_once_with(False)
         s.job.cancel()
 
     asyncio.run(run())
+
+
+def test_the_same_request_twice_runs_once():
+    async def run():
+        s = hands_free_session("yes")
+        assert (await s.hear("close Spotify"))["heard"] == "request"
+        assert (await s.hear("close Spotify please"))["heard"] == "repeat"
+        s.clock.now = lambda: 1e6  # much later: it may run again
+        assert (await s.hear("close Spotify"))["heard"] == "request"
+        assert s.start.await_count == 2
+
+    asyncio.run(run())
+
+
+def test_quit_app_is_an_instant_command():
+    from freefall import instant
+
+    i = instant.match("Freefall, close Spotify")
+    assert i is not None and i.kind == "quit" and i.text == "Spotify"
+    assert instant.plan(i, 100, 100)[0] == 'open "Spotify"'
+    assert instant.plan(i, 100, 100)[-1].startswith("press ")
+    for not_an_app in ("close the window", "close this tab", "quit", "close Spotify and Mail", "exit the app"):
+        assert instant.match(not_an_app) is None, not_an_app
+
+
+def test_sent_commands_are_logged_by_verb_only(caplog):
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+        s.current = 3
+        await s.emit("computer.commands", cmds=[{"line": 'type "my secret"'}, {"line": "press enter"}])
+
+    caplog.set_level("INFO", logger="freefall.live")
+    asyncio.run(run())
+    text = "\n".join(r.getMessage() for r in caplog.records if r.name == "freefall.live")
+    assert "task 3: sent type press" in text and "secret" not in text
 
 
 def test_live_start_without_a_cloud_key_turns_live_off_and_says_why():

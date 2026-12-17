@@ -239,6 +239,10 @@ class Session:
         self.request_t, self.request_source = self.clock.now(), source
 
     async def emit(self, kind, **data):
+        if kind == "computer.commands" and live_log.isEnabledFor(logging.INFO):
+            # The verbs only: typed text and targets stay out of the log.
+            verbs = [str(c.get("line") or "?").split(" ", 1)[0] for c in data.get("cmds") or [] if isinstance(c, dict)]
+            live_log.info("task %s: sent %s", self.current, " ".join(verbs[:12]) or "nothing")
         if kind == "say" and isinstance(data.get("text"), str):
             self.said = (self.said + [(self.clock.now(), data["text"])])[-6:]
         request_t = getattr(self, "request_t", None)
@@ -659,12 +663,16 @@ class Session:
                         self.mode = "dry-run"
             case "computer.command.results":
                 for r in d["results"]:
+                    if isinstance(r, dict) and r.get("ok") is False:
+                        live_log.info("task %s: command failed: %s", self.current,
+                                      str(r.get("error") or r.get("reason") or "no reason")[:80])
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True and not self.too_soon(d["confirm_id"]))
             case "computer.input.nack":
+                live_log.info("task %s: the app refused input (%s)", self.current, str(d.get("scope") or "")[:40])
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
@@ -1108,6 +1116,16 @@ class Session:
                 return True
         return False
 
+    REPEAT_S = 15.0
+
+    def repeat_of_last_request(self, words):
+        """The same request again within REPEAT_S (said twice, or heard twice)."""
+        last = getattr(self, "last_heard_request", None)
+        if not last or not words or self.clock.now() - last[0] > self.REPEAT_S:
+            return False
+        prev = last[1]
+        return len(words & prev) / max(1, len(words | prev)) >= 0.6
+
     def judge(self):
         """The "meant for Freefall?" judge: `live_listen_model`, else the
         planner (already loaded, so no extra model in memory). A scripted
@@ -1165,6 +1183,17 @@ class Session:
             live_log.info("live heard a sentence: addressed=yes why=stop")
             await self.stop()
             return {"ok": True, "heard": "stop"}
+        from ..live.addressee import WAKE
+
+        named = bool(WAKE.search(text))
+        if busy and self.readback is None and not named:
+            # A task is running: only "stop" or a sentence that names
+            # Freefall reaches it, so talk around the Mac cannot restart it.
+            live_log.info("live heard a sentence: addressed=no why=busy")
+            return {"ok": True, "heard": "busy"}
+        if self.repeat_of_last_request(words):
+            live_log.info("live heard a sentence: addressed=no why=repeat")
+            return {"ok": True, "heard": "repeat"}
         last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
         verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent)
         live_log.info("live heard a sentence: addressed=%s why=%s judge_ms=%.0f",
@@ -1184,6 +1213,7 @@ class Session:
             return {"ok": False, "error": "no screen frames"}
         self.request_pointer = None
         self.mark_request("speech")
+        self.last_heard_request = (self.clock.now(), words)
         try:
             t = await self.start(text, ask=True)
         except Exception as exc:

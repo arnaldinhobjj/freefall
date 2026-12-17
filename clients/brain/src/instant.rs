@@ -189,6 +189,42 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
         return Some(Intent { text: body, ..Intent::new("type") });
     }
 
+    if (verb == "quit" || verb == "close" || verb == "exit") && !rest.is_empty() {
+        // "quit Spotify": bring it to the front, then its own Quit shortcut.
+        let name = strip(&sub(&OPEN_THE, rest)).to_string();
+        let name = strip(&sub(&OPEN_APP, &name)).to_string();
+        if name.is_empty()
+            || clen(&name) > MAX_OPEN_CHARS
+            || split_ws(&name).len() > 3
+            || !found(&OPEN_NAME, &name)
+            || found(&ARTICLE, &name)
+            || found(&TASKY, &name)
+            || [
+                "tab",
+                "window",
+                "it",
+                "this",
+                "that",
+                "all",
+                "everything",
+                "freefall",
+                "this tab",
+                "this window",
+                "the window",
+                "tabs",
+                "windows",
+                "app",
+                "the app",
+            ]
+            .contains(&name.to_lowercase().as_str())
+        {
+            return None;
+        }
+        let k: Vec<String> =
+            if platform == Platform::Windows { vec!["alt".into(), "f4".into()] } else { vec!["cmd".into(), "q".into()] };
+        return Some(Intent { text: name, keys: k, ..Intent::new("quit") });
+    }
+
     if verb == "open" && !rest.is_empty() {
         let name = strip(&sub(&OPEN_THE, rest)).to_string();
         let name = strip(&sub(&OPEN_APP, &name)).to_string();
@@ -367,6 +403,9 @@ pub fn plan(intent: &Intent, width: i64, height: i64, pointer: Option<(i64, i64)
         "press" => vec![format!("press {}", intent.keys.join("+"))],
         "type" => vec![format!("type {}", quote(&intent.text))],
         "open" => vec![format!("open {}", quote(&intent.text))],
+        "quit" => {
+            vec![format!("open {}", quote(&intent.text)), "wait 300".to_string(), format!("press {}", intent.keys.join("+"))]
+        }
         "element" => vec![format!("press #{}", intent.element)],
         "click" => {
             if pointer.is_none() {
