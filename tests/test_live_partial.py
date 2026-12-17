@@ -1,0 +1,192 @@
+"""Hands free (local Live): start on a request while the user is still
+saying it, as Skydive does, and hand the running task the whole sentence
+when it ends."""
+import asyncio
+import json
+from unittest.mock import AsyncMock
+
+from freefall.config import Config
+from freefall.live.local import LocalLiveBackend, create
+from freefall.server.session import Session
+from freefall.types import Frame
+
+from test_live import jpeg, silence, tone
+
+READY = json.dumps({"addressed_to_agent": 0.9, "intent_complete": 0.9})
+NOT_YET = json.dumps({"addressed_to_agent": 0.9, "intent_complete": 0.2})
+
+
+class GrowingSTT:
+    """Transcribes by length: longer audio, more of the sentence."""
+
+    name = "fake:growing"
+
+    def __init__(self, sentence):
+        self.words = sentence.split()
+        self.calls = []
+
+    async def transcribe(self, pcm, rate):
+        secs = len(pcm) / 2 / rate
+        self.calls.append(round(secs, 1))
+        n = max(1, min(len(self.words), int(secs * 2)))
+        return " ".join(self.words[:n])
+
+
+async def collect(b, until_kind="turn_complete", timeout=3.0):
+    out = []
+
+    async def take():
+        async for ev in b.events():
+            out.append(ev)
+            if ev.kind == until_kind:
+                return
+
+    await asyncio.wait_for(take(), timeout)
+    return out
+
+
+def test_backend_hands_over_partials_while_speaking_then_the_final():
+    async def run():
+        stt = GrowingSTT("Freefall open Mail and find the invoice from March")
+        b = LocalLiveBackend(stt, partial_every_s=1.0)
+        await b.connect("", [])
+        for i in range(60):  # 3 s of speech (words with gaps), in 50 ms chunks
+            await b.send_audio(tone(0.05) if i % 5 else silence(0.05), 24000)
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.05)
+        for _ in range(20):
+            await b.send_audio(silence(0.05), 24000)
+        evs = await collect(b)
+        await b.close()
+        return evs
+
+    evs = asyncio.run(run())
+    calls = [(e.name, e.args["text"]) for e in evs if e.kind == "tool_call"]
+    partials = [t for n, t in calls if n == "hear_partial"]
+    assert partials and calls[-1][0] == "hear"
+    assert all(len(p.split()) < len(calls[-1][1].split()) for p in partials)
+    assert calls[-1][1].startswith("Freefall open Mail and find")
+
+
+def test_backend_partials_are_off_by_default_and_skip_short_sentences():
+    async def run(every, seconds):
+        stt = GrowingSTT("Freefall open Mail and find the invoice")
+        b = LocalLiveBackend(stt, partial_every_s=every)
+        await b.connect("", [])
+        for i in range(int(seconds / 0.05)):
+            await b.send_audio(tone(0.05) if i % 5 else silence(0.05), 24000)
+            await asyncio.sleep(0)
+        for _ in range(20):
+            await b.send_audio(silence(0.05), 24000)
+        evs = await collect(b)
+        await b.close()
+        return [e.name for e in evs if e.kind == "tool_call"]
+
+    assert asyncio.run(run(0, 3.0)) == ["hear"]
+    assert asyncio.run(run(1.0, 1.0)) == ["hear"]  # under 1.2 s: no partial
+
+
+def test_config_turns_it_on_for_local_live():
+    stt = GrowingSTT("x")
+    assert create("local", Config(), stt=stt).partial_every_s == 0  # tests and callers pick
+    assert create("local", Config(stt="ollama:gemma4:e2b")).partial_every_s == 1.0
+    assert create("local", Config(stt="ollama:gemma4:e2b", start_on_partial=False)).partial_every_s == 0
+
+
+def hands_free(monkeypatch, answers=READY, permissions="full_access", decider="fake"):
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", answers)
+    s = Session(Config(provider="fake:scripted", decider=decider, grounder="", live_provider="local"))
+    s.permissions, s.mode = permissions, "background"
+    s.live = object()  # Live is on
+    s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+    s.emit = AsyncMock()
+    started = []
+
+    async def start(text, **kw):
+        started.append((text, kw))
+        s.early_brain, s.early_text = object(), text
+        s.job = asyncio.get_running_loop().create_future()  # running
+        return {"task_id": 3}
+
+    s.start = start
+    return s, started
+
+
+def test_starts_early_on_a_named_complete_request(monkeypatch):
+    async def run():
+        s, started = hands_free(monkeypatch)
+        r = await s.hear_partial("Freefall, open Mail and find the invoice")
+        assert r["started"] and started == [("open Mail and find the invoice", {"ask": True, "partial": True})]
+        s.emit.assert_any_await("live.activity", who="user", active=False, addressed=True)
+
+    asyncio.run(run())
+
+
+def test_does_not_start_early_when_it_should_not(monkeypatch):
+    async def run():
+        cases = [
+            (dict(), "open Mail and find the invoice", "not named"),  # talk in the room
+            (dict(), "Freefall, scroll down", "short"),
+            (dict(), "Freefall, scroll down a bit please", "instant"),
+            (dict(answers=NOT_YET), "Freefall, open Mail and find the", "incomplete"),
+            (dict(permissions="default"), "Freefall, open Mail and find the invoice", "off"),  # read-back first
+            (dict(decider="local"), "Freefall, open Mail and find the invoice", "off"),  # no model to judge
+        ]
+        for kw, text, why in cases:
+            s, started = hands_free(monkeypatch, **kw)
+            r = await s.hear_partial(text)
+            assert (r["started"], r.get("why"), started) == (False, why, []), (text, r)
+        s, started = hands_free(monkeypatch)
+        s.job = asyncio.get_running_loop().create_future()  # a task is running
+        assert (await s.hear_partial("Freefall, open Mail and find the invoice"))["why"] == "busy"
+
+    asyncio.run(run())
+
+
+def test_keyless_local_decider_is_allowed(monkeypatch):
+    s, _ = hands_free(monkeypatch, decider="ollama:qwen3")
+    assert s.live_early_start_allowed()
+    s.live = None
+    assert not s.live_early_start_allowed()
+
+
+def test_the_final_sentence_upgrades_the_running_task(monkeypatch):
+    async def run():
+        s, started = hands_free(monkeypatch)
+        await s.hear_partial("Freefall, open Mail and find the invoice")
+
+        class Early:
+            got = []
+
+            def add_utterance(self, text):
+                self.got.append(text)
+
+        s.early_brain = early = Early()
+        r = await s.hear("Freefall, open Mail and find the invoice from March and forward it to Ana")
+        assert r == {"ok": True, "heard": "request", "early": True}
+        assert early.got == ["open Mail and find the invoice from March and forward it to Ana"]
+        assert len(started) == 1 and s.early_brain is None  # not started twice
+
+    asyncio.run(run())
+
+
+def test_a_finished_early_task_runs_only_what_was_added(monkeypatch):
+    async def run():
+        s, started = hands_free(monkeypatch)
+        await s.hear_partial("Freefall, open Mail and find the invoice")
+        s.job.set_result(None)  # it already finished
+        await s.hear("Freefall, open Mail and find the invoice and then print it")
+        await asyncio.sleep(0)
+        assert started[-1] == ("and then print it", {"ask": True})
+
+    asyncio.run(run())
+
+
+def test_another_sentence_is_not_taken_for_the_end_of_the_early_one(monkeypatch):
+    async def run():
+        s, started = hands_free(monkeypatch)
+        await s.hear_partial("Freefall, open Mail and find the invoice")
+        assert not s.finish_early("did you see the game last night")
+        assert s.early_brain is not None
+
+    asyncio.run(run())

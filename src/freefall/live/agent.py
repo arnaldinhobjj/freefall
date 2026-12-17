@@ -384,7 +384,7 @@ class LiveAgent:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
         handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say,
-                   "task": self.tool_task, "hear": self.tool_hear}.get(ev.name)
+                   "task": self.tool_task, "hear": self.tool_hear, "hear_partial": self.tool_hear_partial}.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
@@ -495,6 +495,13 @@ class LiveAgent:
         hear = getattr(self.s, "hear", None)
         if hear is None:
             return {"ok": False, "error": "this session cannot take spoken requests"}
+        return await hear(text)
+
+    async def tool_hear_partial(self, text: str = "") -> dict:
+        """Local Live mode only: the words of a sentence still being spoken."""
+        hear = getattr(self.s, "hear_partial", None)
+        if hear is None:
+            return {"ok": False, "error": "this session cannot start on partial speech"}
         return await hear(text)
 
     async def tool_say(self, text: str = "") -> dict:

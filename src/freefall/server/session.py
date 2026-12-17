@@ -551,6 +551,90 @@ class Session:
     async def warm(self):
         await asyncio.gather(*(http_warm(u) for u in self.warm_urls()), return_exceptions=True)
 
+    KEYLESS_DECIDERS = ("ollama", "lmstudio", "vllm", "openai-compatible")
+
+    def live_early_start_allowed(self):
+        """Hands free (local Live): start on the words so far, as push to
+        talk does, where nothing is read back first. The decider judges
+        whether they are a complete request; a model on this Mac needs no key."""
+        if not getattr(self.cfg, "start_on_partial", True) or self.live is None:
+            return False
+        if not (self.permissions == "full_access" or self.mode in ("dry-run", "guide")):
+            return False
+        vendor, _ = split_spec(self.cfg.decider or "")
+        if vendor in ("", "local"):
+            return False
+        return bool(self.cfg.api_key(vendor)) or vendor == "fake" or vendor in self.KEYLESS_DECIDERS
+
+    async def hear_partial(self, text):
+        """Local Live mode: the words of a sentence the user is still saying.
+        Start on them when they name Freefall (or answer its question), are
+        not an instant command, and the decider calls them a complete
+        request. The final transcript then upgrades the running task
+        (`hear`), as with push to talk. Never while a task runs or a
+        read-back waits."""
+        text = (text or "").strip()
+
+        def skip(why):
+            live_log.info("live partial: not started (%s)", why)
+            return {"ok": True, "heard": "partial", "started": False, "why": why}
+
+        if not text or not self.live_early_start_allowed():
+            return skip("off")
+        if (self.job and not self.job.done()) or self.readback is not None or self.early_brain is not None \
+                or self.guard_tripped():
+            return skip("busy")
+        from ..live.addressee import WAKE
+
+        if not (WAKE.search(text) or self.awaiting_reply()) or self.echo_of_said(text):
+            return skip("not named")
+        request = strip_wake(text) or text
+        if len(request.split()) < 3:
+            return skip("short")
+        if instant.match(request, last_scroll=self.last_scroll, now=self.clock.now()) is not None \
+                or overlay_style.parse(request) is not None:
+            return skip("instant")  # runs in milliseconds once the sentence ends anyway
+        try:
+            p = await intent_ready(get_decider(self.cfg.decider, self.cfg), request)
+        except Exception:
+            p = None
+        if p is None or p < getattr(self.cfg, "partial_threshold", 0.7):
+            return skip("incomplete")
+        # The sentence may have ended, or something started, while the decider thought.
+        if (self.job and not self.job.done()) or self.readback is not None or self.early_brain is not None:
+            return skip("busy")
+        if self.ring.newest() is None:
+            return skip("no screen")
+        await self.hush()
+        await self.emit("live.activity", who="user", active=False, addressed=True)
+        self.mark_request("speech")
+        live_log.info("live partial: started before the sentence ended")
+        r = await self.start(request, ask=True, partial=True)
+        return {"ok": True, "heard": "partial", "started": True, "task_id": r.get("task_id")}
+
+    def finish_early(self, text):
+        """The final transcript of a sentence a task already started on:
+        True when it was handed over (the task takes the whole request, or
+        only what was added runs after it). False: not the same sentence."""
+        early = self.early_brain
+        if early is None:
+            return False
+        final = strip_wake(text) or text
+        same = [w for w in re.findall(r"\w+", final.lower())][:2] == \
+            [w for w in re.findall(r"\w+", self.early_text.lower())][:2]
+        if not same:
+            return False
+        self.early_brain = None
+        if self.job and not self.job.done():
+            early.add_utterance(final)
+            live_log.info("live heard a sentence: addressed=yes why=finishes-early-start")
+        else:
+            rest = words_after(self.early_text, final)
+            if rest and not self.guard_tripped():
+                live_log.info("live heard a sentence: addressed=yes why=adds-to-early-start")
+                asyncio.get_running_loop().create_task(self.start(rest, ask=True))
+        return True
+
     def early_start_allowed(self):
         """Start on a partial transcript only where nothing is read back
         first (Full access, Guide, Dry-run): a read-back needs the whole
@@ -1279,6 +1363,8 @@ class Session:
         if not text or self.guard_tripped():
             live_log.info("live heard a sentence: addressed=no why=%s", "guard" if text else "empty")
             return {"ok": True, "heard": "nothing"}
+        if self.live is not None and self.finish_early(text):
+            return {"ok": True, "heard": "request", "early": True}
         words = set(addressee_words(text))
         short = len(words) <= 4
         # Before the echo check: "yes, go ahead" shares words with "Should I
