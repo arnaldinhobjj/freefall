@@ -206,6 +206,8 @@ public final class ClientSession {
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
+        closed = true
+        captureRetry?.invalidate()
         capturer?.stop()
         frameWindow.reset()
         tap?.stop()
@@ -248,6 +250,7 @@ public final class ClientSession {
                 await MainActor.run {
                     self.capturing = false
                     self.events.log("capture failed: \(error.localizedDescription)")
+                    self.retryCaptureLater()
                 }
             }
         }
@@ -257,6 +260,24 @@ public final class ClientSession {
     /// False when target-app capture refused (app not on screen yet) or the
     /// bound process exited.
     var capturing = false
+    var closed = false
+    var captureRetry: Timer?
+    var captureRetries = 0
+
+    /// Capture failed (most often Screen Recording not granted yet, or the
+    /// grant belongs to an earlier build): try again every few seconds, so
+    /// granting it in System Settings starts frames without a reconnect.
+    func retryCaptureLater() {
+        guard !closed, captureRetries < 120 else { return }
+        captureRetries += 1
+        captureRetry?.invalidate()
+        captureRetry = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+            guard let self, !self.closed, self.connection.isOpen, !self.capturing else { return }
+            self.capturer?.stop()
+            self.events.log("capture: retrying (\(self.captureRetries))")
+            self.startCapture()
+        }
+    }
     var appObservers: [NSObjectProtocol] = []
 
     /// Private mode: when the target app launches (or relaunches) after the
