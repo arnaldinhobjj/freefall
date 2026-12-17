@@ -82,6 +82,23 @@ A low risk score never overrides steps 1 and 2.
 - Text on screen is treated as untrusted data. The model is told to ignore
   instructions it reads in apps, web pages or transcripts.
 
+## Learning from its own tasks
+
+Freefall gets better from use (`src/freefall/learn.py`): after each task it
+notes which steps worked in which app, and before the next one the planner
+gets a few hints from that record. Learning cannot loosen safety:
+
+- Lessons are hints in the planner's context. Every step the planner writes
+  still goes through the same gate, deny rules and money/delete
+  confirmations; the learning code never reads or changes them.
+- A task whose steps the gate asked about or denied, a task where screen
+  text looked like a prompt injection, and dry runs and Guide mode are
+  never used as examples.
+- App text in a lesson passes the injection check first, and typed text is
+  never stored.
+- `learn = false` (or Settings > Privacy > Learn from my tasks) turns it
+  off; zero retention turns it off too; `freefall learn --reset` forgets it.
+
 ## Known limits
 
 Read these before you give Freefall work that matters.

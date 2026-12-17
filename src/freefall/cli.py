@@ -531,6 +531,7 @@ async def _run_async(args, cfg: Config) -> int:
         provider=provider, decider=decider, ring=ring, executor=executor, gate=gate, clock=clock,
         telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
         ax_chain=None if sys.platform == "win32" else element_chain,
+        learner=_learner(cfg),
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            first_turn_max_edge=cfg.first_turn_max_edge,
@@ -812,6 +813,41 @@ def cmd_purge(args) -> int:
     return 0 if len(deleted) == len(logs) else 1
 
 
+def _learner(cfg):
+    from .learn import Learner, learn_path
+
+    path = learn_path(cfg)
+    return Learner(path, examples=cfg.learn_examples) if path else None
+
+
+def cmd_learn(args) -> int:
+    """What Freefall learned from its own tasks (learn.py), or forget it."""
+    import json
+
+    from .learn import DIR, FILE, Learner, report
+
+    try:
+        cfg = load_config(args.config)
+    except ConfigError:
+        cfg = Config()
+    learner = Learner(Path(cfg.data_dir).expanduser() / DIR / FILE, examples=cfg.learn_examples)
+    if args.reset:
+        forgot = learner.reset()
+        print(f"forgot everything learned ({learner.path})" if forgot else "nothing learned yet")
+        return 0
+    summary = learner.summary()
+    if args.json:
+        print(json.dumps(summary, indent=1, sort_keys=True))
+        return 0
+    lessons = learner.lessons(args.task, args.app) if args.task else []
+    print(report(summary, lessons))
+    if args.task and not lessons:
+        print("\n(no lessons for that request yet)")
+    if not getattr(cfg, "learn", True) or getattr(cfg, "zero_retention", False):
+        print("(learning is off: learn = false or zero retention; nothing new is recorded)")
+    return 0
+
+
 def cmd_bg_stats(args) -> int:
     """Background mode success per app, from data_dir/background-stats.json."""
     import json
@@ -1018,6 +1054,14 @@ def build_parser() -> argparse.ArgumentParser:
     bg.add_argument("--json", action="store_true", help="print the raw counts")
     bg.add_argument("--reset", action="store_true", help="delete the counts")
     bg.set_defaults(func=cmd_bg_stats)
+
+    ln = sub.add_parser("learn", help="what Freefall learned from its own tasks, or forget it (--reset)")
+    ln.add_argument("--config", help="TOML config path")
+    ln.add_argument("--task", help="show the lessons the planner would get for this request")
+    ln.add_argument("--app", help="with --task: the app in front")
+    ln.add_argument("--json", action="store_true", help="print the summary as JSON")
+    ln.add_argument("--reset", action="store_true", help="forget everything learned")
+    ln.set_defaults(func=cmd_learn)
 
     b = sub.add_parser("bench", help="measure capture and provider latency, compare planner models (bench planners), "
                                      "or Live mode vs the planner (bench live)")
