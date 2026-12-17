@@ -6,16 +6,70 @@ import SwiftUI
 
 /// The floating bar Freefall opens from the Dock (or ⌃Space): type or talk,
 /// see what it is doing right now in plain words, stop it. It floats over every
-/// app near the bottom of the screen; the Drop and its pill show the rest on
-/// screen. Settings and History are in the menus and the bar's ··· menu.
+/// app, centred near the bottom of the screen. While Freefall is active (a
+/// task runs, the mic is open or Live is on) it shrinks to just its logo; click the logo
+/// for the full bar. Settings and History are in the menus and the ··· menu.
 struct SessionBar: View {
     @ObservedObject var state: AppState
+    /// Shared with the app, so the Dock icon can open the full bar.
+    @ObservedObject var model: SessionBarModel
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     var hide: () -> Void = {}
+    @State var hovering = false
     @FocusState var askFocused: Bool
 
     var body: some View {
+        Group {
+            if model.collapsed { logo } else { bar }
+        }
+        .animation(Theme.Motion.snappy, value: model.collapsed)
+        .onChange(of: model.collapsed) { _, c in if !c { askFocused = true } }
+        // Shrink to the logo while Freefall is active (a task, the mic, or Live);
+        // open again when it goes idle.
+        .onChange(of: state.current?.id) { _, _ in model.collapsed = isActive }
+        .onChange(of: state.listening) { _, _ in model.collapsed = isActive }
+        .onChange(of: state.live) { _, _ in model.collapsed = isActive }
+    }
+
+    var isActive: Bool { SessionBarModel.isActive(state) }
+
+    /// Active: only the logo, breathing while it works. Hover shows Stop.
+    var logo: some View {
+        TimelineView(.periodic(from: .now, by: 1 / 30)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            let pulse = Theme.Motion.reduce ? 1 : 1 + 0.06 * sin(t * 2 * .pi / Theme.Buddy.breathPeriod)
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    Circle().fill(.regularMaterial)
+                    Circle().stroke(P.hairlineStrong, lineWidth: 0.5)
+                    DropShape().fill(Theme.Gradient.body(for: state.label))
+                        .overlay(DropShape().stroke(.white.opacity(0.9), lineWidth: 1.2))
+                        .frame(width: 30, height: 30)
+                        .scaleEffect(pulse)
+                }
+                .frame(width: 56, height: 56)
+                .contentShape(Circle())
+                .onTapGesture { model.collapsed = false }
+                if hovering && state.current != nil {
+                    Button { state.stop() } label: {
+                        RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 7, height: 7)
+                            .frame(width: 20, height: 20).background(Circle().fill(P.cutaway))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Stop task")
+                    .help("Stop (or press Esc twice)")
+                }
+            }
+            .padding(6)
+        }
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Freefall, \(statusText.0)")
+        .help(nowLine?.text ?? "Freefall: \(statusText.0). Click to open.")
+    }
+
+    var bar: some View {
         VStack(alignment: .leading, spacing: 10) {
             topRow
             askRow
@@ -46,7 +100,7 @@ struct SessionBar: View {
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(P.hairlineStrong, lineWidth: 0.5))
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .animation(Theme.Motion.soft, value: nowLine?.text)
-        .onExitCommand(perform: hide)  // Esc in the bar hides it; Esc twice anywhere still stops everything
+        .onExitCommand { if isActive { model.collapsed = true } else { hide() } }  // Esc twice anywhere still stops everything
         .onAppear { askFocused = true }
     }
 
@@ -155,11 +209,21 @@ struct SessionBar: View {
     }
 }
 
+/// Whether the bar shows just the logo.
+final class SessionBarModel: ObservableObject {
+    @Published var collapsed: Bool
+    init(collapsed: Bool = false) { self.collapsed = collapsed }
+
+    /// Freefall is active while a task runs, the microphone is open or Live is on.
+    static func isActive(_ s: AppState) -> Bool { s.current != nil || s.listening || s.live }
+}
+
 /// A floating panel that takes typing without making Freefall the front app,
 /// so the app you work in stays in front and keeps the keyboard for tasks.
 final class SessionPanel: NSPanel {
-    /// `content` resizes the panel to fit (preferredContentSize); the bottom
-    /// edge stays put, so a taller bar grows upward.
+    /// `content` resizes the panel to fit (preferredContentSize). The bottom
+    /// edge and the horizontal centre stay put, so the bar grows upward and
+    /// shrinks to the logo in place.
     init(content: NSHostingController<some View>) {
         content.sizingOptions = [.preferredContentSize]
         super.init(contentRect: NSRect(origin: .zero, size: content.view.fittingSize),
@@ -175,6 +239,12 @@ final class SessionPanel: NSPanel {
         hasShadow = true
         contentViewController = content
         setFrameAutosaveName("FreefallSessionBar")
+    }
+
+    override func setFrame(_ r: NSRect, display: Bool) {
+        var r = r
+        if frame.width > 0, r.width != frame.width, r.minX == frame.minX { r.origin.x = frame.midX - r.width / 2 }
+        super.setFrame(r, display: display)
     }
 
     override var canBecomeKey: Bool { true }

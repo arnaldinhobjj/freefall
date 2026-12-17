@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let state = AppState.shared
     var windows: [String: NSWindow] = [:]
     var bar: SessionPanel?
+    let barModel = SessionBarModel()
     var hotkey: Hotkey?
     private var indicatorObserver: AnyCancellable?
     private var taskObserver: AnyCancellable?
@@ -112,7 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in self?.showBar(focus: false); self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
-        if !state.onboarded { show("onboarding") } else { showBar(); state.connect() }
+        // At login with Live on, start as just the logo.
+        if !state.onboarded { show("onboarding") } else { showBar(focus: !state.liveByDefault); state.connect() }
     }
 
     /// Clicking the Dock icon brings up the bar (or onboarding, the first time).
@@ -135,18 +137,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.dockTile.badgeLabel = state.menuBarActivity.isActive ? "●" : nil
     }
 
-    /// Show the session bar. `focus` puts the cursor in its field; the talk
-    /// shortcut shows it without taking the keyboard from the app in front.
+    /// Show the session bar. `focus` opens the full bar with the cursor in its
+    /// field (Dock icon, ⌘0); otherwise it shows as it is (just the logo while
+    /// Freefall is active) without taking the keyboard from the app in front.
     func showBar(focus: Bool = true) {
         if bar == nil {
+            barModel.collapsed = SessionBarModel.isActive(state) && !focus
             let host = NSHostingController(rootView: SessionBar(
-                state: state, openSettings: { [weak self] in self?.show("settings") },
+                state: state, model: barModel, openSettings: { [weak self] in self?.show("settings") },
                 openHistory: { [weak self] in self?.show("history") }, hide: { [weak self] in self?.bar?.orderOut(nil) }))
             let panel = SessionPanel(content: host)
             panel.placeIfNew()
             bar = panel
         }
-        if focus { bar?.makeKeyAndOrderFront(nil) } else { bar?.orderFrontRegardless() }
+        if focus {
+            barModel.collapsed = false
+            bar?.makeKeyAndOrderFront(nil)
+        } else {
+            bar?.orderFrontRegardless()
+        }
     }
 
     func show(_ name: String) {

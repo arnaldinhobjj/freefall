@@ -183,7 +183,7 @@ Live mode is a preview. Results with real models are still being measured, and t
   <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
-Freefall for Mac is a regular app in `app/`, with a Dock icon. Clicking it brings up a small floating bar over your screen where you type or talk, see what Freefall is doing now in plain words, turn Live on or off, and stop it (Esc twice stops it from anywhere) (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
+Freefall for Mac is a regular app in `app/`, with a Dock icon. Clicking it brings up a small floating bar over your screen where you type or talk, see what Freefall is doing now in plain words, turn Live on or off, and stop it. While it works, the bar shrinks to just the Freefall logo in the middle of the bottom of your screen; click the logo to open the bar again, or hover it for Stop (Esc twice stops it from anywhere) (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
 make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
