@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var bar: SessionPanel?
     let barModel = SessionBarModel()
     var hotkey: Hotkey?
+    var sessionHotkey: Hotkey?
     private var indicatorObserver: AnyCancellable?
     private var taskObserver: AnyCancellable?
     private var activationObserver: NSObjectProtocol?
@@ -114,13 +115,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         down: { [weak self] in self?.showBar(focus: false); self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
         // At login with Live on, start as just the logo.
+        // ⌃⌥Space starts a session, and ends it when one is on (Esc twice too).
+        sessionHotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey), id: 2,
+                               down: { [weak self] in self?.toggleSession() }, up: {})
+        state.sessionEnded = { [weak self] in self?.bar?.orderOut(nil) }
         if !state.onboarded { show("onboarding") } else { showBar(focus: !state.liveByDefault); state.connect() }
     }
 
-    /// Clicking the Dock icon brings up the bar (or onboarding, the first time).
+    /// Clicking the Dock icon starts a session: the bar opens, ready for typing,
+    /// and Live comes on if the user has used it before (or onboarding, the first time).
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if state.onboarded { showBar() } else { show("onboarding") }
+        if state.onboarded {
+            showBar()
+            state.startSession()
+        } else {
+            show("onboarding")
+        }
         return true
+    }
+
+    /// ⌃⌥Space: start a session (just the logo when Live comes on, the bar
+    /// otherwise), or stop and exit the one that is on.
+    func toggleSession() {
+        guard state.onboarded else { return }
+        if state.inSession {
+            state.endSession()
+        } else {
+            let live = state.startSession()
+            showBar(focus: !live)
+        }
     }
 
     /// Hiding the bar or closing a window keeps Freefall running: the talk shortcut and Live keep working.
@@ -144,7 +167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if bar == nil {
             barModel.collapsed = SessionBarModel.isActive(state) && !focus
             let host = NSHostingController(rootView: SessionBar(
-                state: state, model: barModel, openSettings: { [weak self] in self?.show("settings") },
+                state: state, model: barModel, endSession: { [weak self] in self?.state.endSession() },
+                openSettings: { [weak self] in self?.show("settings") },
                 openHistory: { [weak self] in self?.show("history") }, hide: { [weak self] in self?.bar?.orderOut(nil) }))
             let panel = SessionPanel(content: host)
             panel.placeIfNew()
@@ -224,7 +248,11 @@ final class Hotkey {
     let down: () -> Void
     let up: () -> Void
 
-    init(keyCode: UInt32, modifiers: UInt32, down: @escaping () -> Void, up: @escaping () -> Void) {
+    let id: UInt32
+
+    /// `id` tells this key from the app's other hotkeys: every handler sees every hotkey event.
+    init(keyCode: UInt32, modifiers: UInt32, id: UInt32 = 1, down: @escaping () -> Void, up: @escaping () -> Void) {
+        self.id = id
         self.down = down
         self.up = up
         var types = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
@@ -233,10 +261,14 @@ final class Hotkey {
         InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
             guard let data, let event else { return noErr }
             let hk = Unmanaged<Hotkey>.fromOpaque(data).takeUnretainedValue()
+            var hit = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                              MemoryLayout<EventHotKeyID>.size, nil, &hit)
+            guard hit.id == hk.id else { return OSStatus(eventNotHandledErr) }
             if GetEventKind(event) == UInt32(kEventHotKeyPressed) { hk.down() } else { hk.up() }
             return noErr
         }, 2, &types, me, &handler)
-        RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: 1), GetApplicationEventTarget(), 0, &ref)
+        RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: OSType(0x4646_4C4C), id: id), GetApplicationEventTarget(), 0, &ref)
     }
 
     deinit {

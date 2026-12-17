@@ -78,6 +78,8 @@ public struct SessionEvents {
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
     public var agentNotice: (AgentNotice) -> Void = { _ in }
+    /// Esc twice (the kill switch): everything stopped. The app ends the session.
+    public var killSwitch: () -> Void = {}
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
@@ -821,6 +823,7 @@ public final class ClientSession {
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            events.killSwitch()
         }
     }
 
