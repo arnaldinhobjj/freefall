@@ -14,6 +14,7 @@ from ..decide import taxonomy
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..safety.gate import SafetyGate
 from . import bgverify
+from .. import overlay_style
 
 
 def target(cmd, frame):
@@ -231,10 +232,13 @@ class WireSink(Executor):
             if frame is not None and stale(cmd, frame, s.ring.newest(), s.clock.now()):
                 return ExecResult(cmd, error="stale_target")  # the screen moved under it
             a = cmd.args
+            # The user's style ("make your notes bigger") unless the line names its own.
+            look = overlay_style.callout_options(cmd.raw, a, s.overlay_style) \
+                if getattr(s, "overlay_style", None) else {"size": a["size"], "color": a["color"]}
             await s.emit("ink.draw", shape="callout",
                          params={"x": a["x"], "y": a["y"], "w": 1, "h": 1, "text": a["text"],
-                                 "size": a["size"], "side": a["side"]},
-                         color=a["color"], ttl_ms=CALLOUT_TTL_MS)
+                                 "size": look["size"], "side": a["side"]},
+                         color=look["color"], ttl_ms=CALLOUT_TTL_MS)
             return ExecResult(cmd, posted_t=s.clock.now())
         if s.local:
             res = await super().execute(cmd, frame)
