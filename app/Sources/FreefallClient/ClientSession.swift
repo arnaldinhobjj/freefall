@@ -206,6 +206,8 @@ public final class ClientSession {
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
+        closed = true
+        captureRetry?.invalidate()
         capturer?.stop()
         frameWindow.reset()
         tap?.stop()
@@ -248,6 +250,7 @@ public final class ClientSession {
                 await MainActor.run {
                     self.capturing = false
                     self.events.log("capture failed: \(error.localizedDescription)")
+                    self.retryCaptureLater()
                 }
             }
         }
@@ -257,6 +260,31 @@ public final class ClientSession {
     /// False when target-app capture refused (app not on screen yet) or the
     /// bound process exited.
     var capturing = false
+    var closed = false
+    var captureRetry: Timer?
+    var captureRetries = 0
+
+    /// Capture failed (most often Screen Recording not granted yet, or the
+    /// grant belongs to an earlier build): try again every few seconds, so
+    /// granting it in System Settings starts frames without a reconnect.
+    func retryCaptureLater() {
+        guard !closed, captureRetries < 120 else { return }
+        captureRetries += 1
+        captureRetry?.invalidate()
+        captureRetry = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+            guard let self, !self.closed, self.connection.isOpen, !self.capturing else { return }
+            // Without the grant, starting capture makes macOS show its
+            // permission prompt again: only check, silently, and wait.
+            guard CGPreflightScreenCaptureAccess() else {
+                self.captureRetries -= 1  // waiting for the grant costs no attempt
+                self.retryCaptureLater()
+                return
+            }
+            self.capturer?.stop()
+            self.events.log("capture: retrying (\(self.captureRetries))")
+            self.startCapture()
+        }
+    }
     var appObservers: [NSObjectProtocol] = []
 
     /// Private mode: when the target app launches (or relaunches) after the
@@ -520,7 +548,13 @@ public final class ClientSession {
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true {
+                    voice.flush()
+                    stopSpeaking()  // the user talked over Freefall: silence it at once
+                }
+                // A new hands-free request: frames and commands flow again
+                // after a stop, as they do when the user presses to talk.
+                if a.addressed == true { resumeInput() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -569,10 +603,17 @@ public final class ClientSession {
         return Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
     }
 
+    /// True while a cloud Live model is talking with its own voice. Local
+    /// Live has no voice of its own: Freefall's voice speaks for it.
+    var liveSpeaksItself: Bool {
+        guard let l = live else { return false }
+        return !LiveProviders.isLocal(l.provider ?? "")
+    }
+
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        if !liveSpeaksItself, !stopped { speaker?.speak(text) }
         events.say(text)
     }
 

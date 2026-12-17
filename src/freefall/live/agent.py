@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import sys
 import time
@@ -29,6 +30,8 @@ from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
+
+live_log = logging.getLogger("freefall.live")
 
 VIDEO_MODES = ("continuous", "changes")
 
@@ -221,15 +224,22 @@ class LiveAgent:
         await self.backend.close()
 
     def cancel_tools(self) -> None:
+        try:
+            me = asyncio.current_task()
+        except RuntimeError:
+            me = None
         for t in list(self.tasks):
-            t.cancel()
+            if t is not me:  # a `hear` that stops the running task goes on to start the next
+                t.cancel()
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
         try:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:
-            pass
+            self.audio_dropped = getattr(self, "audio_dropped", 0) + 1
+            if self.audio_dropped % 50 == 1:
+                live_log.warning("live dropped microphone audio: the audio queue is full (%d chunks)", self.audio_dropped)
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
@@ -373,7 +383,8 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
-        handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say, "task": self.tool_task}.get(ev.name)
+        handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say,
+                   "task": self.tool_task, "hear": self.tool_hear}.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
@@ -477,6 +488,14 @@ class LiveAgent:
         if p is None:
             return {"ok": False, "error": "no answer"}
         return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
+
+    async def tool_hear(self, text: str = "") -> dict:
+        """Local Live mode only (never offered to a realtime model): an
+        utterance heard hands free, for the session to judge and run."""
+        hear = getattr(self.s, "hear", None)
+        if hear is None:
+            return {"ok": False, "error": "this session cannot take spoken requests"}
+        return await hear(text)
 
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])

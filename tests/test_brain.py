@@ -232,7 +232,31 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
     result = asyncio.run(brain.run("t"))
     assert len(provider.calls) == 2
     assert "not done yet" in provider.calls[1]["messages"][1].content
-    assert result.status == "unverified" and "no turns left" in result.error
+    assert result.status == "unverified" and "not repeating" in result.error
+
+
+def test_a_rejected_done_is_retried_once_then_the_batch_is_never_repeated():
+    """Overnight Mac test: open/type/press/done ran 6 times in 12 s (the keys
+    went to another app, so the verifier kept saying not done). After one
+    retry the task ends instead of typing the same text again."""
+    batch = 'click 10 10\ntype "12+30="\ndone "typed it"\n'
+    brain, provider, backend, _ = make([batch] * 6, decider=FakeDecider({"risk": 0, "step_done": 0.1}),
+                                       max_turns=6, dry_run=False, app_response_timeout_s=0.01,
+                                       early_done_threshold=None)
+    result = asyncio.run(brain.run("type 12 plus 30 in the calculator"))
+    assert len(provider.calls) == 2 and len(clicks(backend)) == 2
+    # The second batch is line for line the first: the runaway check ends it.
+    assert result.status == "runaway" and "same actions" in result.error
+    assert "Do not run the same lines again" in provider.calls[1]["messages"][1].content
+
+
+def test_a_second_rejected_done_ends_the_task():
+    turns = [f'click {10 + t} 10\ndone "typed it"\n' for t in range(6)]
+    brain, provider, backend, _ = make(turns, decider=FakeDecider({"risk": 0, "step_done": 0.1}),
+                                       max_turns=6, dry_run=False, app_response_timeout_s=0.01,
+                                       early_done_threshold=None)
+    result = asyncio.run(brain.run("type 12 plus 30"))
+    assert len(provider.calls) == 2 and result.status == "unverified" and "not repeating" in result.error
 
 
 def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
@@ -425,3 +449,25 @@ def test_the_same_failure_twice_tells_the_planner_to_stop_that_strategy():
     hint = brain._dead_end(cmd, "stale_target")
     assert "2 times" in hint and "do not repeat" in hint and "#N" in hint
     assert brain._dead_end(cmd, "no acknowledgement") == ""  # another reason starts its own count
+
+
+def test_runaway_cap_ends_a_task_after_max_actions():
+    """Mac test: "quit Calculator" went to the planner and sent about 56
+    clicks and keys in 50 s. A task now ends after max_actions."""
+    turns = ["".join(f"click {10 + i} {10 + t} \n" for i in range(8)) for t in range(6)]
+    brain, provider, backend, _ = make(turns, decider=FakeDecider({"risk": 0, "step_done": 0.1}),
+                                       max_turns=6, dry_run=False, app_response_timeout_s=0.01,
+                                       early_done_threshold=None, max_actions=20)
+    result = asyncio.run(brain.run("quit calculator"))
+    assert result.status == "runaway" and "20 actions" in result.error
+    assert len(clicks(backend)) == 20
+
+
+def test_a_turn_that_repeats_the_last_one_ends_the_task():
+    batch = 'click 10 10\ntype "12+30="\npress return\n'
+    brain, provider, backend, _ = make([batch] * 6, decider=FakeDecider({"risk": 0, "step_done": 0.1}),
+                                       max_turns=6, dry_run=False, app_response_timeout_s=0.01,
+                                       early_done_threshold=None)
+    result = asyncio.run(brain.run("type 12 plus 30"))
+    assert result.status == "runaway" and "same actions" in result.error
+    assert len(provider.calls) == 2 and len(clicks(backend)) == 2

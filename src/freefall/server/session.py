@@ -27,6 +27,10 @@ from ..clock import SessionClock
 from ..config import split_spec
 from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
+from ..live.addressee import Verdict
+from ..live.addressee import rule as addressee_rule
+from ..live.addressee import strip_wake
+from ..live.addressee import words as addressee_words
 from ..providers import get_provider
 from ..redact import redact
 from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
@@ -41,6 +45,9 @@ HEADER = struct.Struct(">BdI")
 # the AI types.
 BRAIN_TRACE = logging.getLogger("freefall.brain")
 log = logging.getLogger(__name__)
+# Live start/stop and one line per heard sentence (addressed or not, and why,
+# never what was said). On at INFO by default (cli.setup_logging).
+live_log = logging.getLogger("freefall.live")
 
 
 def _trace(line: str) -> None:
@@ -48,6 +55,8 @@ def _trace(line: str) -> None:
         BRAIN_TRACE.debug("%s", redact(str(line)))
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+CONVERSATION = 4  # earlier requests and outcomes a new request sees (all modes)
+CONVERSATION_S = 300.0  # ... when they are this recent: older talk is a new conversation
 # Connections stay open for providers._http.KEEPALIVE_S; warming more often
 # than this only re-sends a HEAD on a connection that is already open.
 WARM_EVERY_S = 60.0
@@ -199,6 +208,7 @@ class Session:
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.conversation = []  # other modes: (when, request, outcome), oldest first
         self.guard_refresh = None
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -215,6 +225,13 @@ class Session:
         self.early_text = ""  # the partial transcript it started from
         self.prewarming = None  # planner cache warm-up for the current push to talk
         self.telemetry = None  # also set by the bench for planner runs
+        # Local Live mode (hands free): what Freefall said lately (the mic
+        # hears the speaker too), what the mic heard lately, and the judge
+        # of "was that meant for Freefall?".
+        self.said: list[tuple[float, str]] = []
+        self.heard: list[str] = []
+        self.addressee = None
+        self.live_watch: list = []  # local Live start-up tasks (frame check, judge warm-up)
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
@@ -228,12 +245,20 @@ class Session:
         self.request_t, self.request_source = self.clock.now(), source
 
     async def emit(self, kind, **data):
+        if kind == "computer.commands" and live_log.isEnabledFor(logging.INFO):
+            # The verbs only: typed text and targets stay out of the log.
+            verbs = [str(c.get("line") or "?").split(" ", 1)[0] for c in data.get("cmds") or [] if isinstance(c, dict)]
+            live_log.info("task %s: sent %s", self.current, " ".join(verbs[:12]) or "nothing")
+        if kind == "say" and isinstance(data.get("text"), str):
+            self.said = (self.said + [(self.clock.now(), data["text"])])[-6:]
         request_t = getattr(self, "request_t", None)
         if kind == "computer.commands" and request_t is not None:
             # The one number behind the 200 ms goal: from the end of the
             # request to the first action on its way to the app.
             first_ms = round((self.clock.now() - request_t) * 1000, 1)
             self.request_t = None
+            live_log.info("task %s: first command %.0f ms after the request (%s)",
+                          self.current, first_ms, self.request_source)
             log.debug("request to first action: %.1f ms (%s)", first_ms, self.request_source)
             if self.telemetry:
                 self.telemetry.event("first_action", ms=first_ms, source=self.request_source)
@@ -339,7 +364,9 @@ class Session:
             raise ValueError("invalid permissions")
         self.permissions = permissions
         if permissions == "full_access":
-            self.confirmations = False  # nothing asks; deny rules still hold
+            # Asks only about money and deleting what the AI did not create
+            # (SafetyGate.full_access), even with the confirmations toggle off.
+            self.confirmations = True
         await self.emit(
             "session.created",
             session=self.id,
@@ -642,15 +669,19 @@ class Session:
                         self.mode = "dry-run"
             case "computer.command.results":
                 for r in d["results"]:
+                    if isinstance(r, dict) and r.get("ok") is False:
+                        live_log.info("task %s: command failed: %s", self.current,
+                                      str(r.get("error") or r.get("reason") or "no reason")[:80])
                     if r["cmd_id"] == getattr(self, "cmd_id", None):
                         self.resolve(r["cmd_id"], r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True and not self.too_soon(d["confirm_id"]))
             case "computer.input.nack":
+                live_log.info("task %s: the app refused input (%s)", self.current, str(d.get("scope") or "")[:40])
                 await self.stop()
-                if d.get("scope") == "escape":
-                    await self.live_stop()  # Esc twice ends the live session too
+                # Esc twice stops the task, not Live: hands free keeps
+                # listening (Live goes off only with live.stop, the toggle).
             case "live.start":
                 await self.live_start(d.get("provider"))
             case "live.stop":
@@ -748,6 +779,7 @@ class Session:
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
                 max_seconds=cfg.max_seconds,
+                max_actions=getattr(cfg, "max_actions", 20),
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 first_turn_max_edge=getattr(cfg, "first_turn_max_edge", 768),
@@ -767,7 +799,21 @@ class Session:
             b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
+        recent = self.recent_conversation() if planning and not guide else []
+        if recent:
+            # Follow-ups ("the second one", "do the same in Notes", the answer
+            # to a question Freefall asked) make sense only with what came before.
+            b.hints.append("Earlier in this conversation (oldest first; the new request may follow up on it):\n"
+                           + "\n".join(f"- User asked: {q!r}; outcome: {a}" for q, a in recent))
         return b
+
+    def recent_conversation(self):
+        now = self.clock.now()
+        return [(q, a) for t, q, a in self.conversation[-CONVERSATION:] if now - t <= CONVERSATION_S]
+
+    def remember_turn(self, request, outcome):
+        self.conversation.append((self.clock.now(), request[:300], (outcome or "(nothing)")[:400]))
+        del self.conversation[:-CONVERSATION]
 
     def idle(self):
         if self.stopping or (self.job and not self.job.done()):
@@ -802,7 +848,7 @@ class Session:
         self.readback = key
         try:
             await self.label("Waiting for you")
-            await self.emit("say", text=f"You asked me to {request}. Should I go ahead?")
+            await self.emit("say", text=f"You asked me to {request}. {self.READBACK_QUESTION}")
             approved = await self.request(
                 key,
                 "confirm.request",
@@ -827,6 +873,7 @@ class Session:
         partial=True: `text` is a partial transcript; the final one is handed
         to the same brain (listen)."""
         self.idle()
+        text = strip_wake(text) or text  # "Freefall, quit Calculator" -> "quit Calculator"
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
@@ -862,6 +909,8 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, partial=partial)
         self.stopped.discard(t.id)
         self.current = t.id
+        live_log.info("task %s started: mode=%s provider=%s%s", t.id, self.mode, provider or self.cfg.provider,
+                      " (from a partial transcript)" if partial else "")
         self.job = asyncio.create_task(self.plan(b, t, ask=ask))
         return self.describe(t)
 
@@ -884,6 +933,7 @@ class Session:
         try:
             await self.publish_tasks()
             if ask and not await self.permitted(t.title):
+                live_log.info("task %s: not confirmed", t.id)
                 return await self.not_confirmed(t)
             await self.label("Thinking")
             # Coaching waits for the user between steps; the brain keeps that
@@ -899,23 +949,33 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
+            else:
+                outcome = result.summary or result.status
+                if result.status == "asked":
+                    outcome = f"you asked the user: {outcome}"
+                self.remember_turn(t.title, outcome)
             self.tasks.note(result.summary or result.status, t.id)
+            live_log.info("task %s ended: %s", t.id, result.status)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
                 message = "Task ended without verification"
+                if result.status == "runaway":
+                    message = "Stopped: that took too many actions. Try saying it another way."
                 if "openrouter_privacy" in (result.error or ""):
                     # A fixed sentence, not the provider's error text.
                     message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
                                "model, or set openrouter_privacy = \"deny\" or \"\" in the config.")
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
+            live_log.info("task %s ended: timeout", t.id)
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
-        except Exception:
+        except Exception as exc:
+            live_log.info("task %s ended: failed (%s)", t.id, type(exc).__name__)
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
         self.tasks.done(t.id)
@@ -951,6 +1011,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
+        live_log.info("task %s started: instant %s, mode=%s", t.id, intent.kind, self.mode)
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, ask=ask))
         return self.describe(t)
 
@@ -1008,9 +1069,19 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+        spec = provider or cfg.live_provider
+        try:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+        except Exception as exc:
+            # No key for a cloud live model, no speech-to-text...: say so and
+            # turn Live off in the app, so push to talk keeps working.
+            self.last_error = f"live: {type(exc).__name__}: {exc}"[:300]
+            live_log.info("live not started: provider=%s: %s", spec, type(exc).__name__)
+            await self.emit("live.state", on=False, provider=str(spec), error=str(exc)[:200] or "cannot start Live")
+            return
+        local = split_spec(str(spec))[0] == "local"
         grounder = None
-        if cfg.grounder:
+        if cfg.grounder and not local:  # local Live never asks a cloud grounder
             try:
                 grounder = ProviderGrounder(cfg.grounder, cfg)
             except Exception:
@@ -1028,13 +1099,25 @@ class Session:
             raise ValueError("live session failed to start") from exc
         self.live = agent
         self.audio.clear()
+        live_log.info("live started: provider=%s%s", backend.name,
+                 f" stt={getattr(backend, 'stt_name', '')}" if local else "")
+        if local:
+            loop = asyncio.get_running_loop()
+            self.live_watch = [loop.create_task(self.watch_first_frame()),
+                               loop.create_task(self.judge().warm())]
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
+        watch, self.live_watch = getattr(self, "live_watch", []), []
+        for t in watch:
+            if not t.done():
+                t.cancel()
         if agent is None:
             return
+        name = getattr(getattr(agent, "backend", None), "name", "?")
+        live_log.info("live stopped: provider=%s%s", name, " (disconnected)" if disconnected else "")
         try:
             await agent.close()
         finally:
@@ -1042,6 +1125,171 @@ class Session:
             if notify and self.live is None:
                 detail = {"error": "live session closed"} if disconnected else {}
                 await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+
+    # ------------------------------------------------ local Live (hands free)
+    ECHO_S = 20.0  # Freefall's own voice, heard back by the mic, for this long
+    STOP_WORDS = {"stop", "cancel", "abort", "halt", "enough", "pare", "para", "arrête", "stopp"}
+
+    def echo_of_said(self, text):
+        """True when `text` is mostly words Freefall itself said lately (its
+        read-back or announcement coming back through the microphone)."""
+        heard = set(addressee_words(text))
+        if not heard:
+            return False
+        now = self.clock.now()
+        for t, said in self.said:
+            if now - t > self.ECHO_S:
+                continue
+            words = set(addressee_words(said))
+            if words and len(heard & words) / len(heard) >= 0.6:
+                return True
+        return False
+
+    REPLY_S = 20.0
+    READBACK_QUESTION = "Should I go ahead?"
+
+    def awaiting_reply(self):
+        """Freefall's last spoken line was a question (not the read-back,
+        which is answered with yes/no) and was said within REPLY_S."""
+        if not self.said or self.readback is not None:
+            return False
+        t, said = self.said[-1]
+        said = said.rstrip()
+        return (said.endswith("?") and not said.endswith(self.READBACK_QUESTION)
+                and self.clock.now() - t <= self.REPLY_S)
+
+    HUSH_S = 30.0
+
+    async def hush(self):
+        """The user is talking to Freefall: silence its voice if it may still
+        be speaking (barge-in). The client stops its speech on this event."""
+        if self.said and self.clock.now() - self.said[-1][0] <= self.HUSH_S:
+            await self.emit("live.activity", who="agent", active=False, interrupted=True)
+
+    REPEAT_S = 15.0
+
+    def repeat_of_last_request(self, words):
+        """The same request again within REPEAT_S (said twice, or heard twice)."""
+        last = getattr(self, "last_heard_request", None)
+        if not last or not words or self.clock.now() - last[0] > self.REPEAT_S:
+            return False
+        prev = last[1]
+        return len(words & prev) / max(1, len(words | prev)) >= 0.6
+
+    def judge(self):
+        """The "meant for Freefall?" judge: `live_listen_model`, else the
+        planner (already loaded, so no extra model in memory). A scripted
+        planner has no judge: everything heard counts, as with push to talk."""
+        if self.addressee is None:
+            from ..live.addressee import Addressee
+
+            spec = getattr(self.cfg, "live_listen_model", "") or self.cfg.provider
+            judge = None
+            if spec and not scripted(spec):
+                try:
+                    judge = get_provider(spec, self.cfg)
+                except Exception as exc:
+                    self.last_error = f"listen model: {type(exc).__name__}: {exc}"[:300]
+                    live_log.warning("live listen model %s unavailable (%s): every sentence counts", spec, type(exc).__name__)
+            self.addressee = Addressee(judge)
+        return self.addressee
+
+    NO_SCREEN = ("I can't see your screen. Turn on Screen Recording for Freefall in System Settings, "
+                 "Privacy and Security. If it is already on, remove Freefall from the list and add it again.")
+
+    async def no_screen(self):
+        await self.emit("say", text=self.NO_SCREEN)
+        await self.emit("error", code="capture", message="Screen Recording is off")
+
+    async def watch_first_frame(self, wait_s=6.0):
+        """Live just started: say so once when no screen frame arrives."""
+        if await self.ring.wait_first(timeout=wait_s) is None and self.live is not None:
+            live_log.warning("live: no screen frame %.0f s after start: Screen Recording is off?", wait_s)
+            await self.no_screen()
+
+    async def hear(self, text):
+        """Local Live mode: one utterance the microphone heard, transcribed.
+        Freefall's own voice is dropped; a yes or no answers a waiting
+        read-back; "stop" stops a running task; anything else runs only when
+        the judge says it was meant for Freefall (a new request replaces a
+        running one)."""
+        text = text.strip()
+        if not text or self.guard_tripped():
+            live_log.info("live heard a sentence: addressed=no why=%s", "guard" if text else "empty")
+            return {"ok": True, "heard": "nothing"}
+        words = set(addressee_words(text))
+        short = len(words) <= 4
+        # Before the echo check: "yes, go ahead" shares words with "Should I
+        # go ahead?" and must not be taken for Freefall's own voice.
+        if self.readback is not None and (is_yes(text) or (short and NO_WORDS & words)):
+            self.answer_readback(text)
+            live_log.info("live heard a sentence: addressed=yes why=readback-answer")
+            return {"ok": True, "heard": "answer"}
+        busy = bool(self.job and not self.job.done())
+        # Before the echo check: a one-word "Stop." is all echo of any line
+        # of Freefall's that said "stop".
+        if busy and short and self.STOP_WORDS & words:
+            live_log.info("live heard a sentence: addressed=yes why=stop")
+            await self.hush()
+            await self.stop()
+            return {"ok": True, "heard": "stop"}
+        if self.echo_of_said(text):
+            live_log.info("live heard a sentence: addressed=no why=echo")
+            return {"ok": True, "heard": "echo"}
+        recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
+        from ..live.addressee import WAKE
+
+        named = bool(WAKE.search(text))
+        if busy and self.readback is None and not named:
+            # A task is running: only "stop" or a sentence that names
+            # Freefall reaches it, so talk around the Mac cannot restart it.
+            live_log.info("live heard a sentence: addressed=no why=busy")
+            return {"ok": True, "heard": "busy"}
+        if self.repeat_of_last_request(words):
+            live_log.info("live heard a sentence: addressed=no why=repeat")
+            return {"ok": True, "heard": "repeat"}
+        last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
+        if self.awaiting_reply() and addressee_rule(text) is None:
+            # Freefall just asked the user something: the next real sentence
+            # is the answer, as in a conversation. No model call needed.
+            verdict = Verdict(True, "reply")
+        else:
+            verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent)
+        live_log.info("live heard a sentence: addressed=%s why=%s judge_ms=%.0f",
+                 "yes" if verdict.addressed else "no", verdict.why, verdict.ms)
+        if self.telemetry:
+            self.telemetry.event("live_heard", addressed=verdict.addressed, why=verdict.why, ms=round(verdict.ms, 1))
+        if not verdict.addressed:
+            return {"ok": True, "heard": "not for Freefall", "why": verdict.why}
+        await self.hush()
+        # The client resumes frames and commands after a stop, as it does for
+        # push to talk.
+        await self.emit("live.activity", who="user", active=False, addressed=True)
+        if self.answer_readback(text):
+            return {"ok": True, "heard": "answer"}
+        request = strip_wake(text)
+        if not request:
+            # Only the name ("Freefall?"): answer, and the next sentence is
+            # the request (the reply window). A running task keeps going.
+            await self.emit("say", text="Yes?")
+            return {"ok": True, "heard": "name"}
+        if self.job and not self.job.done():
+            await self.stop(False)  # the user moved on: the new request wins
+        if self.ring.newest() is None:
+            # No frame has arrived (Screen Recording off): never plan blind.
+            live_log.warning("live heard a request but no screen frame has arrived: Screen Recording is off?")
+            await self.no_screen()
+            return {"ok": False, "error": "no screen frames"}
+        self.request_pointer = None
+        self.mark_request("speech")
+        self.last_heard_request = (self.clock.now(), words)
+        try:
+            t = await self.start(request, ask=True)
+        except Exception as exc:
+            live_log.info("live request did not start: %s", type(exc).__name__)
+            self.last_error = f"hear: {type(exc).__name__}: {exc}"[:300]
+            return {"ok": False, "error": str(exc)[:200]}
+        return {"ok": True, "heard": "request", "task_id": t.get("task_id") if isinstance(t, dict) else None}
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -1109,6 +1357,7 @@ class Session:
                 job.cancel()
                 await asyncio.gather(job, return_exceptions=True)
         if self.current:
+            live_log.info("task %s stopped", self.current)
             self.stopped.add(self.current)
             self.tasks.done(self.current)
             self.current = None

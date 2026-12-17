@@ -135,6 +135,7 @@ class Config:
     # brain
     max_turns: int = 6
     max_seconds: float = 120.0
+    max_actions: int = 20  # runaway cap: actions one task may send (0 = no cap)
     max_tokens: int = 600
     frames_per_turn: int = 1
     # First planner turn: cap the screenshot's long edge here when the model
@@ -201,7 +202,14 @@ class Config:
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)
-    live_provider: str = "gemini-live:gemini-4-live"
+    # "local" (default): hands free with no key; a voice detector on this
+    # machine, `stt` for each utterance, and a check that it was meant for
+    # Freefall before the planner runs it. Cloud: "gemini-live:gemini-4-live",
+    # "openai-realtime:gpt-realtime-2.1".
+    live_provider: str = "local"
+    # Local Live: the text model that judges "was that meant for Freefall?".
+    # "" = the planner (already loaded: no second large model in memory).
+    live_listen_model: str = ""
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
     # "continuous": a steady low-frame-rate video of the whole screen (about 1

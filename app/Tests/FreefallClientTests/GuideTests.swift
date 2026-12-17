@@ -216,6 +216,27 @@ final class FakeSink: PCMSink {
         #expect(fake.spoken.isEmpty)
     }
 
+    @MainActor @Test func localLiveSpeaksWithFreefallsVoiceAndStopsWhenTalkedOver() throws {
+        let s = ClientSession(config: SessionConfig())
+        let fake = FakeSpeech()
+        s.speaker = fake
+        s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true, "provider": "local"]))
+        #expect(!s.liveSpeaksItself)
+        s.handle(sayEnvelope("Opening Spotify."))
+        #expect(fake.spoken == ["Opening Spotify."])
+        s.handle(Envelope(type: EventType.liveActivity, ts: 0,
+                          data: ["who": "agent", "active": false, "interrupted": true]))
+        #expect(fake.stops == 1)
+        // Esc twice (or Stop) stops; the next request heard hands free resumes.
+        s.userStop()
+        #expect(s.stopped)
+        s.handle(Envelope(type: EventType.liveActivity, ts: 0, data: ["who": "user", "active": false]))
+        #expect(s.stopped)  // talk that was not for Freefall changes nothing
+        s.handle(Envelope(type: EventType.liveActivity, ts: 0,
+                          data: ["who": "user", "active": false, "addressed": true]))
+        #expect(!s.stopped)
+    }
+
     // MARK: Cloud voice, streamed
 
     /// A fetch that yields `chunks` one by one, waiting `gap` between them.

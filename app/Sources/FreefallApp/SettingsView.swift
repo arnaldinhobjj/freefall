@@ -112,7 +112,7 @@ struct SettingsView: View {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Everything else runs without asking. Off: Freefall never asks. Full access never asks.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Everything else runs without asking. Off: Freefall never asks. Full access asks only about paying and deleting what it did not create.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             .disabled(state.permissions == .fullAccess)
@@ -255,6 +255,10 @@ struct SettingsView: View {
                 permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
+                if !CGPreflightScreenCaptureAccess() {
+                    Text("If Freefall is already listed and switched on, remove it with − and add it again: macOS ties the permission to one build of the app.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
                 permissionRow("Accessibility", AXIsProcessTrusted()) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
@@ -303,8 +307,20 @@ struct SettingsView: View {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
+                Picker("Live model", selection: Binding(get: { LiveProviders.forApp(state.liveProvider) }, set: { spec in
+                    state.defaults.set(true, forKey: AppState.livePickedKey)
+                    let wasLive = state.live
+                    if wasLive { state.setLive(false) }
+                    state.liveProvider = spec
+                    if wasLive { state.setLive(true) }
+                })) {
+                    ForEach(LiveProviders.choices, id: \.spec) { c in Text(c.name).tag(c.spec) }
+                }
+                Text(LiveProviders.isLocal(state.liveProvider)
+                     ? "Hands free on this Mac: it listens all the time, works out whether you are talking to it or to someone else, and acts only on what is meant for it. Uses your speech-to-text and planner models; no key."
+                     : "Streams your voice and screen to the live model while Live is on. Needs its key.").font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Start in Live mode", isOn: $state.liveByDefault)
-                Text("When the live model's key is saved, Freefall starts listening and watching right away instead of waiting for the talk keys.").font(T.callout).foregroundStyle(P.ink2)
+                Text("Once you have turned Live on yourself, Freefall starts listening right away at launch instead of waiting for the talk keys (a cloud live model also needs its key saved).").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle("Speak replies", isOn: $state.voiceOn)

@@ -52,7 +52,9 @@ A low risk score never overrides steps 1 and 2.
 - **Default** repeats your request back and acts only after you say yes.
   Quick commands ("scroll down", "next tab") skip the read-back. The asks in
   steps 2 to 4 still apply.
-- **Full access** says the request out loud and acts at once. Every hard
+- **Full access** (the app's default) says the request out loud and acts at
+  once. Of the asks in steps 2 to 4 it keeps only two: paying or buying, and
+  deleting something it did not create. Every hard
   block stays, with one exception: it may `rm` a file or folder it created
   itself with a plain `mkdir` or `touch` in a terminal. System locations
   (outside your home folder or `/tmp`, and `~/Library`, `~/.ssh`, shell

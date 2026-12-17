@@ -232,7 +232,13 @@ final class AppState: ObservableObject {
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        permissions = PermissionMode(rawValue: d.string(forKey: "permissions") ?? "") ?? .standard
+        // Full access by default, and once for earlier installs (Dec 2026:
+        // ask only about money and deleting what Freefall did not create).
+        if !d.bool(forKey: "permissionsFullAccessDefault") {
+            d.set(PermissionMode.fullAccess.rawValue, forKey: "permissions")
+            d.set(true, forKey: "permissionsFullAccessDefault")
+        }
+        permissions = PermissionMode(rawValue: d.string(forKey: "permissions") ?? "") ?? .fullAccess
         countdown = d.object(forKey: "countdown") as? Int ?? 3
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
@@ -243,7 +249,11 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
-        liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        // Before Settings offered a choice, the cloud Gemini Live was the
+        // only default: a stored copy of it was never picked by anyone.
+        let storedLive = d.string(forKey: "liveProvider")
+        liveProvider = LiveProviders.forApp(
+            storedLive == LiveProviders.gemini && !d.bool(forKey: Self.livePickedKey) ? nil : storedLive)
         liveByDefault = d.object(forKey: "liveByDefault") as? Bool ?? true
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
@@ -485,7 +495,10 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
+            self.liveDetail = l.error ?? l.provider.map {
+                LiveProviders.isLocal($0) ? "Listening hands free"
+                    : "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps"
+            }
             if !l.on && self.live { self.endLive(notify: false) }
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
@@ -576,6 +589,8 @@ final class AppState: ObservableObject {
     /// Starting in Live at launch needs it, so the microphone never opens on
     /// its own for someone who only agreed to push-to-talk.
     static let liveOptInKey = "liveOptedIn"
+    /// UserDefaults key: the Live model was picked in Settings (not a default).
+    static let livePickedKey = "liveProviderPicked"
 
     func setLive(_ on: Bool, byUser: Bool = true) {
         if on == live { return }
@@ -614,8 +629,10 @@ final class AppState: ObservableObject {
         guard liveByDefault, !liveAutoTried, !live, demo != .running else { return }
         liveAutoTried = true
         let spec = LiveProviders.forApp(liveProvider)
-        guard let account = BrainLaunch.liveKeyAccount(spec), KeychainStore.has(account: account),
-              consent.covers(recipients(includeLive: true)),
+        // Local Live needs no key; a cloud one needs its key saved.
+        let keyed = LiveProviders.isLocal(spec)
+            || BrainLaunch.liveKeyAccount(spec).map { KeychainStore.has(account: $0) } ?? false
+        guard keyed, consent.covers(recipients(includeLive: true)),
               defaults.bool(forKey: Self.liveOptInKey) else { return }
         setLive(true, byUser: false)
     }

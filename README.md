@@ -146,16 +146,27 @@ freefall replay                                                        # timing 
 
 ## Live mode (preview)
 
-Live mode keeps one realtime multimodal model connected: it hears your raw microphone audio (no transcription step in between), sees the screen as a continuous low-frame-rate video (about one frame per second while you talk or it acts, one every 3 s when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
+Live mode is hands free: you turn it on once and then just talk. It is separate from the `--live` flag, which only turns off dry-run. There are two kinds.
+
+**Local Live (default, no key).** `live_provider = "local"`. The microphone stays open and nothing leaves the Mac for listening:
+
+1. a voice detector on the Mac cuts what it hears into sentences (it waits about 0.7 s of quiet, so a breath mid-sentence does not cut you off);
+2. each sentence goes to your speech-to-text (`stt`, for example `ollama:gemma4:e2b` or `openai-compatible:gemma4:e2b`);
+3. a short yes/no question to a text model decides whether you were talking to Freefall or to someone else (a call, a person in the room, a video). By default that model is the planner itself, so no second large model is loaded; set `live_listen_model` to use another one. Saying "Freefall" in the sentence always counts as talking to it;
+4. a request meant for Freefall runs exactly like push to talk: read back or announced per the permission mode, instant commands, then the planner on the newest screen frame.
+
+While a task runs, "stop" or "cancel" stops it, and a new request meant for Freefall replaces it. "Yes" or "no" answers a read-back. Freefall ignores its own read-backs when the microphone hears them from the speakers. With no model to judge (a scripted planner), everything heard counts, as with push to talk.
+
+**Cloud Live.** `gemini-live:<model>` or `openai-realtime:<model>` keeps one realtime multimodal model connected: it hears your raw microphone audio (no transcription step in between), sees the screen as a continuous low-frame-rate video (about one frame per second while you talk or it acts, one every 3 s when idle) and acts through tool calls while you are still speaking. These need the provider's key. The points below are about cloud Live, except the safety ones, which hold for both.
 
 - **Video.** `live_video = "continuous"` (default) sends the whole screen at that steady rate, changed or not, so the model sees animations and slow page loads as they happen. `"changes"` sends only frames that changed, and small changes as crops, for fewer tokens.
 - **Moving targets.** Just before each click on a target `find` returned, Freefall looks for it again if the screen changed since, so a button that moved or animated is hit where it is now. If it is gone, the click is refused and the model is told to find it again.
-- **On by default.** The app starts in Live mode when the live model's key is saved and you already agreed to send it your screen and voice. Turning Live off in the popover (or Settings > Voice > Start in Live mode) keeps it off.
+- **On by default.** The app starts in Live mode once you have turned it on yourself at least once, when the live model needs no key (local) or its key is saved, and you already agreed to where your screen and voice go. Turning Live off in the popover (or Settings > Voice > Start in Live mode) keeps it off. Settings > Voice > Live model picks Local, Gemini Live or OpenAI Realtime. If Live cannot start (for example a cloud model without its key), the app says why and turns Live off, so push to talk keeps working.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
-- **Providers.** `live_provider` in `freefall.toml`: `gemini-live:<model>` (default) or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
+- **Providers.** `live_provider` in `freefall.toml`: `local` (default), `gemini-live:<model>` or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
 Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
@@ -312,27 +323,41 @@ Config files (`~/.config/freefall/config.toml`, `./freefall.toml`) may start wit
 
 ### Run it fully local
 
-Everything the default setup sends to a cloud service has a local stand-in except Live mode:
+Everything the default setup sends to a cloud service has a local stand-in:
 
 | Part | Config key | Local option |
 |---|---|---|
 | Planner (sees the screen, writes commands) | `provider` | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` |
 | Safety checker | `decider` | `local` (offline rules, the default without an OpenAI key), or `structured:ollama:<model>` for a model's judgment |
-| Push-to-talk speech-to-text | `stt` | `ollama:gemma4:e2b`, `vllm:<whisper model>`, or any Whisper server that speaks `/v1/audio/transcriptions` through `openai-compatible:<model>` |
+| Speech-to-text (push to talk and hands-free Live) | `stt` | Whisper through mlx-audio on a Mac (`openai-compatible:mlx-community/whisper-large-v3-turbo-asr-fp16`, below), `vllm:<whisper model>`, any Whisper server that speaks `/v1/audio/transcriptions` through `openai-compatible:<model>`, or `ollama:gemma4:e2b` |
 | Streamed speech-to-text | `stt_stream` | none local; without an OpenAI key it is skipped and the whole clip goes to `stt` |
 | Spoken replies | app setting | the on-device macOS voice (default) |
-| Live mode | `live_provider`, `grounder` | none: Gemini Live, OpenAI Realtime and Qwen Omni are cloud services |
+| Live mode (hands free) | `live_provider`, `live_listen_model` | `local` (the default): voice detection on the Mac, then `stt` and the planner. Gemini Live, OpenAI Realtime and Qwen Omni are cloud services |
 
 ```toml
 # ~/.config/freefall/config.toml
 provider = "ollama:qwen3-vl:8b"
 decider = "local"
-stt = "ollama:gemma4:e2b"
+stt = "openai-compatible:mlx-community/whisper-large-v3-turbo-asr-fp16"
+
+[base_urls]
+openai-compatible = "http://127.0.0.1:8091/v1"   # mlx-audio, below
 ```
+
+Speech-to-text on a Mac with Apple silicon: run Whisper with [mlx-audio](https://blaizzy.github.io/mlx-audio/guides/web-ui-api-server/). Hands free, Freefall hears every sentence through it, so it must get short commands and names right: Whisper large-v3 turbo does (about 400 ms a sentence on an M3 Max), while `ollama:gemma4:e2b` turned "Freefall, quit Calculator" into "three four could calculator".
+
+```sh
+pip install "mlx-audio[server]"
+mlx_audio.server --host 127.0.0.1 --port 8091
+# check it: any short WAV file
+curl -s http://127.0.0.1:8091/v1/audio/transcriptions -F file=@hello.wav -F model=mlx-community/whisper-large-v3-turbo-asr-fp16
+```
+
+The model downloads on the first request. mlx-audio only serves Whisper models that ship a Hugging Face processor: `mlx-community/whisper-large-v3-turbo-asr-fp16` works, `whisper-small-mlx` fails. Keep it running across restarts with a LaunchAgent, as for the planner server.
 
 Add `offline = true` (or set `FREEFALL_OFFLINE=1`) to make sure nothing leaves your computer: the brain then refuses every connection and DNS lookup that is not to localhost, ignores proxy settings, and refuses `chatgpt:` (it runs another program). Cloud providers fail with an offline-mode error.
 
-Local servers need no key. If yours wants one, set `OPENAI_COMPATIBLE_API_KEY`. Change where a server runs with `FREEFALL_OLLAMA_BASE_URL`, `FREEFALL_VLLM_BASE_URL` or `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` (or `[base_urls]` in the user config). With an `ollama:` planner and no OpenAI key, `freefall serve` switches push to talk to `ollama:gemma4:e2b` on the same server by itself and says so; run `ollama pull gemma4:e2b` once. The app's **Local** model uses the same Ollama server.
+Local servers need no key. If yours wants one, set `OPENAI_COMPATIBLE_API_KEY`. Change where a server runs with `FREEFALL_OLLAMA_BASE_URL`, `FREEFALL_VLLM_BASE_URL` or `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` (or `[base_urls]` in the user config). With an `ollama:` planner and no OpenAI key, `freefall serve` switches speech-to-text to a local one by itself and says so: Whisper (`openai-compatible:mlx-community/whisper-large-v3-turbo-asr-fp16`) when an `openai-compatible` server address is set, else `ollama:gemma4:e2b` on the planner's Ollama server (run `ollama pull gemma4:e2b` once). The app's **Local** model uses the same Ollama server.
 
 Which local models work: the planner must take images (a vision-language model) and must point at things on screen. Text-only models (Llama 3 text, Qwen3 text, DeepSeek R1 and so on) cannot see the screen and will not work as the planner, though they can be a `structured:` safety checker. Models trained for screen grounding do best: Qwen3-VL and Qwen2.5-VL (7B and up) are the safest picks. Small general vision models (Gemma, Llama 3.2 Vision, LLaVA, Moondream) can describe a screen but often click in the wrong place or drift from the command format. Freefall reads Qwen3-VL coordinates on its 0-1000 grid and other local models in screenshot pixels; if clicks land in a scaled or shifted place, set `coordinate_space = "norm1000"` or `"pixels"`. Each turn sends a screenshot plus about 700 tokens of instructions, so give the server a context of at least 8,192 tokens (Ollama: `OLLAMA_CONTEXT_LENGTH=8192`), or long tasks can lose the start of the conversation. Speed depends on your hardware: on a laptop a 7B-8B vision model usually takes seconds per step, not the sub-second steps of a fast cloud model.
 
@@ -436,7 +461,7 @@ Set `redact_pii = true` to replace email addresses, phone, card, social security
 Freefall acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
-- **Permissions: Default or Full access** (Settings > Safety). Default repeats each spoken or typed request back ("You asked me to ... Should I go ahead?") and acts only after you say yes, type yes, or press the button. Quick commands ("scroll down", "next tab", "click Send") skip the read-back; the send/delete/pay/password confirmation below still applies to them. Full access says the request out loud and acts at once without asking. Full access keeps every hard block (`sudo`, `curl | sh`, disk erase and the rest) except one: it may `rm` a file or folder it created itself with a plain `mkdir` or `touch` in a terminal. It remembers those paths across restarts in `~/.freefall/created-paths.json` (owner-only), forgets a path once it is deleted or gone, and ignores the file if anyone else could write to it. System files (anything outside your home folder or `/tmp`, and `~/Library`, `~/.ssh` and shell profiles) stay blocked even then. Dry-run and Guide never ask, because they never act.
+- **Permissions: Default or Full access** (Settings > Safety). Default repeats each spoken or typed request back ("You asked me to ... Should I go ahead?") and acts only after you say yes, type yes, or press the button. Quick commands ("scroll down", "next tab", "click Send") skip the read-back; the send/delete/pay/password confirmation below still applies to them. Full access (the app's default) says the request out loud and acts at once. It asks only before paying or buying and before deleting something it did not create; sends, typing into a terminal and every other step run without asking. Full access keeps every hard block (`sudo`, `curl | sh`, disk erase and the rest) except one: it may `rm` a file or folder it created itself with a plain `mkdir` or `touch` in a terminal. It remembers those paths across restarts in `~/.freefall/created-paths.json` (owner-only), forgets a path once it is deleted or gone, and ignores the file if anyone else could write to it. System files (anything outside your home folder or `/tmp`, and `~/Library`, `~/.ssh` and shell profiles) stay blocked even then. Dry-run and Guide never ask, because they never act.
 - **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first. Typing into a terminal app (Terminal, iTerm2, Warp, Ghostty and others) and pressing Return there also ask, because a typed command can do anything. Everything else runs without a prompt. Settings > Safety turns confirmations off entirely.
 - **Off limits and extra care.** Clicks, typing and key presses are refused while a password manager or Keychain Access is in front, and every one asks first in System Settings. Screen text that reads like orders to the AI ("ignore previous instructions") makes every later step in that run ask. The same click more than 3 times in a row is refused, and a confirmation answered within half a second counts as no. Add your own lists in the config: `blocked_apps = ["Slack"]` keeps Freefall from acting in those apps, and `allowed_apps = ["Mail", "Notes"]` keeps it to those. See [THREAT-MODEL.md](THREAT-MODEL.md).
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
