@@ -273,6 +273,13 @@ public final class ClientSession {
         captureRetry?.invalidate()
         captureRetry = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             guard let self, !self.closed, self.connection.isOpen, !self.capturing else { return }
+            // Without the grant, starting capture makes macOS show its
+            // permission prompt again: only check, silently, and wait.
+            guard CGPreflightScreenCaptureAccess() else {
+                self.captureRetries -= 1  // waiting for the grant costs no attempt
+                self.retryCaptureLater()
+                return
+            }
             self.capturer?.stop()
             self.events.log("capture: retrying (\(self.captureRetries))")
             self.startCapture()
