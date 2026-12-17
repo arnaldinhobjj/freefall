@@ -535,3 +535,29 @@ def test_every_dropped_sound_is_logged(caplog):
         asyncio.run(run())
     text = caplog.text
     assert "too short" in text and "heard no words" in text
+
+
+def test_hands_free_tasks_say_how_they_ended():
+    """No screen to glance at: Live says how a task ended unless the planner
+    already spoke, asked something, or the user stopped it."""
+    from types import SimpleNamespace
+
+    async def run():
+        s = hands_free_session("yes")
+        s.live = SimpleNamespace(backend=SimpleNamespace(name="local"))
+        await s.speak_outcome("done", "Spotify is closed")
+        await s.speak_outcome("done", "verified complete by step_done (p=0.93) without another planner turn")
+        await s.speak_outcome("runaway")
+        await s.speak_outcome("done", "x", said=True)
+        await s.speak_outcome("asked", "Which one?")
+        await s.speak_outcome("stopped")
+        said = [c.kwargs["text"] for c in s.emit.await_args_list if c.args[0] == "say"]
+        assert said == ["Spotify is closed", "Done.", Session.OUTCOME_LINES["runaway"]]
+        s.emit.reset_mock()
+        s.live = SimpleNamespace(backend=SimpleNamespace(name="gemini-live"))  # a cloud model speaks itself
+        await s.speak_outcome("done", "ok")
+        s.live = None  # push to talk: the screen shows it
+        await s.speak_outcome("error")
+        s.emit.assert_not_awaited()
+
+    asyncio.run(run())
