@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .. import instant
+from .. import instant, learn
 from . import bgverify
 from ..audio.stt import make_stt, make_stt_stream
 from ..audio.voice import intent_ready
@@ -197,6 +197,10 @@ class Session:
         # last verdict, which decides whether a silent AX press may be retried.
         path = bgverify.stats_path(cfg)
         self.bg_stats = bgverify.BackgroundStats(path) if path else None
+        # Self-improvement: lessons from earlier tasks, and a record of each
+        # one (learn.py). None: learning off or zero retention.
+        path = learn.learn_path(cfg)
+        self.learner = learn.Learner(path, examples=getattr(cfg, "learn_examples", 2)) if path else None
         self.last_verdict = None
         self.last_gate = None
         self.last_error = None
@@ -775,6 +779,7 @@ class Session:
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self.target_app and not self.local else None,
             telemetry=self.telemetry,
+            learner=self.learner,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,

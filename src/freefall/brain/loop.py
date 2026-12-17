@@ -27,6 +27,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from .. import learn
 from ..providers.base import Message, Provider
 from ..safety import injection
 from ..safety.gate import SafetyGate, Verdict
@@ -200,8 +201,14 @@ class Brain:
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         elements=None,
+        learner: learn.Learner | None = None,
     ):
         self.provider = provider
+        # Self-improvement (learn.py): lessons from earlier tasks before this
+        # one, and a record of this one when it ends. None = off.
+        self.learner = learner
+        self._steps: list[learn.Step] = []
+        self._sensitive = False  # the gate asked about or denied a step this task
         # Pointer lane for `point "..."` lines; None = not available here.
         self.pointer = pointer
         # Accessibility element tables from the client (elements.ElementStore);
@@ -484,6 +491,7 @@ class Brain:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.action == "deny":
             timing.dispatched_t = self.clock.now()
+            self._learn_step(cmd, "deny", None)
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
@@ -503,6 +511,7 @@ class Brain:
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
+        self._learn_step(cmd, verdict.action, res.error)
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "open" and res.error is None:
             self._opened = cmd.args["text"]
@@ -515,6 +524,47 @@ class Brain:
         elif getattr(res, "note", None):
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         self._finish_timing(timing)
+
+    def _learning(self) -> bool:
+        """Learn from this run: a learner is set, and the run acts for real."""
+        return self.learner is not None and not self.cfg.dry_run and not self.cfg.guide
+
+    def _learn_step(self, cmd: Command, verdict: str, error: str | None) -> None:
+        if verdict != "allow":
+            self._sensitive = True  # never an example: see learn.py, Safety
+        if not self._learning() or cmd.verb not in MUTATING:
+            return
+        app = self.target_app() or self.frontmost_app()
+        self._steps.append(learn.step_from(cmd, verdict=verdict, error=error, app=app))
+
+    def _lessons(self, task: str) -> None:
+        """Hints from earlier tasks, before the first turn (learn.py)."""
+        if self.learner is None or self.cfg.dry_run:
+            return
+        try:
+            lessons = self.learner.lessons(task, self.target_app() or self.frontmost_app())
+        except Exception as exc:  # learning is best effort: never fail a task over it
+            self.print(f"lessons skipped: {type(exc).__name__}")
+            return
+        if lessons:
+            self.hints.extend(lessons)
+            n = sum(x.count("\n") for x in lessons)  # one bullet per line after the heading
+            self._log("lessons", count=n)
+            self.print(f"lessons from earlier tasks: {n}")
+
+    def _remember(self, task: str, app: str | None, result: RunResult, seconds: float) -> None:
+        """Record how this task went (learn.py). Best effort."""
+        if not self._learning() or self.learner is None:
+            return
+        mode = "background" if self.cfg.background else "drive"
+        try:
+            self.learner.record(learn.Experience(
+                t=time.time(), task=task, app=app or "", status=result.status, verified_p=result.verified_p,
+                turns=result.turns, seconds=round(seconds, 2), mode=mode, sensitive=self._sensitive,
+                suspicious=bool(getattr(self.gate, "suspicious", False)), steps=self._steps,
+            ))
+        except Exception as exc:
+            self.print(f"learning record skipped: {type(exc).__name__}")
 
     def _dead_end(self, cmd: Command, error: str) -> str:
         """The same verb failing the same way again this run: tell the planner
@@ -1135,6 +1185,8 @@ class Brain:
             await self.ground_target(self.transcript[-1], first)
         else:
             await self.ground_target(task, first)
+        start_app = self.target_app() or self.frontmost_app()
+        self._lessons(task)
         result = RunResult("max_turns")
         turn = 0
         rejected = 0  # done claims the verifier turned down
@@ -1293,6 +1345,7 @@ class Brain:
         for t in self.timings:
             self._log("timing", **t.to_dict())
         self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
+        self._remember(self.task, start_app, result, self.clock.now() - start)
         return result
 
 

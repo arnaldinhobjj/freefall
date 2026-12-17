@@ -367,6 +367,27 @@ Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL
 
 Grounder pointer lane: `pointer = "grounder"` splits the work without a separate server. The planner (a larger model) plans and writes `point "Click the Export button"`; the small, fast `grounder` model (`gemini-computer-use:gemini-3.5-flash-lite` by default, or `pointer = "grounder:<provider string>"`, including a local one) finds the target on the newest frame and Freefall clicks, double clicks, right clicks or hovers there, through the same safety gate. Drags and scrolls stay with the planner. Like Dexter, it is used only when the app shares one target app (Private mode), and the frames of that app go to the grounder's provider.
 
+### It learns from its own tasks
+
+Freefall gets better the more you use it, on your computer only. After each
+task it records how it went in `~/.freefall/learning/experience.jsonl`
+(never what you typed). Before the next request the planner gets short
+lessons from that record: earlier requests like this one that the verifier
+confirmed done, with the steps that did it; the buttons and fields that did
+the job in this app; steps that keep failing in this app and what to try
+instead; and a nudge to try another way when the same request already failed
+twice. Lessons are hints only: the safety gate checks every step as always,
+and tasks it asked about or stopped are never used as examples (SAFETY.md).
+
+```sh
+freefall learn                                     # what it learned, success rate over time
+freefall learn --task "reply to Bob" --app Mail    # the lessons that request would get
+freefall learn --reset                             # forget everything
+```
+
+Turn it off with `learn = false` (or `FREEFALL_LEARN=0`, or the app's
+Settings > Privacy > Learn from my tasks). Zero retention turns it off too.
+
 ### Find the fastest model that still clicks the right thing
 
 ```sh

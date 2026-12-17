@@ -140,6 +140,9 @@ final class AppState: ObservableObject {
         }
     }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
+    /// Self-improvement: the brain learns from how its own tasks went
+    /// (FREEFALL_LEARN, read when the brain starts; off under zero retention).
+    @Published var learnFromTasks: Bool { didSet { defaults.set(learnFromTasks, forKey: "learnFromTasks") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
@@ -246,6 +249,7 @@ final class AppState: ObservableObject {
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         zeroRetention = d.bool(forKey: HistoryStore.zeroRetentionKey)
         onboarded = d.bool(forKey: "onboarded")
+        learnFromTasks = d.object(forKey: "learnFromTasks") as? Bool ?? true
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
