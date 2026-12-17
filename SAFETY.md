@@ -47,6 +47,23 @@ checks run in this order.
 
 A low risk score never overrides steps 1 and 2.
 
+## What it says and shows is checked too
+
+Every spoken line, every callout on the overlay and every task note is
+checked just before it leaves the brain (`safety/speech.py`):
+
+- Keys and tokens, and passwords, PINs and one-time codes written as
+  "password: X" or read out digit by digit, are replaced by "(hidden)".
+- Payment card numbers, US social security numbers and IBANs are hidden too.
+  Email addresses and phone numbers stay, because reading back a recipient
+  is ordinary work.
+- A line that reads like orders copied from the screen ("ignore previous
+  instructions...") is not repeated at all.
+- When little is left once the secret is hidden, Freefall says it won't read
+  that out. Only the reason is logged, never the words.
+- A cloud realtime voice model speaks its own audio, so its words are not
+  checked this way. Local Live and every typed or `say` line are.
+
 ## Permission modes
 
 - **Default** repeats your request back and acts only after you say yes.
@@ -59,6 +76,13 @@ A low risk score never overrides steps 1 and 2.
   itself with a plain `mkdir` or `touch` in a terminal. System locations
   (outside your home folder or `/tmp`, and `~/Library`, `~/.ssh`, shell
   profiles) stay blocked even then.
+  Before it sends a message or posts, or deletes something it made, it says
+  "Sending in 3 seconds" and waits that long, as Skydive does. This is not a
+  question: the step runs unless you cancel it. Stop, Esc twice or moving the
+  mouse stops the task; saying "wait" or "no" hands free drops just that
+  step, and the model is told not to try it again. `review_pause_s` in your
+  config sets the length (0 turns it off; a config file inside a project
+  folder cannot change it).
 - **Confirmations off** (Settings > Safety) turns every "ask first" into
   "run it". Hard blocks still hold.
 - **Guide** and **Dry-run** never act, so they never ask.

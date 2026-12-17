@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import math
 import uuid
 from io import BytesIO
@@ -13,6 +14,7 @@ from ..decide import taxonomy
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..safety.gate import SafetyGate
 from . import bgverify
+from .. import overlay_style
 
 
 def target(cmd, frame):
@@ -72,6 +74,7 @@ class WireGate(SafetyGate):
             decider,
             live=live,
             confirm=self.ask,
+            review=self.pause_for_review,
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
             # risk_check = "off" only applies to dry runs. In background and
@@ -131,6 +134,37 @@ class WireGate(SafetyGate):
         )
         await s.label("Working")
         return approved is True
+
+    async def pause_for_review(self, cmd, verdict):
+        """Full access, a send or a delete of its own: say it, then wait a
+        few seconds before it runs (Skydive's review pause). Not a question:
+        it goes ahead unless the user cancels. Stop, Esc twice and moving the
+        mouse stop the task (the step never runs); "wait" or "no" heard hands
+        free cancels just this step. The line never says "stop": hands free,
+        Freefall would hear its own voice."""
+        s = self.s
+        secs = float(getattr(s.cfg, "review_pause_s", 0) or 0)
+        if secs <= 0:
+            return True
+        what = "Sending" if "sends a message or posts" in verdict.kinds else "Deleting"
+        n = max(1, round(secs))
+        cancel = asyncio.get_running_loop().create_future()
+        s.review_cancel = cancel
+        try:
+            await s.label(f"{what} in {n} s")
+            await s.emit("say", text=f"{what} in {n} second{'s' if n != 1 else ''}.")
+            try:
+                go = await asyncio.wait_for(asyncio.shield(cancel), secs)
+            except TimeoutError:
+                go = True
+        finally:
+            s.review_cancel = None
+            if not cancel.done():
+                cancel.cancel()
+        if not go:
+            await s.emit("say", text="Okay, I won't.")
+        await s.label("Working")
+        return bool(go)
 
     async def finalize(self, cmd, v):
         # The plan check runs before the event, so the app shows a plan block.
@@ -198,10 +232,13 @@ class WireSink(Executor):
             if frame is not None and stale(cmd, frame, s.ring.newest(), s.clock.now()):
                 return ExecResult(cmd, error="stale_target")  # the screen moved under it
             a = cmd.args
+            # The user's style ("make your notes bigger") unless the line names its own.
+            look = overlay_style.callout_options(cmd.raw, a, s.overlay_style) \
+                if getattr(s, "overlay_style", None) else {"size": a["size"], "color": a["color"]}
             await s.emit("ink.draw", shape="callout",
                          params={"x": a["x"], "y": a["y"], "w": 1, "h": 1, "text": a["text"],
-                                 "size": a["size"], "side": a["side"]},
-                         color=a["color"], ttl_ms=CALLOUT_TTL_MS)
+                                 "size": look["size"], "side": a["side"]},
+                         color=look["color"], ttl_ms=CALLOUT_TTL_MS)
             return ExecResult(cmd, posted_t=s.clock.now())
         if s.local:
             res = await super().execute(cmd, frame)

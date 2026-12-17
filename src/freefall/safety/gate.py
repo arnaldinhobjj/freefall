@@ -319,7 +319,13 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     kinds: tuple[str, ...] = ()  # taxonomy labels the action names ("pays or buys", "deletes")
+    # Full access let a send or a delete of its own through: pause before
+    # it runs so the user can still cancel (SafetyGate.review).
+    review: bool = False
 
+
+# Full access does not ask about these, but pauses a few seconds first.
+REVIEW_KINDS = {"sends a message or posts", "deletes"}
 
 # Full access asks only about these kinds (Arnaldo, Dec 16: "never request
 # permission unless it is deleting something it didn't create or anything
@@ -346,6 +352,7 @@ class SafetyGate:
         mode: str = "mutating",
         levels: int = 5,
         confirm: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
+        review: Callable[[Command, Verdict], Awaitable[bool]] | None = None,
         live: bool = False,
         confirmations: bool = True,
         frontmost: Callable[[], str | None] | None = None,
@@ -379,6 +386,8 @@ class SafetyGate:
         self.mode = mode
         self.levels = levels
         self.confirm = confirm
+        # The review pause (Verdict.review): False cancels the step.
+        self.review = review
         self.live = live
         self.confirmations = confirmations
         # Name of the app in front, when the client reports one; the brain
@@ -621,7 +630,10 @@ class SafetyGate:
             if app_rule is not None and (app_rule.action == "deny" or v.action == "allow"):
                 v = Verdict(app_rule.action, app_rule.reason, v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and self.full_access and not self.full_access_asks(cmd, v):
-            return Verdict("allow", v.reason + " (full access)", v.risk, v.decision_ms, v.backend, v.kinds)
+            kinds = v.kinds or self.action_kinds(cmd)
+            review = bool(set(kinds) & REVIEW_KINDS) or v.reason.startswith("deletes")
+            return Verdict("allow", v.reason + " (full access)", v.risk, v.decision_ms, v.backend, kinds,
+                           review=review)
         if v.action == "confirm" and not self.confirmations:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend, v.kinds)
         return v
@@ -652,6 +664,16 @@ class SafetyGate:
                 v.action, v.reason = "allow", v.reason + " (confirmed by user)"
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
+        elif v.action == "allow" and v.review and self.live and self.review is not None:
+            # Not a question: the step runs unless the user cancels in time.
+            try:
+                go = await self.review(cmd, v)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                go = True
+            if not go:
+                v.action, v.reason = "deny", v.reason + " (the user cancelled it in the review pause: do not try it again)"
         if v.action != "deny":
             self._observed = (cmd, self.plan.snapshot())
             self.plan.observe(cmd)

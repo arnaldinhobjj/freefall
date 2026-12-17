@@ -450,6 +450,7 @@ callout #N "text" [...]                                      (a floating text bo
 | scroll up / down [N], scroll down a bit | `scroll` at the pointer (push to talk) or the screen centre |
 | next tab, previous tab | `press control+tab`, `press control+shift+tab` |
 | zoom in, zoom out | `press cmd+=`, `press cmd+-` |
+| make your notes bigger, use green for your notes, your labels are too small, reset your notes | changes how callouts look from now on (size and colour, kept in `~/.freefall/overlay.json`); a callout line that names its own size or colour keeps it |
 | press cmd+t, press return | `press ...` |
 | click, double click, right click | at the pointer when you release ⌃Space |
 | click Send, press the Save button | `press #N` when exactly one element of the target app has that name; otherwise the model plans it |

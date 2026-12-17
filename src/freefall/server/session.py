@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .. import instant, learn
+from .. import instant, learn, overlay_style
 from . import bgverify
 from ..audio.stt import make_stt, make_stt_stream
 from ..audio.voice import intent_ready
@@ -33,6 +33,7 @@ from ..live.addressee import strip_wake
 from ..live.addressee import words as addressee_words
 from ..providers import get_provider
 from ..redact import redact
+from ..safety import speech
 from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
 from ..tasks import TaskStore
 from ..elements import ElementStore
@@ -186,6 +187,10 @@ class Session:
         # it): no read-back and no full-access exceptions, as before.
         self.permissions = None
         self.readback = None  # key of the read-back waiting for a yes or no
+        # How the user asked the overlay's notes to look (overlay_style.py).
+        self.overlay_style = overlay_style.load(cfg)
+        # Set during a review pause (WireGate.pause_for_review): False cancels the step.
+        self.review_cancel = None
         self.same_machine = ws is None or _loopback(ws)
         # Full access: paths the AI created (SafetyGate), kept across
         # restarts in the data folder. Only for a client on this machine:
@@ -253,6 +258,7 @@ class Session:
             # The verbs only: typed text and targets stay out of the log.
             verbs = [str(c.get("line") or "?").split(" ", 1)[0] for c in data.get("cmds") or [] if isinstance(c, dict)]
             live_log.info("task %s: sent %s", self.current, " ".join(verbs[:12]) or "nothing")
+        data = self.checked_words(kind, data)
         if kind == "say" and isinstance(data.get("text"), str):
             self.said = (self.said + [(self.clock.now(), data["text"])])[-6:]
         request_t = getattr(self, "request_t", None)
@@ -279,6 +285,28 @@ class Session:
                     allow_nan=False,
                 )
             )
+
+    def checked_words(self, kind, data):
+        """What Freefall is about to say or show, checked before it leaves
+        (safety/speech.py): keys, passwords and card numbers are hidden and
+        orders copied from the screen are not repeated. Only the reasons are
+        logged, never the words."""
+        if kind == "say" and isinstance(data.get("text"), str):
+            c = speech.check(data["text"])
+            if c.changed:
+                live_log.info("speech check: changed a spoken line (%s)", ", ".join(sorted(set(c.reasons))))
+                data = {**data, "text": c.text}
+        elif kind == "ink.draw" and isinstance(data.get("params"), dict) and isinstance(data["params"].get("text"), str):
+            c = speech.check(data["params"]["text"])
+            if c.changed:
+                live_log.info("speech check: changed a callout (%s)", ", ".join(sorted(set(c.reasons))))
+                data = {**data, "params": {**data["params"], "text": c.text}}
+        elif kind == "task.updated" and isinstance(data.get("notes"), list):
+            notes = [speech.check(n).text if isinstance(n, str) else n for n in data["notes"]]
+            if notes != data["notes"]:
+                live_log.info("speech check: changed a task note")
+                data = {**data, "notes": notes}
+        return data
 
     async def emit_media(self, kind, payload):
         """Binary frame to the client (kind 3 = agent voice, PCM16 24 kHz)."""
@@ -885,6 +913,8 @@ class Session:
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
+        if key is None and provider is None and (change := overlay_style.parse(text)) is not None:
+            return self.start_restyle(text, change)
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None and intent.kind == "named":
@@ -1007,6 +1037,33 @@ class Session:
         if frame is None:
             return None
         return instant.resolve(intent, self.elements.for_frame(frame.width, frame.height))
+
+    def start_restyle(self, text, change):
+        """"Make your notes bigger": change how callouts look, no model and
+        nothing sent to an app, so no read-back either."""
+        t = self.tasks.add(text, activate=True)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        live_log.info("task %s started: overlay style", t.id)
+        self.job = asyncio.create_task(self.run_restyle(t, change))
+        return self.describe(t)
+
+    async def run_restyle(self, t, change):
+        style = change.apply(self.overlay_style)
+        self.overlay_style = style
+        try:
+            overlay_style.save(self.cfg, style)
+        except OSError as exc:
+            live_log.warning("could not save the overlay style: %s", type(exc).__name__)
+        line = "Okay, back to normal." if change.reset and not (change.size or change.color) else \
+            f"Okay, my notes will be {style.words()}."
+        await self.emit("say", text=line)
+        self.tasks.note(line, t.id)
+        self.tasks.done(t.id)
+        live_log.info("task %s ended: done", t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
 
     def start_instant(self, text, intent, mode=None, decider=None, ask=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
@@ -1230,6 +1287,13 @@ class Session:
             self.answer_readback(text)
             live_log.info("live heard a sentence: addressed=yes why=readback-answer")
             return {"ok": True, "heard": "answer"}
+        cancel = self.review_cancel
+        if cancel is not None and not cancel.done() and short and NO_WORDS & words:
+            # "wait", "no", "don't": the step about to send or delete is
+            # dropped and the task goes on (the planner hears it was refused).
+            cancel.set_result(False)
+            live_log.info("live heard a sentence: addressed=yes why=review-cancel")
+            return {"ok": True, "heard": "cancel"}
         busy = bool(self.job and not self.job.done())
         # Before the echo check: a one-word "Stop." is all echo of any line
         # of Freefall's that said "stop".
