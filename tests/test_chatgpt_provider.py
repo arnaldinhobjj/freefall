@@ -27,6 +27,13 @@ from freefall.types import Frame
 from ws_test_server import socket_dir, ws_connection
 
 STUB = Path(__file__).with_name("codex_stub.py")
+
+
+@pytest.fixture(autouse=True)
+def no_machine_codex(monkeypatch):
+    """A Codex CLI installed on this machine (Homebrew) must not leak in."""
+    monkeypatch.setattr(chatgpt, "_SHARED_BIN_DIRS", [])
+
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
 

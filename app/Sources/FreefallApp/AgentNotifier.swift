@@ -1,4 +1,5 @@
 import Foundation
+import FreefallCore
 import UserNotifications
 
 /// Tells the user, with a system notification, when another program (an MCP
