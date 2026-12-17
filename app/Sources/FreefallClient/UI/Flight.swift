@@ -11,7 +11,8 @@ public struct Flight: Equatable, Sendable {
     public var duration: Double
     public var startTime: Double
 
-    public static func plan(from s: CGPoint, to t: CGPoint, at time: Double) -> Flight {
+    public static func plan(from s: CGPoint, to t: CGPoint, at time: Double,
+                            speed: PointerSpeed = .current) -> Flight {
         let dx = t.x - s.x, dy = t.y - s.y
         let d = max(0.001, hypot(dx, dy))
         let mid = CGPoint(x: (s.x + t.x) / 2, y: (s.y + t.y) / 2)
@@ -20,7 +21,7 @@ public struct Flight: Equatable, Sendable {
         if n.y > 0 || (n.y == 0 && n.x > 0) { n = CGPoint(x: -n.x, y: -n.y) }
         let lift = Theme.Buddy.arcLift(d)
         let c = CGPoint(x: mid.x + n.x * lift, y: mid.y + n.y * lift)
-        return Flight(start: s, control: c, end: t, duration: Theme.Buddy.flightDuration(d), startTime: time)
+        return Flight(start: s, control: c, end: t, duration: Theme.Buddy.flightDuration(d, speed: speed), startTime: time)
     }
 
     public static func easeInOutCubic(_ u: Double) -> Double {

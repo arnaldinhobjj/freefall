@@ -559,6 +559,20 @@ import Testing
         #expect(Flight.plan(from: t, to: s, at: 0).control.y < 500)
     }
 
+    @Test func pointerSpeedScalesTheFlight() {
+        let s = CGPoint(x: 100, y: 500), t = CGPoint(x: 700, y: 500)
+        let normal = Flight.plan(from: s, to: t, at: 0, speed: .normal).duration
+        let slow = Flight.plan(from: s, to: t, at: 0, speed: .slow).duration
+        let fast = Flight.plan(from: s, to: t, at: 0, speed: .fast).duration
+        let instant = Flight.plan(from: s, to: t, at: 0, speed: .instant)
+        #expect(slow > normal && normal > fast && fast > instant.duration && instant.duration > 0)
+        #expect(normal >= 0.55 && normal <= 1.2)
+        // Still lands on the target, however short the flight.
+        let end = instant.pose(at: instant.duration)
+        #expect(abs(end.point.x - 700) < 0.01 && abs(end.point.y - 500) < 0.01)
+        #expect(PointerSpeed(rawValue: "slow") == .slow && PointerSpeed(rawValue: "warp") == nil)
+    }
+
     @Test func labelsMapToBuddyStates() {
         #expect(BuddyState(label: "Listening") == .listening)
         #expect(BuddyState(label: "Waiting for you") == .waiting)

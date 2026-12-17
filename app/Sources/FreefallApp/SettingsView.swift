@@ -24,6 +24,7 @@ struct SettingsView: View {
     @State var pane: Pane? = .general
     @State var launchAtLogin = LoginItem.isOn
     @State var loginItemFailed = false
+    @AppStorage(PointerSpeed.defaultsKey) var pointerSpeed = PointerSpeed.normal.rawValue
     @StateObject var mic = MicrophonePermission()
 
     var body: some View {
@@ -78,6 +79,13 @@ struct SettingsView: View {
                         Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                     }
                     Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Picker("Pointer speed", selection: $pointerSpeed) {
+                        ForEach(PointerSpeed.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                    Text((PointerSpeed(rawValue: pointerSpeed) ?? .normal).help)
+                        .font(T.callout).foregroundStyle(P.ink2)
                 }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
