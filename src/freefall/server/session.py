@@ -118,6 +118,30 @@ def _point(value):
 
 
 
+def added_words(partial: str, final: str, min_words: int = 2) -> tuple[str, bool]:
+    """What `final` says after the part `partial` already covered, allowing
+    for speech-to-text revising a few words in between ("find invoice" ->
+    "find the invoice"). (rest, aligned): aligned is False when too little of
+    `partial` is found in `final` to tell where the new words start."""
+    import difflib
+
+    def norm(w: str) -> str:
+        return "".join(ch for ch in w.lower() if ch.isalnum())
+
+    head = [w for w in (norm(x) for x in partial.split()) if w]
+    words = final.split()
+    got = [norm(w) for w in words]
+    if not head:
+        return "", False
+    blocks = [b for b in difflib.SequenceMatcher(None, head, got, autojunk=False).get_matching_blocks() if b.size]
+    matched = sum(b.size for b in blocks)
+    # The partial's last word must be found too, or the end of what ran is unknown.
+    if matched < 0.6 * len(head) or not blocks or blocks[-1].a + blocks[-1].size != len(head):
+        return "", False
+    rest = words[blocks[-1].b + blocks[-1].size:]
+    return (" ".join(rest) if sum(1 for w in rest if norm(w)) >= min_words else ""), True
+
+
 def words_after(partial: str, final: str, min_words: int = 2) -> str:
     """The words `final` adds after `partial` when it starts with the same
     words (case and punctuation aside); "" when it does not or adds fewer
@@ -191,6 +215,7 @@ class Session:
         self.overlay_style = overlay_style.load(cfg)
         # Set during a review pause (WireGate.pause_for_review): False cancels the step.
         self.review_cancel = None
+        self.finals_heard = 0  # final transcripts heard hands free (hear_partial checks it)
         self.same_machine = ws is None or _loopback(ws)
         # Full access: paths the AI created (SafetyGate), kept across
         # restarts in the data folder. Only for a client on this machine:
@@ -574,6 +599,7 @@ class Session:
         (`hear`), as with push to talk. Never while a task runs or a
         read-back waits."""
         text = (text or "").strip()
+        finals = self.finals_heard
 
         def skip(why):
             live_log.info("live partial: not started (%s)", why)
@@ -600,7 +626,10 @@ class Session:
             p = None
         if p is None or p < getattr(self.cfg, "partial_threshold", 0.7):
             return skip("incomplete")
-        # The sentence may have ended, or something started, while the decider thought.
+        # The sentence may have ended (its final transcript may even have run
+        # and finished), or something started, while the decider thought.
+        if self.finals_heard != finals:
+            return skip("ended")
         if (self.job and not self.job.done()) or self.readback is not None or self.early_brain is not None:
             return skip("busy")
         if self.ring.newest() is None:
@@ -629,8 +658,15 @@ class Session:
             early.add_utterance(final)
             live_log.info("live heard a sentence: addressed=yes why=finishes-early-start")
         else:
-            rest = words_after(self.early_text, final)
-            if rest and not self.guard_tripped():
+            rest, aligned = added_words(self.early_text, final)
+            if not aligned:
+                # Speech-to-text heard the start differently the second time:
+                # what was added cannot be told apart, and running the whole
+                # sentence again could repeat a send. Say so instead.
+                live_log.info("live heard a sentence: addressed=yes why=early-start-mismatch")
+                asyncio.get_running_loop().create_task(self.emit(
+                    "say", text="I did the first part. Tell me the rest again."))
+            elif rest and not self.guard_tripped():
                 live_log.info("live heard a sentence: addressed=yes why=adds-to-early-start")
                 asyncio.get_running_loop().create_task(self.start(rest, ask=True))
         return True
@@ -1387,6 +1423,8 @@ class Session:
         the judge says it was meant for Freefall (a new request replaces a
         running one)."""
         text = text.strip()
+        # A final transcript arrived: a partial still being judged is stale.
+        self.finals_heard += 1
         if not text or self.guard_tripped():
             live_log.info("live heard a sentence: addressed=no why=%s", "guard" if text else "empty")
             return {"ok": True, "heard": "nothing"}

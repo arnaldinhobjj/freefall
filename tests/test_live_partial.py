@@ -190,3 +190,56 @@ def test_another_sentence_is_not_taken_for_the_end_of_the_early_one(monkeypatch)
         assert s.early_brain is not None
 
     asyncio.run(run())
+
+
+def test_a_partial_judged_after_its_sentence_ended_does_not_start(monkeypatch):
+    # Codex review: a slow decider let a stale partial run the request again
+    # after the final transcript had started and finished it.
+    async def run():
+        s, started = hands_free(monkeypatch)
+        from freefall.decide.fake import FakeDecider
+
+        slow = FakeDecider({"addressed_to_agent": 0.9, "intent_complete": 0.9}, delay_s=0.2)
+        monkeypatch.setattr("freefall.server.session.get_decider", lambda *a, **k: slow)
+        partial = asyncio.create_task(s.hear_partial("Freefall, open Mail and find the invoice"))
+        await asyncio.sleep(0.05)
+        s.finals_heard += 1  # the final arrived (and may have finished) meanwhile
+        r = await partial
+        assert (r["started"], r["why"], started) == (False, "ended", [])
+
+    asyncio.run(run())
+
+
+def test_revised_words_still_find_what_was_added(monkeypatch):
+    # Codex review: "find invoice" -> "find the invoice" used to drop "and print it".
+    async def run():
+        s, started = hands_free(monkeypatch)
+        await s.hear_partial("Freefall, open Mail and find invoice")
+        s.job.set_result(None)
+        await s.hear("Freefall, open Mail and find the invoice and print it")
+        await asyncio.sleep(0)
+        assert started[-1] == ("and print it", {"ask": True})
+
+    asyncio.run(run())
+
+
+def test_a_final_that_cannot_be_lined_up_says_so_instead_of_rerunning(monkeypatch):
+    async def run():
+        s, started = hands_free(monkeypatch)
+        await s.hear_partial("Freefall, open Mail and find the invoice from March")
+        s.job.set_result(None)
+        await s.hear("Freefall, open Mail, no wait, open Notes and write a shopping list")
+        await asyncio.sleep(0)
+        assert len(started) == 1
+        s.emit.assert_any_await("say", text="I did the first part. Tell me the rest again.")
+
+    asyncio.run(run())
+
+
+def test_added_words():
+    from freefall.server.session import added_words
+
+    assert added_words("open Mail and find invoice", "open Mail and find the invoice and print it") == \
+        ("and print it", True)
+    assert added_words("open Mail", "open Mail") == ("", True)
+    assert added_words("open Mail and find the invoice", "open Messages and text Ana")[1] is False
