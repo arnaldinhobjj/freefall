@@ -13,6 +13,8 @@ struct SessionBar: View {
     @ObservedObject var state: AppState
     /// Shared with the app, so the Dock icon can open the full bar.
     @ObservedObject var model: SessionBarModel
+    /// Stop and exit: the logo's Stop, like Esc twice.
+    var endSession: () -> Void = {}
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     var hide: () -> Void = {}
@@ -51,14 +53,14 @@ struct SessionBar: View {
                 .frame(width: 56, height: 56)
                 .contentShape(Circle())
                 .onTapGesture { model.collapsed = false }
-                if hovering && state.current != nil {
-                    Button { state.stop() } label: {
+                if hovering {
+                    Button(action: endSession) {
                         RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 7, height: 7)
                             .frame(width: 20, height: 20).background(Circle().fill(P.cutaway))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Stop task")
-                    .help("Stop (or press Esc twice)")
+                    .accessibilityLabel("Stop Freefall")
+                    .help("Stop and exit (or press Esc twice, or ⌃⌥Space)")
                 }
             }
             .padding(6)
