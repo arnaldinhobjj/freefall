@@ -6,6 +6,12 @@ until 1.0, a minor version may change behaviour.
 
 ## Unreleased
 
+### Learning
+- Freefall learns from its own tasks on this computer: earlier requests that
+  worked (few-shot examples), controls that worked per app, and steps that
+  keep failing become hints for the planner. Never past the safety gate;
+  off under zero retention; `freefall learn` shows it, `--reset` forgets it.
+
 ### Safety
 - Home-folder names are compared without case (Mac disks ignore case), and
   `~/.aws`, `~/.kube`, `~/.docker`, `~/.netrc` and `~/.git-credentials` are

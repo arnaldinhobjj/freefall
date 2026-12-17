@@ -117,6 +117,8 @@ public final class BrainProcess {
         var env = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, token: token)
         // Settings > Privacy > Zero retention (HistoryStore.zeroRetentionKey in the app).
         if UserDefaults.standard.bool(forKey: "zeroRetention") { env["FREEFALL_ZERO_RETENTION"] = "1" }
+        // Settings > Privacy > Learn from my tasks (AppState.learnFromTasks, on unless turned off).
+        if UserDefaults.standard.object(forKey: "learnFromTasks") as? Bool == false { env["FREEFALL_LEARN"] = "0" }
         p.environment = env
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.

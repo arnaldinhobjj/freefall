@@ -246,6 +246,11 @@ struct SettingsView: View {
                 Toggle("Zero retention", isOn: $state.zeroRetention)
                 Text("On: Freefall keeps no history and writes none of your requests, transcripts or typed text to disk. Takes effect for the brain the next time it starts.")
                     .font(T.callout).foregroundStyle(P.ink2)
+                Toggle("Learn from my tasks", isOn: $state.learnFromTasks)
+                    .disabled(state.zeroRetention)
+                Text("Freefall remembers which steps worked in which app, never what you typed, and uses that to do better next time. It stays on this Mac. Off under zero retention. Takes effect the next time the brain starts.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                Button("Forget what Freefall learned") { Self.forgetLearning() }
             }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
@@ -273,6 +278,14 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    /// Deletes what the brain learned from earlier tasks (learn.py:
+    /// ~/.freefall/learning). Same as `freefall learn --reset`.
+    static func forgetLearning() {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".freefall/learning", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
     }
 
     /// Running apps for the Private mode picker, keeping the saved one listed.

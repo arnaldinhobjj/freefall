@@ -45,6 +45,7 @@ A `./freefall.toml` in a working folder cannot change this setting.
 | `~/.freefall/runs/*.jsonl` | Timings and events, one file per run | Typed text is replaced by `[typed N chars]`, keys by `[redacted]`. Prompts, transcripts and model replies are kept. Owner-only, deleted after 30 days. | Only timings, counts and fixed labels. Every other text is `[omitted]`. |
 | `~/.freefall/tasks.sqlite` | The command line's task list and notes | Kept | In memory only |
 | `~/.freefall/created-paths.json` | Files Full access created | Kept | In memory only |
+| `~/.freefall/learning/experience.jsonl` | What Freefall learned from its own tasks: each request (emails, phone and card numbers replaced), the app, each step with typed text replaced by `"…"` and no screen coordinates, and how it ended | Last 1,000 tasks, owner-only. Forget it with `freefall learn --reset` or Settings > Privacy > Forget what Freefall learned | Not written, and not read |
 | `~/Library/Application Support/Freefall/history.json` | The app's History | Last 200 tasks | Not written, and deleted when you turn it on |
 
 Turn zero retention on with Settings > Privacy > Zero retention in the app,

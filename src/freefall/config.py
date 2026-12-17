@@ -248,6 +248,15 @@ class Config:
     bg_verify_s: float = 0.8
     bg_stats: bool = True
 
+    # Self-improvement (learn.py): record how each task went in
+    # data_dir/learning/experience.jsonl (no typed text, PII redacted) and
+    # give the planner lessons from it: requests like this one that worked,
+    # controls that worked per app, and known dead ends. Lessons are hints
+    # only; the safety gate checks every step as always. Off under zero
+    # retention. `freefall learn --reset` forgets everything learned.
+    learn: bool = True
+    learn_examples: int = 2  # earlier successful tasks shown per request (0 = none)
+
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
     # Offline: this process reaches only localhost (offline.py). Local models
