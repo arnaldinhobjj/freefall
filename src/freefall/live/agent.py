@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import sys
 import time
@@ -29,6 +30,8 @@ from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
+
+live_log = logging.getLogger("freefall.live")
 
 VIDEO_MODES = ("continuous", "changes")
 
@@ -234,7 +237,9 @@ class LiveAgent:
         try:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:
-            pass
+            self.audio_dropped = getattr(self, "audio_dropped", 0) + 1
+            if self.audio_dropped % 50 == 1:
+                live_log.warning("live dropped microphone audio: the audio queue is full (%d chunks)", self.audio_dropped)
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:

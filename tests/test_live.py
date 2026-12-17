@@ -341,12 +341,16 @@ def test_live_protocol_events_route_audio_and_stop():
         await asyncio.sleep(0.05)
         heard = s.live.metrics.audio_s
         await s.receive(json.dumps({"type": "computer.input.nack", "data": {"scope": "escape", "cmd_ids": [], "released": []}}))
+        after_escape = s.live
+        await s.receive(json.dumps({"type": "live.stop", "data": {}}))
         types = [json.loads(m)["type"] for m in s.ws.sent if isinstance(m, str)]
-        return heard, s.live, types, len(s.audio)
+        return heard, after_escape, s.live, types, len(s.audio)
 
-    heard, live, types, buffered = asyncio.run(run())
+    heard, after_escape, live, types, buffered = asyncio.run(run())
     assert heard > 0 and buffered == 0  # live audio is not buffered for push-to-talk
-    assert live is None  # Esc twice ends the live session
+    # Esc twice stops the task but keeps listening (Mac test: Live went off
+    # by itself after a task); the Live toggle (live.stop) ends it.
+    assert after_escape is not None and live is None
     assert types.count("live.state") == 2
 
 

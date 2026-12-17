@@ -204,6 +204,9 @@ public struct LiveActivity: Codable, Equatable, Sendable {
     public var who: String  // user | agent
     public var active: Bool
     public var interrupted: Bool?
+    /// Hands free: the brain took what the user just said as a request for
+    /// Freefall. Like push to talk, it ends a stop (Esc, the Stop button).
+    public var addressed: Bool?
 }
 
 /// Another program (an MCP client) asked the brain to act: tell the user.

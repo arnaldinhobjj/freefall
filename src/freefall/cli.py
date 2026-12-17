@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import Config, ConfigError, load_config, split_spec
+from .config import DEFAULT_BASE_URLS, Config, ConfigError, load_config, split_spec
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -1110,19 +1110,29 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-# Speech-to-text for a planner on a local Ollama server when the configured
-# speech-to-text has no key: Ollama's /v1/audio/transcriptions, same server.
-LOCAL_STT = "ollama:gemma4:e2b"
+# Speech-to-text for a local planner when the configured speech-to-text has
+# no key. Whisper (mlx-audio on a Mac, any /v1/audio/transcriptions server)
+# when an openai-compatible server is set up for it: on an M3 Max it takes
+# about 400 ms and hears names and commands right. Otherwise the Ollama
+# server the planner already uses (gemma4:e2b mishears short commands:
+# "Freefall, quit Calculator" came back as "three four could calculator").
+LOCAL_STT = "openai-compatible:mlx-community/whisper-large-v3-turbo-asr-fp16"
+OLLAMA_STT = "ollama:gemma4:e2b"
 
 
 def local_stt_note(cfg: Config) -> str | None:
     """With a local Ollama planner and no key for the cloud speech-to-text,
-    switch push to talk to the same Ollama server. Returns what changed."""
+    switch push to talk and hands-free Live to a local one. Returns what changed."""
     if split_spec(cfg.provider)[0] != "ollama" or not cfg.stt or _vendor_has_key(cfg, cfg.stt):
         return None
-    old, cfg.stt = cfg.stt, LOCAL_STT
-    return (f"speech-to-text {old} has no key, using {LOCAL_STT} on the local Ollama server "
-            "(run `ollama pull gemma4:e2b` once, or set stt to another local model)")
+    whisper = cfg.base_url("openai-compatible") != DEFAULT_BASE_URLS["openai-compatible"]
+    old, cfg.stt = cfg.stt, LOCAL_STT if whisper else OLLAMA_STT
+    if whisper:
+        return (f"speech-to-text {old} has no key, using Whisper ({LOCAL_STT}) on the openai-compatible "
+                "server (start it with `mlx_audio.server --port 8091`, see README \"Run it fully local\")")
+    return (f"speech-to-text {old} has no key, using {OLLAMA_STT} on the local Ollama server "
+            "(run `ollama pull gemma4:e2b` once; Whisper through mlx-audio hears commands better, "
+            "see README \"Run it fully local\")")
 
 
 def serve_notes(cfg: Config) -> list[str]:
