@@ -336,3 +336,19 @@ def test_websockets_never_logs_the_token(monkeypatch):
     monkeypatch.setenv("FREEFALL_LOG_LEVEL", "DEBUG")
     setup_logging()
     assert logging.getLogger("websockets").getEffectiveLevel() >= logging.INFO
+
+
+def test_brain_log_follows_each_task_without_its_text(caplog):
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+        s.emit = AsyncMock()
+        await s.create(dict(mode="dry-run", modes=["dry-run"]))
+        s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+        await s.start("summarize the quarterly report")
+        await asyncio.wait_for(s.job, 10)
+
+    caplog.set_level("INFO", logger="freefall.live")
+    asyncio.run(run())
+    text = "\n".join(r.getMessage() for r in caplog.records if r.name == "freefall.live")
+    assert "task 1 started: mode=dry-run" in text and "task 1 ended:" in text
+    assert "quarterly" not in text

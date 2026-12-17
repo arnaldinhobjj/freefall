@@ -247,6 +247,8 @@ class Session:
             # request to the first action on its way to the app.
             first_ms = round((self.clock.now() - request_t) * 1000, 1)
             self.request_t = None
+            live_log.info("task %s: first command %.0f ms after the request (%s)",
+                          self.current, first_ms, self.request_source)
             log.debug("request to first action: %.1f ms (%s)", first_ms, self.request_source)
             if self.telemetry:
                 self.telemetry.event("first_action", ms=first_ms, source=self.request_source)
@@ -877,6 +879,8 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, partial=partial)
         self.stopped.discard(t.id)
         self.current = t.id
+        live_log.info("task %s started: mode=%s provider=%s%s", t.id, self.mode, provider or self.cfg.provider,
+                      " (from a partial transcript)" if partial else "")
         self.job = asyncio.create_task(self.plan(b, t, ask=ask))
         return self.describe(t)
 
@@ -899,6 +903,7 @@ class Session:
         try:
             await self.publish_tasks()
             if ask and not await self.permitted(t.title):
+                live_log.info("task %s: not confirmed", t.id)
                 return await self.not_confirmed(t)
             await self.label("Thinking")
             # Coaching waits for the user between steps; the brain keeps that
@@ -915,6 +920,7 @@ class Session:
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
             self.tasks.note(result.summary or result.status, t.id)
+            live_log.info("task %s ended: %s", t.id, result.status)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
@@ -926,11 +932,13 @@ class Session:
                                "model, or set openrouter_privacy = \"deny\" or \"\" in the config.")
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
+            live_log.info("task %s ended: timeout", t.id)
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
-        except Exception:
+        except Exception as exc:
+            live_log.info("task %s ended: failed (%s)", t.id, type(exc).__name__)
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
         self.tasks.done(t.id)
@@ -966,6 +974,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
+        live_log.info("task %s started: instant %s, mode=%s", t.id, intent.kind, self.mode)
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, ask=ask))
         return self.describe(t)
 
@@ -1248,6 +1257,7 @@ class Session:
                 job.cancel()
                 await asyncio.gather(job, return_exceptions=True)
         if self.current:
+            live_log.info("task %s stopped", self.current)
             self.stopped.add(self.current)
             self.tasks.done(self.current)
             self.current = None
