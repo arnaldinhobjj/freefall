@@ -87,6 +87,10 @@ class BrainConfig:
     # no other action between is refused, and the planner is told to try
     # something else or ask: a stuck loop clicking a dead button. 0 = off.
     max_repeats: int = 3
+    # Runaway cap: a task that has sent this many actions (clicks, keys,
+    # typing, opens) ends instead of going on, and a turn that repeats the
+    # previous turn's actions line for line ends it too. 0 = no cap.
+    max_actions: int = 20
     # Replace emails, phone, card, SSN and IBAN numbers in accessibility text
     # (element table and app state) before it goes to a model (pii.py).
     redact_pii: bool = False
@@ -135,7 +139,7 @@ def same_app(opened: str, front: str) -> bool:
 
 @dataclass
 class RunResult:
-    status: str  # done | asked | unverified | max_turns | timeout | stopped | error
+    status: str  # done | asked | unverified | max_turns | timeout | stopped | runaway | error
     summary: str = ""
     turns: int = 0
     commands: int = 0
@@ -251,6 +255,9 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
+        self._turn_acts: list[str] = []  # mutating lines sent this turn
+        self._runaway: str | None = None  # why the task must end now
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -403,6 +410,18 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()
             return
+        if self._runaway:
+            self.confirmed.append(f"{cmd.as_written} (skipped: {self._runaway})")
+            if assessment is not None:
+                assessment.cancel()
+            return
+        if cmd.verb in MUTATING and self.cfg.max_actions > 0 and self._actions >= self.cfg.max_actions:
+            self._runaway = f"{self._actions} actions already, the most one task may send"
+            self.confirmed.append(f"{cmd.as_written} (skipped: {self._runaway})")
+            self._log("runaway", actions=self._actions)
+            if assessment is not None:
+                assessment.cancel()
+            return
         self._turn_verbs.add(cmd.verb)
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
@@ -469,6 +488,9 @@ class Brain:
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
             return
+        if cmd.verb in MUTATING:
+            self._actions += 1
+            self._turn_acts.append(cmd.as_written)
         res = await self.executor.execute(cmd, frame)
         if res.exec:
             timing.extra["exec"] = res.exec
@@ -1115,6 +1137,7 @@ class Brain:
             await self.ground_target(task, first)
         result = RunResult("max_turns")
         turn = 0
+        rejected = 0  # done claims the verifier turned down
         coaching = self.cfg.guide and self.cfg.coach
         max_turns = max(self.cfg.max_turns, self.cfg.coach_max_steps) if coaching else self.cfg.max_turns
         while turn < max_turns:
@@ -1152,6 +1175,7 @@ class Brain:
             self._inspected = self._showed = self._refused_turn = False
             self._shown_t = None
             self._turn_verbs = set()
+            previous_acts, self._turn_acts = self._turn_acts, []
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None and hold is not None and threshold is not None:
                 try:
@@ -1177,6 +1201,16 @@ class Brain:
                 result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
                 break
             result.commands += n
+            if (self._runaway is None and previous_acts and self._turn_acts == previous_acts
+                    and not all(a.startswith("open ") for a in previous_acts)):  # opening again is harmless
+                # The whole batch again (open, type, press...): it would type
+                # or send the same thing twice. Never a third time.
+                self._runaway = "the same actions as the turn before"
+                self._log("runaway", repeated=len(previous_acts))
+            if self._runaway:
+                result.status, result.error = "runaway", f"stopped: {self._runaway}"
+                result.summary = result.summary or "stopped: too many actions"
+                break
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
@@ -1218,14 +1252,23 @@ class Brain:
                     result.error = "model said done but step_done returned no verdict"
                     break
                 if p is not None and p < self.cfg.done_threshold:
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
+                    rejected += 1
+                    if not self.cfg.dry_run and turn < self.cfg.max_turns and rejected <= MAX_DONE_RETRIES:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
-                            f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
+                            f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue. "
+                            "Do not run the same lines again: they already ran. If they had no visible effect, "
+                            "find out why first (another app in front, the wrong field, a dialog)."
                         )
                         self._done_summary = None
                         continue
-                    why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
+                    if self.cfg.dry_run:
+                        why = "dry-run: the screen never changes"
+                    elif rejected > MAX_DONE_RETRIES:
+                        # Repeating the same batch again would type or send it again.
+                        why = f"rejected {rejected} times; not repeating the actions"
+                    else:
+                        why = "no turns left"
                     result.status = "unverified"
                     result.summary = summary
                     result.error = (
@@ -1251,6 +1294,9 @@ class Brain:
             self._log("timing", **t.to_dict())
         self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
         return result
+
+
+MAX_DONE_RETRIES = 1  # turns allowed after the verifier turns down "done"
 
 
 def timing_table(timings: list[ActionTiming]) -> str:

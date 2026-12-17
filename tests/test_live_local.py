@@ -419,7 +419,8 @@ def test_hush_only_when_freefall_spoke_lately():
     async def run():
         s = hands_free_session("yes")
         await s.hear("open the downloads folder")
-        assert all(c.args[0] != "live.activity" for c in s.emit.await_args_list)
+        sent = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "live.activity"]
+        assert sent == [{"who": "user", "active": False, "addressed": True}]  # no hush: Freefall was quiet
 
     asyncio.run(run())
 
@@ -468,3 +469,69 @@ def test_steady_room_noise_does_not_keep_the_microphone_open():
         assert len(stt.calls) == 3 and all(s < 2.5 for s in stt.calls)  # sentences, not the whole stream
 
     asyncio.run(run())
+
+
+def test_the_wake_word_is_not_part_of_the_request():
+    """Mac test: "Freefall. Quit calculator." went to the planner (56 clicks
+    in 50 s) instead of the instant quit."""
+    from freefall.live.addressee import strip_wake
+
+    assert strip_wake("Freefall. Quit calculator.") == "Quit calculator."
+    assert strip_wake("Hey free fall, open Notes") == "open Notes"
+    assert strip_wake("open Freefall settings") == "open Freefall settings"
+
+    async def run():
+        s = hands_free_session("no")
+        r = await s.hear("Freefall. Quit calculator.")
+        assert r["heard"] == "request"
+        s.start.assert_awaited_once_with("Quit calculator.", ask=True)
+        # The name alone: Freefall answers, and the next sentence is the request.
+        s = hands_free_session("no")
+        assert (await s.hear("Freefall?"))["heard"] == "name"
+        s.emit.assert_any_await("say", text="Yes?")
+        await Session.emit(s, "say", text="Yes?")
+        assert (await s.hear("quit Calculator"))["heard"] == "request"
+        # start() strips it too (push to talk, typed): the instant quit runs.
+        real = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+        real.emit = AsyncMock()
+        real.start_instant = lambda text, intent, *a, **k: intent
+        intent = await real.start("Freefall, quit Calculator")
+        assert intent.kind == "quit" and intent.text.lower() == "calculator"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("said", ["Stop.", "stop!", "Stop it.", "Freefall, stop", "STOP"])
+def test_stop_while_busy_in_every_spelling(said):
+    async def run():
+        s = hands_free_session("no")
+        await Session.emit(s, "say", text="I will stop at the next song.")  # not taken for an echo
+        s.job = asyncio.get_running_loop().create_task(asyncio.sleep(10))
+        s.stop = AsyncMock()
+        assert (await s.hear(said))["heard"] == "stop"
+        s.stop.assert_awaited_once()
+        s.job.cancel()
+
+    asyncio.run(run())
+
+
+def test_every_dropped_sound_is_logged(caplog):
+    async def run():
+        b = LocalLiveBackend(ListSTT([""]))
+        await b.connect("", [])
+        await b.send_audio(silence(0.3), 24000)
+        await b.send_audio(tone(0.1), 24000)  # a click
+        await b.send_audio(silence(1.0), 24000)
+        await b.send_audio(tone(0.6), 24000)  # speech-to-text hears nothing in it
+        await b.send_audio(silence(1.0), 24000)
+        for _ in range(50):
+            if b.stt.texts == []:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+        await b.close()
+
+    with caplog.at_level("INFO", logger="freefall.live"):
+        asyncio.run(run())
+    text = caplog.text
+    assert "too short" in text and "heard no words" in text

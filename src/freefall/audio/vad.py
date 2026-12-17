@@ -39,6 +39,8 @@ class EnergyVAD:
     # quiet (push to talk).
     floor_window_s: float = 0.0
     _recent: list = field(default_factory=list)  # (samples, dB) per chunk, newest last
+    _utt_voiced: int = 0  # voiced samples in the open utterance
+    last_voiced_s: float = 0.0  # voiced seconds of the utterance that just ended
     _voiced_samples: int = 0
     _silent_samples: int = 0
     _active: bool = False
@@ -80,18 +82,22 @@ class EnergyVAD:
             self._voiced_samples = self._voiced_samples + samples if voiced else 0
             if self._voiced_samples * 1000 >= self.start_ms * self.rate:
                 self._active = True
+                self._utt_voiced = self._voiced_samples
                 self._silent_samples = 0
                 self._buf = bytearray(b"".join(self._pre))
                 out.append(VADEvent("start", t=self._t))
             return out
         self._buf.extend(pcm)
         self._silent_samples = 0 if voiced else self._silent_samples + samples
+        if voiced:
+            self._utt_voiced += samples
         out.append(VADEvent("speech", bytes(self._buf), self._t))
         if (
             self._silent_samples * 1000 >= self.hangover_ms * self.rate
             or len(self._buf) / 2 / self.rate >= self.max_utterance_s
         ):
             out.append(VADEvent("end", bytes(self._buf), self._t))
+            self.last_voiced_s = self._utt_voiced / self.rate
             self._active = False
             self._voiced_samples = 0
             self._buf = bytearray()

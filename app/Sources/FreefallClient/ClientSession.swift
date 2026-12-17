@@ -552,6 +552,9 @@ public final class ClientSession {
                     voice.flush()
                     stopSpeaking()  // the user talked over Freefall: silence it at once
                 }
+                // A new hands-free request: frames and commands flow again
+                // after a stop, as they do when the user presses to talk.
+                if a.addressed == true { resumeInput() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }

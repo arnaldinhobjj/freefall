@@ -392,8 +392,9 @@
     "LiveActivity": {
       "x-events": ["live.activity"], "x-direction": "brain-to-client", "x-swift": "LiveActivity",
       "type": "object", "required": ["who", "active"], "additionalProperties": false,
-      "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"}},
-      "examples": [{"who": "agent", "active": false, "interrupted": true}]
+      "properties": {"who": {"enum": ["user", "agent"]}, "active": {"type": "boolean"}, "interrupted": {"type": "boolean"},
+                     "addressed": {"type": "boolean", "description": "Hands free: what the user just said was taken as a request for Freefall; the client resumes after a stop"}},
+      "examples": [{"who": "agent", "active": false, "interrupted": true}, {"who": "user", "active": false, "addressed": true}]
     },
     "AgentNotice": {
       "x-events": ["agent.notice"], "x-direction": "brain-to-client", "x-swift": "AgentNotice",

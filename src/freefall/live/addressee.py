@@ -54,6 +54,16 @@ def words(text: str) -> list[str]:
     return [w.lower().strip("'’-") for w in WORD.findall(text)]
 
 
+LEADING_WAKE = re.compile(r"^\W*(?:(?:hey|ok|okay|oi|olá|ola)\W+)?(?:free\s*-?\s*fall|freefall)\b[\s.,!?:;…-]*", re.I)
+
+
+def strip_wake(text: str) -> str:
+    """The request without a leading "Freefall," ("Hey Freefall. Quit
+    Calculator." -> "Quit Calculator."): instant commands and the planner
+    get the request alone."""
+    return LEADING_WAKE.sub("", text.strip(), count=1).strip()
+
+
 def rule(text: str) -> Verdict | None:
     """A verdict without a model, or None."""
     if WAKE.search(text):

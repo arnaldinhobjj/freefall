@@ -28,7 +28,7 @@ from ..types import Frame, ToolSpec
 from .base import LiveEvent
 
 RATE = 24_000  # what the client sends
-MIN_UTTERANCE_S = 0.35  # shorter blips (a cough, a click) are not transcribed
+MIN_UTTERANCE_S = 0.12  # less voice than this (a click, a tap) is not transcribed; a quick "stop" has ~0.2 s
 MIN_SILENCE_MS = 700
 FLOOR_WINDOW_S = 3.0  # always listening: a fan or AC must not keep the detector open
 log = logging.getLogger("freefall.live")  # hands free in a room: allow a breath mid-sentence
@@ -68,11 +68,17 @@ class LocalLiveBackend:
                 await self.q.put(LiveEvent("activity", active=True))
             elif ev.kind == "end":
                 await self.q.put(LiveEvent("activity", active=False))
-                if len(ev.pcm) / 2 / RATE >= MIN_UTTERANCE_S:
-                    try:
-                        self.utterances.put_nowait(ev.pcm)
-                    except asyncio.QueueFull:
-                        self.dropped += 1  # transcription far behind: keep the mic loop moving
+                # Voiced time, not the cut: the cut also holds the pause
+                # that ended it and the lead-in before it.
+                seconds = self.vad.last_voiced_s
+                if seconds < MIN_UTTERANCE_S:
+                    log.info("live dropped a sound: too short (%.2f s of voice)", seconds)
+                    continue
+                try:
+                    self.utterances.put_nowait(ev.pcm)
+                except asyncio.QueueFull:
+                    self.dropped += 1  # transcription far behind: keep the mic loop moving
+                    log.warning("live dropped a sentence: speech-to-text is %d sentences behind", self.utterances.qsize())
 
     async def _transcribe_loop(self) -> None:
         """One utterance at a time, in the order spoken."""
@@ -89,6 +95,7 @@ class LocalLiveBackend:
                 await self.q.put(LiveEvent("error", text=f"speech-to-text: {type(exc).__name__}: {exc}"[:200]))
                 continue
             if not text:
+                log.info("live dropped a sentence: speech-to-text heard no words (%.1f s of audio)", len(pcm) / 2 / RATE)
                 continue
             self.calls += 1
             await self.q.put(LiveEvent("transcript_in", text=text, final=True))

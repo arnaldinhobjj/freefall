@@ -165,9 +165,16 @@ public final class Executor {
             return Apps.find(name)?.processIdentifier
         }
         if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
-        if let last = lastPID { return last }
-        if let f = Apps.frontmost?.processIdentifier, f != ownPID { return f }
-        return nil
+        // Keys follow the last app clicked or opened, never the frontmost
+        // app: in Background mode that is whatever the user is in (a chat, a
+        // terminal), and typed text would land there.
+        return lastPID
+    }
+
+    /// The pid of an app just opened from `path` (Background: keys go there next).
+    public var pidOfOpenedApp: (String) -> pid_t? = { path in
+        let want = URL(fileURLWithPath: path).standardizedFileURL.path
+        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL.path == want }?.processIdentifier
     }
 
     // MARK: - Execute
@@ -529,6 +536,18 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if mode == .background {
+            // The app opened behind the user's: the next keys belong to it.
+            let pid: pid_t?
+            switch target {
+            case .app(let path): pid = pidOfOpenedApp(path)
+            case .folder: pid = Apps.find("com.apple.finder")?.processIdentifier
+            }
+            if let pid, pid != ownPID {
+                if !held.isEmpty && lastPID != pid { releaseAll() }
+                lastPID = pid
+            }
+        }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
     }
 

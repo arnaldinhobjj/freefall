@@ -329,7 +329,7 @@ Everything the default setup sends to a cloud service has a local stand-in:
 |---|---|---|
 | Planner (sees the screen, writes commands) | `provider` | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` |
 | Safety checker | `decider` | `local` (offline rules, the default without an OpenAI key), or `structured:ollama:<model>` for a model's judgment |
-| Push-to-talk speech-to-text | `stt` | `ollama:gemma4:e2b`, `vllm:<whisper model>`, or any Whisper server that speaks `/v1/audio/transcriptions` through `openai-compatible:<model>` |
+| Speech-to-text (push to talk and hands-free Live) | `stt` | Whisper through mlx-audio on a Mac (`openai-compatible:mlx-community/whisper-large-v3-turbo-asr-fp16`, below), `vllm:<whisper model>`, any Whisper server that speaks `/v1/audio/transcriptions` through `openai-compatible:<model>`, or `ollama:gemma4:e2b` |
 | Streamed speech-to-text | `stt_stream` | none local; without an OpenAI key it is skipped and the whole clip goes to `stt` |
 | Spoken replies | app setting | the on-device macOS voice (default) |
 | Live mode (hands free) | `live_provider`, `live_listen_model` | `local` (the default): voice detection on the Mac, then `stt` and the planner. Gemini Live, OpenAI Realtime and Qwen Omni are cloud services |
@@ -338,12 +338,26 @@ Everything the default setup sends to a cloud service has a local stand-in:
 # ~/.config/freefall/config.toml
 provider = "ollama:qwen3-vl:8b"
 decider = "local"
-stt = "ollama:gemma4:e2b"
+stt = "openai-compatible:mlx-community/whisper-large-v3-turbo-asr-fp16"
+
+[base_urls]
+openai-compatible = "http://127.0.0.1:8091/v1"   # mlx-audio, below
 ```
+
+Speech-to-text on a Mac with Apple silicon: run Whisper with [mlx-audio](https://blaizzy.github.io/mlx-audio/guides/web-ui-api-server/). Hands free, Freefall hears every sentence through it, so it must get short commands and names right: Whisper large-v3 turbo does (about 400 ms a sentence on an M3 Max), while `ollama:gemma4:e2b` turned "Freefall, quit Calculator" into "three four could calculator".
+
+```sh
+pip install "mlx-audio[server]"
+mlx_audio.server --host 127.0.0.1 --port 8091
+# check it: any short WAV file
+curl -s http://127.0.0.1:8091/v1/audio/transcriptions -F file=@hello.wav -F model=mlx-community/whisper-large-v3-turbo-asr-fp16
+```
+
+The model downloads on the first request. mlx-audio only serves Whisper models that ship a Hugging Face processor: `mlx-community/whisper-large-v3-turbo-asr-fp16` works, `whisper-small-mlx` fails. Keep it running across restarts with a LaunchAgent, as for the planner server.
 
 Add `offline = true` (or set `FREEFALL_OFFLINE=1`) to make sure nothing leaves your computer: the brain then refuses every connection and DNS lookup that is not to localhost, ignores proxy settings, and refuses `chatgpt:` (it runs another program). Cloud providers fail with an offline-mode error.
 
-Local servers need no key. If yours wants one, set `OPENAI_COMPATIBLE_API_KEY`. Change where a server runs with `FREEFALL_OLLAMA_BASE_URL`, `FREEFALL_VLLM_BASE_URL` or `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` (or `[base_urls]` in the user config). With an `ollama:` planner and no OpenAI key, `freefall serve` switches push to talk to `ollama:gemma4:e2b` on the same server by itself and says so; run `ollama pull gemma4:e2b` once. The app's **Local** model uses the same Ollama server.
+Local servers need no key. If yours wants one, set `OPENAI_COMPATIBLE_API_KEY`. Change where a server runs with `FREEFALL_OLLAMA_BASE_URL`, `FREEFALL_VLLM_BASE_URL` or `FREEFALL_OPENAI_COMPATIBLE_BASE_URL` (or `[base_urls]` in the user config). With an `ollama:` planner and no OpenAI key, `freefall serve` switches speech-to-text to a local one by itself and says so: Whisper (`openai-compatible:mlx-community/whisper-large-v3-turbo-asr-fp16`) when an `openai-compatible` server address is set, else `ollama:gemma4:e2b` on the planner's Ollama server (run `ollama pull gemma4:e2b` once). The app's **Local** model uses the same Ollama server.
 
 Which local models work: the planner must take images (a vision-language model) and must point at things on screen. Text-only models (Llama 3 text, Qwen3 text, DeepSeek R1 and so on) cannot see the screen and will not work as the planner, though they can be a `structured:` safety checker. Models trained for screen grounding do best: Qwen3-VL and Qwen2.5-VL (7B and up) are the safest picks. Small general vision models (Gemma, Llama 3.2 Vision, LLaVA, Moondream) can describe a screen but often click in the wrong place or drift from the command format. Freefall reads Qwen3-VL coordinates on its 0-1000 grid and other local models in screenshot pixels; if clicks land in a scaled or shifted place, set `coordinate_space = "norm1000"` or `"pixels"`. Each turn sends a screenshot plus about 700 tokens of instructions, so give the server a context of at least 8,192 tokens (Ollama: `OLLAMA_CONTEXT_LENGTH=8192`), or long tasks can lose the start of the conversation. Speed depends on your hardware: on a laptop a 7B-8B vision model usually takes seconds per step, not the sub-second steps of a fast cloud model.
 

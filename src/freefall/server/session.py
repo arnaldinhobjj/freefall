@@ -29,6 +29,7 @@ from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
 from ..live.addressee import Verdict
 from ..live.addressee import rule as addressee_rule
+from ..live.addressee import strip_wake
 from ..live.addressee import words as addressee_words
 from ..providers import get_provider
 from ..redact import redact
@@ -679,8 +680,8 @@ class Session:
             case "computer.input.nack":
                 live_log.info("task %s: the app refused input (%s)", self.current, str(d.get("scope") or "")[:40])
                 await self.stop()
-                if d.get("scope") == "escape":
-                    await self.live_stop()  # Esc twice ends the live session too
+                # Esc twice stops the task, not Live: hands free keeps
+                # listening (Live goes off only with live.stop, the toggle).
             case "live.start":
                 await self.live_start(d.get("provider"))
             case "live.stop":
@@ -778,6 +779,7 @@ class Session:
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
                 max_seconds=cfg.max_seconds,
+                max_actions=getattr(cfg, "max_actions", 20),
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 first_turn_max_edge=getattr(cfg, "first_turn_max_edge", 768),
@@ -871,6 +873,7 @@ class Session:
         partial=True: `text` is a partial transcript; the final one is handed
         to the same brain (listen)."""
         self.idle()
+        text = strip_wake(text) or text  # "Freefall, quit Calculator" -> "quit Calculator"
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
@@ -958,6 +961,8 @@ class Session:
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
                 message = "Task ended without verification"
+                if result.status == "runaway":
+                    message = "Stopped: that took too many actions. Try saying it another way."
                 if "openrouter_privacy" in (result.error or ""):
                     # A fixed sentence, not the provider's error text.
                     message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
@@ -1210,6 +1215,7 @@ class Session:
         running one)."""
         text = text.strip()
         if not text or self.guard_tripped():
+            live_log.info("live heard a sentence: addressed=no why=%s", "guard" if text else "empty")
             return {"ok": True, "heard": "nothing"}
         words = set(addressee_words(text))
         short = len(words) <= 4
@@ -1219,16 +1225,18 @@ class Session:
             self.answer_readback(text)
             live_log.info("live heard a sentence: addressed=yes why=readback-answer")
             return {"ok": True, "heard": "answer"}
-        if self.echo_of_said(text):
-            live_log.info("live heard a sentence: addressed=no why=echo")
-            return {"ok": True, "heard": "echo"}
-        recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
         busy = bool(self.job and not self.job.done())
+        # Before the echo check: a one-word "Stop." is all echo of any line
+        # of Freefall's that said "stop".
         if busy and short and self.STOP_WORDS & words:
             live_log.info("live heard a sentence: addressed=yes why=stop")
             await self.hush()
             await self.stop()
             return {"ok": True, "heard": "stop"}
+        if self.echo_of_said(text):
+            live_log.info("live heard a sentence: addressed=no why=echo")
+            return {"ok": True, "heard": "echo"}
+        recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
         from ..live.addressee import WAKE
 
         named = bool(WAKE.search(text))
@@ -1254,8 +1262,17 @@ class Session:
         if not verdict.addressed:
             return {"ok": True, "heard": "not for Freefall", "why": verdict.why}
         await self.hush()
+        # The client resumes frames and commands after a stop, as it does for
+        # push to talk.
+        await self.emit("live.activity", who="user", active=False, addressed=True)
         if self.answer_readback(text):
             return {"ok": True, "heard": "answer"}
+        request = strip_wake(text)
+        if not request:
+            # Only the name ("Freefall?"): answer, and the next sentence is
+            # the request (the reply window). A running task keeps going.
+            await self.emit("say", text="Yes?")
+            return {"ok": True, "heard": "name"}
         if self.job and not self.job.done():
             await self.stop(False)  # the user moved on: the new request wins
         if self.ring.newest() is None:
@@ -1267,8 +1284,9 @@ class Session:
         self.mark_request("speech")
         self.last_heard_request = (self.clock.now(), words)
         try:
-            t = await self.start(text, ask=True)
+            t = await self.start(request, ask=True)
         except Exception as exc:
+            live_log.info("live request did not start: %s", type(exc).__name__)
             self.last_error = f"hear: {type(exc).__name__}: {exc}"[:300]
             return {"ok": False, "error": str(exc)[:200]}
         return {"ok": True, "heard": "request", "task_id": t.get("task_id") if isinstance(t, dict) else None}
