@@ -76,6 +76,13 @@ checked just before it leaves the brain (`safety/speech.py`):
   itself with a plain `mkdir` or `touch` in a terminal. System locations
   (outside your home folder or `/tmp`, and `~/Library`, `~/.ssh`, shell
   profiles) stay blocked even then.
+  Before it sends a message or posts, or deletes something it made, it says
+  "Sending in 3 seconds" and waits that long, as Skydive does. This is not a
+  question: the step runs unless you cancel it. Stop, Esc twice or moving the
+  mouse stops the task; saying "wait" or "no" hands free drops just that
+  step, and the model is told not to try it again. `review_pause_s` in your
+  config sets the length (0 turns it off; a config file inside a project
+  folder cannot change it).
 - **Confirmations off** (Settings > Safety) turns every "ask first" into
   "run it". Hard blocks still hold.
 - **Guide** and **Dry-run** never act, so they never ask.

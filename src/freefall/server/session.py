@@ -187,6 +187,8 @@ class Session:
         # it): no read-back and no full-access exceptions, as before.
         self.permissions = None
         self.readback = None  # key of the read-back waiting for a yes or no
+        # Set during a review pause (WireGate.pause_for_review): False cancels the step.
+        self.review_cancel = None
         self.same_machine = ws is None or _loopback(ws)
         # Full access: paths the AI created (SafetyGate), kept across
         # restarts in the data folder. Only for a client on this machine:
@@ -1254,6 +1256,13 @@ class Session:
             self.answer_readback(text)
             live_log.info("live heard a sentence: addressed=yes why=readback-answer")
             return {"ok": True, "heard": "answer"}
+        cancel = self.review_cancel
+        if cancel is not None and not cancel.done() and short and NO_WORDS & words:
+            # "wait", "no", "don't": the step about to send or delete is
+            # dropped and the task goes on (the planner hears it was refused).
+            cancel.set_result(False)
+            live_log.info("live heard a sentence: addressed=yes why=review-cancel")
+            return {"ok": True, "heard": "cancel"}
         busy = bool(self.job and not self.job.done())
         # Before the echo check: a one-word "Stop." is all echo of any line
         # of Freefall's that said "stop".
