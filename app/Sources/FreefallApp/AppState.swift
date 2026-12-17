@@ -510,6 +510,7 @@ final class AppState: ObservableObject {
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
         s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.killSwitch = { [weak self] in self?.endSession() }
         s.events.agentNotice = { n in Task { @MainActor in AgentNotifier.post(n) } }
         s.events.log = { NSLog("Freefall: %@", $0) }
         status = .connecting
@@ -583,6 +584,35 @@ final class AppState: ObservableObject {
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
+    }
+
+    // MARK: - Session (start and exit, like Skydive)
+
+    /// Set by the app: hide the bar when a session ends.
+    var sessionEnded: () -> Void = {}
+
+    /// Freefall is in a session while a task runs, the mic is open or Live is on.
+    var inSession: Bool { current != nil || listening || live }
+
+    /// Start a session from the Dock icon or ⌃⌥Space: Live comes on when the
+    /// user has turned it on themselves before (never the first time, so the mic
+    /// never opens on its own); otherwise the bar waits for typing or ⌃Space.
+    /// Returns whether Live is on.
+    @discardableResult
+    func startSession() -> Bool {
+        if !live, defaults.bool(forKey: Self.liveOptInKey), demo != .running { setLive(true, byUser: false) }
+        return live
+    }
+
+    /// Stop and exit: Esc twice, the logo's Stop or ⌃⌥Space again. The task
+    /// stops, the mic closes, Live goes off for now (Start in Live mode stays
+    /// as it was) and the bar hides.
+    func endSession() {
+        stop()
+        if listening { stopListening() }
+        if live { setLive(false) }
+        session?.stopSpeaking()
+        sessionEnded()
     }
 
     // MARK: - Live

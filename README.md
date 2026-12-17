@@ -200,6 +200,8 @@ To run the brain yourself (another port, a remote machine, your own keys from th
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
+**Start and stop like Skydive.** Clicking the Dock icon or pressing **⌃⌥Space** starts a session: the bar opens, and Live comes on if you have used it before. **Esc twice**, the Stop on the logo, or ⌃⌥Space again stops and exits: the task stops, Live goes off and the bar hides.
+
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. Or type in the Freefall bar (click the Dock icon). The shortcut is shown on the last onboarding screen, in the bar's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
