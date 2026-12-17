@@ -27,6 +27,10 @@ enum Shots {
             w.isOpaque = false
             w.backgroundColor = .clear
             w.contentView = host
+        case "bar":
+            w = SessionPanel(content: NSHostingController(rootView: SessionBar(state: state, model: SessionBarModel())))
+        case "bar-logo":
+            w = SessionPanel(content: NSHostingController(rootView: SessionBar(state: state, model: SessionBarModel(collapsed: true))))
         case "onboarding-sayhi":
             w = AppWindows.make("onboarding", state: state)
             w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, page: .sayHi, replied: true))

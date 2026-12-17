@@ -88,7 +88,7 @@ flowchart LR
   </picture>
 </p>
 
-- **Native macOS app.** A menu-bar app with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
+- **Native macOS app.** A regular Mac app (Dock icon and one window) with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
 - **Spoken replies.** Every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. ⌃Space or Esc stops it at once.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
@@ -161,14 +161,14 @@ While a task runs, "stop" or "cancel" stops it, and a new request meant for Free
 
 - **Video.** `live_video = "continuous"` (default) sends the whole screen at that steady rate, changed or not, so the model sees animations and slow page loads as they happen. `"changes"` sends only frames that changed, and small changes as crops, for fewer tokens.
 - **Moving targets.** Just before each click on a target `find` returned, Freefall looks for it again if the screen changed since, so a button that moved or animated is hit where it is now. If it is gone, the click is refused and the model is told to find it again.
-- **On by default.** The app starts in Live mode once you have turned it on yourself at least once, when the live model needs no key (local) or its key is saved, and you already agreed to where your screen and voice go. Turning Live off in the popover (or Settings > Voice > Start in Live mode) keeps it off. Settings > Voice > Live model picks Local, Gemini Live or OpenAI Realtime. If Live cannot start (for example a cloud model without its key), the app says why and turns Live off, so push to talk keeps working.
+- **On by default.** The app starts in Live mode once you have turned it on yourself at least once, when the live model needs no key (local) or its key is saved, and you already agreed to where your screen and voice go. Turning Live off in the Freefall bar (or Settings > Voice > Start in Live mode) keeps it off. Settings > Voice > Live model picks Local, Gemini Live or OpenAI Realtime. If Live cannot start (for example a cloud model without its key), the app says why and turns Live off, so push to talk keeps working.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
 - **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `local` (default), `gemini-live:<model>` or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
-Turn it on with **Live** in the app's popover, or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
+Turn it on with **Live** in the Freefall bar (click the Dock icon), or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
 
@@ -178,12 +178,12 @@ Live mode is a preview. Results with real models are still being measured, and t
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-app-popover-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/freefall-app-popover-light.png">
-    <img src="assets/freefall-app-popover-light.png" alt="The Freefall menu-bar popover: a field to ask Freefall to do something with a Control-Space hint, the Dry-run, Background and Drive mode switch, and a running task, Search for Jev, with its finished steps, a Press Search step waiting 3 seconds, and a Stop button." width="360">
+    <img src="assets/freefall-app-popover-light.png" alt="The Freefall menu-bar popover (older design): a field to ask Freefall to do something with a Control-Space hint, the Dry-run, Background and Drive mode switch, and a running task, Search for Jev, with its finished steps, a Press Search step waiting 3 seconds, and a Stop button." width="360">
   </picture>
   <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
-Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
+Freefall for Mac is a regular app in `app/`, with a Dock icon. Clicking it brings up a small floating bar over your screen where you type or talk, see what Freefall is doing now in plain words, turn Live on or off, and stop it. While it works, the bar shrinks to just the Freefall logo in the middle of the bottom of your screen; click the logo to open the bar again, or hover it for Stop (Esc twice stops it from anywhere) (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
 make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
@@ -192,7 +192,7 @@ make app-debug                       # same with a faster debug build
 
 Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessibility, Input Monitoring and Microphone to it, so after a rebuild those permissions quietly stop working (System Settings still shows them on, for the old build). If you rebuild often, use `make app-stable`: it creates a self-signed signing identity in its own keychain on the first run (`app/scripts/local-identity.sh`) and signs every later build with it, so the permissions you grant once are kept. The identity stays on your Mac and is not a Developer ID. Switching an existing install from ad-hoc to `make app-stable` needs one last round of granting.
 
-When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`; set `FREEFALL_LOG_LEVEL=DEBUG` in the brain's environment to add its step-by-step trace (keys are redacted, but the trace holds the text the AI types).
+When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the Freefall bar says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`; set `FREEFALL_LOG_LEVEL=DEBUG` in the brain's environment to add its step-by-step trace (keys are redacted, but the trace holds the text the AI types).
 
 To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and turn off "Start the brain automatically" in Settings > Brain. With that setting on, the app connects only to the brain it started itself, so a program already listening on the brain port is refused rather than trusted. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
 
@@ -200,7 +200,7 @@ To run the brain yourself (another port, a remote machine, your own keys from th
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
-**Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
+**Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. Or type in the Freefall bar (click the Dock icon). The shortcut is shown on the last onboarding screen, in the bar's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
@@ -211,7 +211,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 | Microphone | push to talk, open only while ⌃Space is held |
 | Input Monitoring | only if macOS refuses the listen-only input tap without it |
 
-**Four modes.** Pick one in the popover.
+**Four modes.** Pick one in Settings.
 
 <p align="center">
   <img src="assets/freefall-feature-modes.png" alt="Three modes. Dry-run shows what it would do and clicks nothing. Background works inside the target app and your pointer never moves. Drive uses your real mouse and keyboard, and you move to take over. Esc twice stops everything.">
@@ -459,7 +459,7 @@ Coordinates are screenshot pixels; the executor maps them to screen points. When
 
 ## What leaves your computer
 
-While Freefall runs, it streams your screen to the model you pick, like other screen agents. The first time, one screen says so before any frame is sent: "Freefall sends your screen, your voice and the text of the app you are using to <provider>, while it is running." You accept it once. While it is connected, the menu bar shows what goes where: "Screen → OpenAI" while it works for you, "Shared with OpenAI when you ask" while idle, and "OpenRouter (Google model)" when a router passes your request on.
+While Freefall runs, it streams your screen to the model you pick, like other screen agents. The first time, one screen says so before any frame is sent: "Freefall sends your screen, your voice and the text of the app you are using to <provider>, while it is running." You accept it once. While it is connected, the Freefall bar shows what goes where: "Screen → OpenAI" while it works for you, "Shared with OpenAI when you ask" while idle, and "OpenRouter (Google model)" when a router passes your request on.
 
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|

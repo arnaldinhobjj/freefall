@@ -6,7 +6,6 @@ import Testing
     let activity = MenuBarActivity(label: BuddyState(label: "Listening"), microphoneOpen: false)
     #expect(activity.displayLabel == .idle)
     #expect(!activity.isActive)
-    #expect(StatusIcon.image(running: activity.isActive).isTemplate)
 }
 
 @Test(arguments: [BuddyState.idle, .listening])

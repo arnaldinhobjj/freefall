@@ -141,11 +141,9 @@ struct HistoryView: View {
         let width: Double = 230
         return HStack(spacing: 10) {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
-                Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
-            }
-            .frame(width: 170, alignment: .leading)
+            // Plain words only ("Typed \"Jev\""): the raw command line is not shown.
+            Text(s.text).font(T.body).foregroundStyle(P.ink).lineLimit(2)
+                .frame(width: 170, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 1) {
