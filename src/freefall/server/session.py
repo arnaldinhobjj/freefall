@@ -1003,20 +1003,47 @@ class Session:
                     message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
                                "model, or set openrouter_privacy = \"deny\" or \"\" in the config.")
                 await self.emit("error", code=result.status, message=message)
+            await self.speak_outcome(result.status, result.summary, said=bool(getattr(b, "said", None)))
         except TimeoutError:
             live_log.info("task %s ended: timeout", t.id)
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
+            await self.speak_outcome("timeout")
         except Exception as exc:
             live_log.info("task %s ended: failed (%s)", t.id, type(exc).__name__)
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
+            await self.speak_outcome("error")
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    OUTCOME_LINES = {
+        "unverified": "I'm not sure that worked. Have a look.",
+        "runaway": "I stopped: that took too many steps. Try saying it another way.",
+        "timeout": "That took too long, so I stopped.",
+        "max_turns": "I couldn't finish that.",
+        "error": "I couldn't finish that.",
+    }
+
+    def hands_free(self):
+        return self.live is not None and getattr(getattr(self.live, "backend", None), "name", "") == "local"
+
+    async def speak_outcome(self, status, summary="", said=False):
+        """Hands free there is no screen to glance at: say how a task ended,
+        as Skydive does. Nothing when the planner already spoke this task,
+        when it asked the user something, or when the user stopped it."""
+        if not self.hands_free() or said or status in ("asked", "stopped"):
+            return
+        if status == "done":
+            words = (summary or "").split()
+            short = summary and "\n" not in summary and len(words) <= 14 and not summary.startswith("verified complete")
+            await self.emit("say", text=summary.strip() if short else "Done.")
+            return
+        await self.emit("say", text=self.OUTCOME_LINES.get(status, self.OUTCOME_LINES["error"]))
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
