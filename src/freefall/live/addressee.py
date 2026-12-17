@@ -36,7 +36,7 @@ SYSTEM = (
     "Reply with exactly one word: yes or no. When unsure, answer no.\n"
     "yes only when the speaker gives the computer a direct instruction (an imperative such as "
     "\"open Safari\", \"scroll down\", \"search for flights to Lisbon\"), asks Freefall something "
-    "about the screen, or names Freefall.\n"
+    "about the screen, answers a question Freefall just asked, or names Freefall.\n"
     "no for everything else: talking to another person, a call, a question to someone in the room, "
     "reading aloud, thinking aloud, describing what they are doing, comments about Freefall, "
     "background speech (TV, video, music), or a sentence that is not a request."

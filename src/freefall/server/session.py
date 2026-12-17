@@ -27,6 +27,8 @@ from ..clock import SessionClock
 from ..config import split_spec
 from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
+from ..live.addressee import Verdict
+from ..live.addressee import rule as addressee_rule
 from ..live.addressee import words as addressee_words
 from ..providers import get_provider
 from ..redact import redact
@@ -52,6 +54,8 @@ def _trace(line: str) -> None:
         BRAIN_TRACE.debug("%s", redact(str(line)))
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
+CONVERSATION = 4  # earlier requests and outcomes a new request sees (all modes)
+CONVERSATION_S = 300.0  # ... when they are this recent: older talk is a new conversation
 # Connections stay open for providers._http.KEEPALIVE_S; warming more often
 # than this only re-sends a HEAD on a connection that is already open.
 WARM_EVERY_S = 60.0
@@ -203,6 +207,7 @@ class Session:
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
+        self.conversation = []  # other modes: (when, request, outcome), oldest first
         self.guard_refresh = None
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -792,7 +797,21 @@ class Session:
             b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
+        recent = self.recent_conversation() if planning and not guide else []
+        if recent:
+            # Follow-ups ("the second one", "do the same in Notes", the answer
+            # to a question Freefall asked) make sense only with what came before.
+            b.hints.append("Earlier in this conversation (oldest first; the new request may follow up on it):\n"
+                           + "\n".join(f"- User asked: {q!r}; outcome: {a}" for q, a in recent))
         return b
+
+    def recent_conversation(self):
+        now = self.clock.now()
+        return [(q, a) for t, q, a in self.conversation[-CONVERSATION:] if now - t <= CONVERSATION_S]
+
+    def remember_turn(self, request, outcome):
+        self.conversation.append((self.clock.now(), request[:300], (outcome or "(nothing)")[:400]))
+        del self.conversation[:-CONVERSATION]
 
     def idle(self):
         if self.stopping or (self.job and not self.job.done()):
@@ -827,7 +846,7 @@ class Session:
         self.readback = key
         try:
             await self.label("Waiting for you")
-            await self.emit("say", text=f"You asked me to {request}. Should I go ahead?")
+            await self.emit("say", text=f"You asked me to {request}. {self.READBACK_QUESTION}")
             approved = await self.request(
                 key,
                 "confirm.request",
@@ -927,6 +946,11 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
+            else:
+                outcome = result.summary or result.status
+                if result.status == "asked":
+                    outcome = f"you asked the user: {outcome}"
+                self.remember_turn(t.title, outcome)
             self.tasks.note(result.summary or result.status, t.id)
             live_log.info("task %s ended: %s", t.id, result.status)
             # "asked": the model put a question to the user (spoken as a say
@@ -1116,6 +1140,27 @@ class Session:
                 return True
         return False
 
+    REPLY_S = 20.0
+    READBACK_QUESTION = "Should I go ahead?"
+
+    def awaiting_reply(self):
+        """Freefall's last spoken line was a question (not the read-back,
+        which is answered with yes/no) and was said within REPLY_S."""
+        if not self.said or self.readback is not None:
+            return False
+        t, said = self.said[-1]
+        said = said.rstrip()
+        return (said.endswith("?") and not said.endswith(self.READBACK_QUESTION)
+                and self.clock.now() - t <= self.REPLY_S)
+
+    HUSH_S = 30.0
+
+    async def hush(self):
+        """The user is talking to Freefall: silence its voice if it may still
+        be speaking (barge-in). The client stops its speech on this event."""
+        if self.said and self.clock.now() - self.said[-1][0] <= self.HUSH_S:
+            await self.emit("live.activity", who="agent", active=False, interrupted=True)
+
     REPEAT_S = 15.0
 
     def repeat_of_last_request(self, words):
@@ -1181,6 +1226,7 @@ class Session:
         busy = bool(self.job and not self.job.done())
         if busy and short and self.STOP_WORDS & words:
             live_log.info("live heard a sentence: addressed=yes why=stop")
+            await self.hush()
             await self.stop()
             return {"ok": True, "heard": "stop"}
         from ..live.addressee import WAKE
@@ -1195,13 +1241,19 @@ class Session:
             live_log.info("live heard a sentence: addressed=no why=repeat")
             return {"ok": True, "heard": "repeat"}
         last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
-        verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent)
+        if self.awaiting_reply() and addressee_rule(text) is None:
+            # Freefall just asked the user something: the next real sentence
+            # is the answer, as in a conversation. No model call needed.
+            verdict = Verdict(True, "reply")
+        else:
+            verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent)
         live_log.info("live heard a sentence: addressed=%s why=%s judge_ms=%.0f",
                  "yes" if verdict.addressed else "no", verdict.why, verdict.ms)
         if self.telemetry:
             self.telemetry.event("live_heard", addressed=verdict.addressed, why=verdict.why, ms=round(verdict.ms, 1))
         if not verdict.addressed:
             return {"ok": True, "heard": "not for Freefall", "why": verdict.why}
+        await self.hush()
         if self.answer_readback(text):
             return {"ok": True, "heard": "answer"}
         if self.job and not self.job.done():

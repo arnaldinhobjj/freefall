@@ -30,6 +30,7 @@ from .base import LiveEvent
 RATE = 24_000  # what the client sends
 MIN_UTTERANCE_S = 0.35  # shorter blips (a cough, a click) are not transcribed
 MIN_SILENCE_MS = 700
+FLOOR_WINDOW_S = 3.0  # always listening: a fan or AC must not keep the detector open
 log = logging.getLogger("freefall.live")  # hands free in a room: allow a breath mid-sentence
 
 
@@ -44,7 +45,7 @@ class LocalLiveBackend:
         self.stt_name = getattr(stt, "name", "")
         self.stt = stt
         self.vad = EnergyVAD(rate=RATE, hangover_ms=max(MIN_SILENCE_MS, int(silence_ms or 0)),
-                             max_utterance_s=max_utterance_s)
+                             max_utterance_s=max_utterance_s, floor_window_s=FLOOR_WINDOW_S)
         self.q: asyncio.Queue[LiveEvent] = asyncio.Queue()
         self.utterances: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=8)
         self.worker: asyncio.Task | None = None

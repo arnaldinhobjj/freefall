@@ -390,3 +390,81 @@ def test_brain_log_follows_each_task_without_its_text(caplog):
     text = "\n".join(r.getMessage() for r in caplog.records if r.name == "freefall.live")
     assert "task 1 started: mode=dry-run" in text and "task 1 ended:" in text
     assert "quarterly" not in text
+
+
+def test_an_answer_to_freefalls_question_needs_no_judge_and_silences_it():
+    async def run():
+        s = hands_free_session("no")  # the judge would say no: the reply window decides
+        await Session.emit(s, "say", text="Which playlist, Chill or Focus?")
+        s.emit.reset_mock()
+        r = await s.hear("the chill one")
+        assert r["heard"] == "request" and s.addressee.provider.prompts == []
+        s.start.assert_awaited_once_with("the chill one", ask=True)
+        # Freefall may still be talking: the client is told to stop its voice.
+        s.emit.assert_any_await("live.activity", who="agent", active=False, interrupted=True)
+
+        s = hands_free_session("no")
+        await Session.emit(s, "say", text="Which playlist?")
+        s.clock.now = lambda: 1e6  # long after the question: the judge decides again
+        assert (await s.hear("the chill one"))["heard"] == "not for Freefall"
+
+        s = hands_free_session("no")
+        await Session.emit(s, "say", text="You asked me to open Mail. Should I go ahead?")
+        assert not s.awaiting_reply()  # the read-back takes yes or no only
+
+    asyncio.run(run())
+
+
+def test_hush_only_when_freefall_spoke_lately():
+    async def run():
+        s = hands_free_session("yes")
+        await s.hear("open the downloads folder")
+        assert all(c.args[0] != "live.activity" for c in s.emit.await_args_list)
+
+    asyncio.run(run())
+
+
+def test_follow_up_requests_see_the_earlier_conversation():
+    s = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+    s.mode = "dry-run"
+    s.remember_turn("open Spotify", "Spotify is open")
+    s.remember_turn("play something", "you asked the user: Which playlist, Chill or Focus?")
+    b = s.brain(planning=True)
+    hint = [h for h in b.hints if h.startswith("Earlier in this conversation")]
+    assert hint and "'play something'" in hint[0] and "Which playlist" in hint[0]
+    assert not [h for h in s.brain().hints if h.startswith("Earlier")]  # owner `act` lines: no history
+    s.clock.now = lambda: 1e9  # much later: a new conversation
+    assert not [h for h in s.brain(planning=True).hints if h.startswith("Earlier")]
+
+
+def test_steady_room_noise_does_not_keep_the_microphone_open():
+    """A fan or AC louder than the detector's absolute floor (-45 dBFS) used
+    to count as speech forever: nothing was ever transcribed."""
+    import array
+    import random
+
+    rnd = random.Random(3)
+
+    def fan(seconds, db=-38.0):
+        sd = 32768 * 10 ** (db / 20)
+        return array.array("h", (int(rnd.gauss(0, sd)) for _ in range(int(seconds * 24000)))).tobytes()
+
+    def mix(a, b):
+        x, y = array.array("h", a), array.array("h", b)
+        return array.array("h", (max(-32768, min(32767, p + q)) for p, q in zip(x, y))).tobytes()
+
+    async def run():
+        # The first second, before the floor is known, may cut one stretch
+        # of fan noise; speech-to-text hears nothing in it.
+        stt = ListSTT(["", "open Safari", "close Spotify"])
+        b = LocalLiveBackend(stt)
+        await b.connect("", [])
+        stream = fan(2.0) + mix(tone(0.8), fan(0.8)) + fan(1.5) + mix(tone(0.6), fan(0.6)) + fan(1.5)
+        for i in range(0, len(stream), 960):
+            await b.send_audio(stream[i:i + 960], 24000)
+        evs = await drain(b, 12)  # 2 for the noise cut, 5 per sentence
+        await b.close()
+        assert [e.args["text"] for e in evs if e.kind == "tool_call"] == ["open Safari", "close Spotify"]
+        assert len(stt.calls) == 3 and all(s < 2.5 for s in stt.calls)  # sentences, not the whole stream
+
+    asyncio.run(run())
