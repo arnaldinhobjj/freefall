@@ -3,12 +3,9 @@ import FreefallCore
 import CoreGraphics
 import SwiftUI
 
-/// Freefall's main window (and the `--shot popover` mock): status, Live, ask,
-/// pick a mode, watch the current task's steps in plain words. Width 360, or the
-/// window's width when `inWindow`.
+/// Menu-bar popover: ask, pick a mode, watch the steps. Width 360.
 struct PopoverView: View {
     @ObservedObject var state: AppState
-    var inWindow = false
     var openSettings: () -> Void = {}
     var openHistory: () -> Void = {}
     @FocusState var askFocused: Bool
@@ -31,12 +28,10 @@ struct PopoverView: View {
             }
             Divider().overlay(P.hairline)
             recent.padding(14)
-            if inWindow { Spacer(minLength: 0) }
             Divider().overlay(P.hairline)
             footer.padding(.horizontal, 14).padding(.vertical, 9)
         }
-        .frame(minWidth: 360, idealWidth: inWindow ? 440 : 360, maxWidth: inWindow ? .infinity : 360,
-               minHeight: inWindow ? 520 : nil, maxHeight: inWindow ? .infinity : nil, alignment: .top)
+        .frame(width: 360)
         .background(P.surface.opacity(Theme.Accessibility.reduceTransparency ? 1 : 0))
     }
 

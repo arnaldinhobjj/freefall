@@ -5,20 +5,22 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-// Freefall: a regular Mac app with a Dock icon and one main window (status,
-// Live, the current task and its steps). The Drop lives on screen; this shell
-// is the utility around it (main window, onboarding, settings, history).
-// Closing the window keeps Freefall running so the talk shortcut still works;
-// clicking the Dock icon brings the window back.
+// Freefall: a Dock app. Clicking its Dock icon brings up the session bar, a
+// small floating bar over every app where you type or talk, see what it is
+// doing now and stop it. The Drop and its pill show the rest on screen, and
+// Esc twice stops everything. Hiding the bar keeps Freefall running, so the
+// talk shortcut and Live keep working. Settings, History and onboarding are
+// ordinary windows.
 //
 //   Freefall.app                      normal launch
-//   FreefallApp --shot popover|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
+//   FreefallApp --shot bar|popover|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let state = AppState.shared
     var windows: [String: NSWindow] = [:]
+    var bar: SessionPanel?
     var hotkey: Hotkey?
     private var indicatorObserver: AnyCancellable?
     private var taskObserver: AnyCancellable?
@@ -59,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(editItem)
         let windowItem = NSMenuItem()
         let window = NSMenu(title: "Window")
-        window.addItem(withTitle: "Freefall", action: #selector(openMain), keyEquivalent: "0").target = self
+        window.addItem(withTitle: "Freefall Bar", action: #selector(openMain), keyEquivalent: "0").target = self
         window.addItem(withTitle: "History", action: #selector(openHistory), keyEquivalent: "y").target = self
         window.addItem(.separator())
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -70,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = main
     }
 
-    @objc func openMain() { show("main") }
+    @objc func openMain() { showBar() }
     @objc func openSettings() { show("settings") }
     @objc func openHistory() { show("history") }
 
@@ -95,11 +97,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   a.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
             self?.lastOtherApp = a
         }
-        // A task started from the window must not type or click into Freefall:
-        // give the front back to the app the user was in, and keep the window open
-        // behind it so the steps stay visible.
+        // A task started from the bar must not type or click into Freefall: give
+        // the front and the keyboard back to the app the user was in. The bar
+        // floats, so it stays visible.
         taskObserver = state.$tasks.map { tasks in tasks.first { t in t.state == "active" }?.id }.removeDuplicates().dropFirst().sink { [weak self] id in
-            guard id != nil, NSApp.isActive, let other = self?.lastOtherApp, !other.isTerminated else { return }
+            guard id != nil, NSApp.isActive || self?.bar?.isKeyWindow == true, let other = self?.lastOtherApp, !other.isTerminated else { return }
             DispatchQueue.main.async { other.activate() }
         }
         state.showDisclosure = { [weak self] in
@@ -108,18 +110,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
-                        down: { [weak self] in self?.state.startListening() },
+                        down: { [weak self] in self?.showBar(focus: false); self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
-        if !state.onboarded { show("onboarding") } else { show("main"); state.connect() }
+        if !state.onboarded { show("onboarding") } else { showBar(); state.connect() }
     }
 
-    /// Clicking the Dock icon with no window open brings the main window back.
+    /// Clicking the Dock icon brings up the bar (or onboarding, the first time).
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { show(state.onboarded ? "main" : "onboarding") }
+        if state.onboarded { showBar() } else { show("onboarding") }
         return true
     }
 
-    /// Closing the window keeps Freefall running: the talk shortcut and Live keep working.
+    /// Hiding the bar or closing a window keeps Freefall running: the talk shortcut and Live keep working.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -127,12 +129,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.brain.stop()  // only stops a brain this app started
     }
 
-    /// What goes where ("Screen → OpenAI") under the main window's title while
-    /// connected, and a dot on the Dock icon while a task or the microphone runs.
+    /// A dot on the Dock icon while a task or the microphone runs. What goes
+    /// where ("Screen → OpenAI") is on the bar.
     func refreshIndicator() {
-        let active = state.menuBarActivity.isActive
-        NSApp.dockTile.badgeLabel = active ? "●" : nil
-        windows["main"]?.subtitle = state.status == .connected ? state.menuBarTitle : ""
+        NSApp.dockTile.badgeLabel = state.menuBarActivity.isActive ? "●" : nil
+    }
+
+    /// Show the session bar. `focus` puts the cursor in its field; the talk
+    /// shortcut shows it without taking the keyboard from the app in front.
+    func showBar(focus: Bool = true) {
+        if bar == nil {
+            let host = NSHostingController(rootView: SessionBar(
+                state: state, openSettings: { [weak self] in self?.show("settings") },
+                openHistory: { [weak self] in self?.show("history") }, hide: { [weak self] in self?.bar?.orderOut(nil) }))
+            let panel = SessionPanel(content: host)
+            panel.placeIfNew()
+            bar = panel
+        }
+        if focus { bar?.makeKeyAndOrderFront(nil) } else { bar?.orderFrontRegardless() }
     }
 
     func show(_ name: String) {
@@ -141,28 +155,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let w = AppWindows.make(name, state: state, onboardingDone: { [weak self] in
+        let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
-            if name == "onboarding" { self?.show("main") }
+            if name == "onboarding" { self?.showBar() }
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
-        }, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") })
-        w.isReleasedWhenClosed = false
-        if name == "main" {
-            w.setFrameAutosaveName("FreefallMain")
-            if !w.setFrameUsingName("FreefallMain") { w.center() }
-        } else {
-            w.center()
         }
+        w.isReleasedWhenClosed = false
+        w.center()
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        if name == "main" { refreshIndicator() }
     }
 }
 
 enum AppWindows {
-    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {},
-                     openSettings: @escaping () -> Void = {}, openHistory: @escaping () -> Void = {}) -> NSWindow {
+    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
         var title = "Freefall"
@@ -181,10 +188,6 @@ enum AppWindows {
         case "disclosure":
             view = AnyView(DisclosureView(state: state, done: onboardingDone))
             title = "What Freefall sends"
-        case "main":
-            view = AnyView(PopoverView(state: state, inWindow: true, openSettings: openSettings, openHistory: openHistory)
-                .background(P.surface))
-            style.insert(.resizable)
         default:
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
         }
