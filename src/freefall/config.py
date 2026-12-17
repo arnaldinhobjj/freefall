@@ -66,7 +66,7 @@ CONFIG_PATHS = [
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
     "zero_retention", "openrouter_privacy", "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
-    "confirmations",
+    "confirmations", "review_pause_s",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
 })
 
@@ -171,6 +171,11 @@ class Config:
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
     confirmations: bool = True
+    # Full access: before a step that sends a message or posts, or deletes
+    # something Freefall made, it says "Sending in 3 seconds" and waits this
+    # long so Stop, Esc twice, moving the mouse or "stop"/"wait" can still
+    # cancel it (as Skydive pauses before sends and deletes). 0 = no pause.
+    review_pause_s: float = 3.0
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
