@@ -48,6 +48,28 @@ import Testing
         #expect(opens.calls.count == 2)
     }
 
+    /// Overnight Mac test: "type 12 plus 30 in the calculator" opened
+    /// Calculator in Background mode, then the keys went to the frontmost app
+    /// (a chat) and were sent as messages. Keys now follow the app just
+    /// opened, and never fall back to the frontmost app.
+    @Test func backgroundKeysGoToTheAppJustOpenedNeverTheFrontmostApp() {
+        let opens = Opens()
+        let poster = RecordingPoster()
+        let e = Executor(mode: .background, targetApp: nil, poster: poster)
+        e.preferAX = false
+        e.resolveOpen = { _ in .app(path: "/System/Applications/Calculator.app") }
+        e.performOpen = { t, activate in opens.calls.append((t, activate)); return nil }
+        // Nothing clicked or opened yet: no app to type into, so nothing is posted.
+        let before = e.execute(.type(text: "12+30="), mapping: nil)
+        #expect(!before.ok && before.error == "no_target_app" && poster.log.isEmpty)
+        e.pidOfOpenedApp = { path in path.hasSuffix("Calculator.app") ? 4242 : nil }
+        #expect(e.execute(.open(target: "Calculator"), mapping: nil).ok)
+        #expect(e.lastPID == 4242)
+        #expect(e.execute(.type(text: "12+30="), mapping: nil).ok)
+        #expect(e.execute(.press(keys: ["return"]), mapping: nil).ok)
+        #expect(!poster.log.isEmpty && poster.log.allSatisfy { $0.1 == .process(4242) })
+    }
+
     @Test func aTargetAppSessionOpensOnlyItsTarget() {
         let opens = Opens()
         let e = executor(.drive, target: "FixtureApp", opens: opens)

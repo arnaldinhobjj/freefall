@@ -36,7 +36,7 @@ SYSTEM = (
     "Reply with exactly one word: yes or no. When unsure, answer no.\n"
     "yes only when the speaker gives the computer a direct instruction (an imperative such as "
     "\"open Safari\", \"scroll down\", \"search for flights to Lisbon\"), asks Freefall something "
-    "about the screen, or names Freefall.\n"
+    "about the screen, answers a question Freefall just asked, or names Freefall.\n"
     "no for everything else: talking to another person, a call, a question to someone in the room, "
     "reading aloud, thinking aloud, describing what they are doing, comments about Freefall, "
     "background speech (TV, video, music), or a sentence that is not a request."
@@ -52,6 +52,16 @@ class Verdict:
 
 def words(text: str) -> list[str]:
     return [w.lower().strip("'’-") for w in WORD.findall(text)]
+
+
+LEADING_WAKE = re.compile(r"^\W*(?:(?:hey|ok|okay|oi|olá|ola)\W+)?(?:free\s*-?\s*fall|freefall)\b[\s.,!?:;…-]*", re.I)
+
+
+def strip_wake(text: str) -> str:
+    """The request without a leading "Freefall," ("Hey Freefall. Quit
+    Calculator." -> "Quit Calculator."): instant commands and the planner
+    get the request alone."""
+    return LEADING_WAKE.sub("", text.strip(), count=1).strip()
 
 
 def rule(text: str) -> Verdict | None:

@@ -548,7 +548,13 @@ public final class ClientSession {
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true {
+                    voice.flush()
+                    stopSpeaking()  // the user talked over Freefall: silence it at once
+                }
+                // A new hands-free request: frames and commands flow again
+                // after a stop, as they do when the user presses to talk.
+                if a.addressed == true { resumeInput() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -597,10 +603,17 @@ public final class ClientSession {
         return Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
     }
 
+    /// True while a cloud Live model is talking with its own voice. Local
+    /// Live has no voice of its own: Freefall's voice speaks for it.
+    var liveSpeaksItself: Bool {
+        guard let l = live else { return false }
+        return !LiveProviders.isLocal(l.provider ?? "")
+    }
+
     /// A `say` line: the bubble, and the voice unless Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if live == nil, !stopped { speaker?.speak(text) }
+        if !liveSpeaksItself, !stopped { speaker?.speak(text) }
         events.say(text)
     }
 

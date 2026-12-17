@@ -8,14 +8,15 @@ import pytest
 
 from freefall.audio import stt as stt_mod
 from freefall.audio.stt import OpenAITranscription, make_stt
-from freefall.cli import LOCAL_STT, local_stt_note, serve_notes
+from freefall.cli import LOCAL_STT, OLLAMA_STT, local_stt_note, serve_notes
 from freefall.commands import NORM1000, PIXELS, model_space
 from freefall.config import Config
 from freefall.providers import get_provider
 
 
 def _clear_keys(monkeypatch):
-    for name in ("OPENAI_API_KEY", "OPENAI_COMPATIBLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for name in ("OPENAI_API_KEY", "OPENAI_COMPATIBLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+                 "FREEFALL_OPENAI_COMPATIBLE_BASE_URL"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -64,8 +65,19 @@ def test_local_planner_gets_local_voice_without_an_openai_key(monkeypatch):
     _clear_keys(monkeypatch)
     cfg = Config(provider="ollama:qwen3-vl:8b", decider="local")
     notes = serve_notes(cfg)
-    assert cfg.stt == LOCAL_STT
+    assert cfg.stt == OLLAMA_STT  # no Whisper server set up: the planner's Ollama
     assert any("gemma4:e2b" in n for n in notes)
+
+
+def test_local_planner_prefers_whisper_when_its_server_is_set_up(monkeypatch):
+    """Mac sound test: gemma4:e2b heard "Freefall, quit Calculator" as "three
+    four could calculator"; Whisper through mlx-audio heard it right."""
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:8091/v1")
+    cfg = Config(provider="ollama:qwen3-vl:8b", decider="local")
+    notes = serve_notes(cfg)
+    assert cfg.stt == LOCAL_STT == "openai-compatible:mlx-community/whisper-large-v3-turbo-asr-fp16"
+    assert any("Whisper" in n and "mlx_audio.server" in n for n in notes)
 
 
 def test_local_voice_fallback_leaves_working_setups_alone(monkeypatch):
