@@ -1,5 +1,6 @@
 import FreefallClient
 import FreefallCore
+import CoreGraphics
 import SwiftUI
 
 /// Menu-bar popover: ask, pick a mode, watch the steps. Width 360.
@@ -141,6 +142,12 @@ struct PopoverView: View {
                 Text("Live").font(T.label).foregroundStyle(P.ink)
                 Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
+                if !CGPreflightScreenCaptureAccess() {
+                    // An ad-hoc rebuild keeps the old grant listed but macOS
+                    // refuses it: removing and adding it again fixes that.
+                    Text("Screen Recording is off. If Freefall is already listed in Settings, remove it with − and add it again.")
+                        .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0); state.liveByDefault = $0 }))

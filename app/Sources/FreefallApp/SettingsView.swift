@@ -255,6 +255,10 @@ struct SettingsView: View {
                 permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
+                if !CGPreflightScreenCaptureAccess() {
+                    Text("If Freefall is already listed and switched on, remove it with − and add it again: macOS ties the permission to one build of the app.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
                 permissionRow("Accessibility", AXIsProcessTrusted()) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }

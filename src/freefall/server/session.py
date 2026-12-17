@@ -1118,7 +1118,7 @@ class Session:
         return self.addressee
 
     NO_SCREEN = ("I can't see your screen. Turn on Screen Recording for Freefall in System Settings, "
-                 "Privacy and Security, then try again.")
+                 "Privacy and Security. If it is already on, remove Freefall from the list and add it again.")
 
     async def no_screen(self):
         await self.emit("say", text=self.NO_SCREEN)
