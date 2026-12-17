@@ -33,6 +33,7 @@ from ..live.addressee import strip_wake
 from ..live.addressee import words as addressee_words
 from ..providers import get_provider
 from ..redact import redact
+from ..safety import speech
 from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
 from ..tasks import TaskStore
 from ..elements import ElementStore
@@ -253,6 +254,7 @@ class Session:
             # The verbs only: typed text and targets stay out of the log.
             verbs = [str(c.get("line") or "?").split(" ", 1)[0] for c in data.get("cmds") or [] if isinstance(c, dict)]
             live_log.info("task %s: sent %s", self.current, " ".join(verbs[:12]) or "nothing")
+        data = self.checked_words(kind, data)
         if kind == "say" and isinstance(data.get("text"), str):
             self.said = (self.said + [(self.clock.now(), data["text"])])[-6:]
         request_t = getattr(self, "request_t", None)
@@ -279,6 +281,28 @@ class Session:
                     allow_nan=False,
                 )
             )
+
+    def checked_words(self, kind, data):
+        """What Freefall is about to say or show, checked before it leaves
+        (safety/speech.py): keys, passwords and card numbers are hidden and
+        orders copied from the screen are not repeated. Only the reasons are
+        logged, never the words."""
+        if kind == "say" and isinstance(data.get("text"), str):
+            c = speech.check(data["text"])
+            if c.changed:
+                live_log.info("speech check: changed a spoken line (%s)", ", ".join(sorted(set(c.reasons))))
+                data = {**data, "text": c.text}
+        elif kind == "ink.draw" and isinstance(data.get("params"), dict) and isinstance(data["params"].get("text"), str):
+            c = speech.check(data["params"]["text"])
+            if c.changed:
+                live_log.info("speech check: changed a callout (%s)", ", ".join(sorted(set(c.reasons))))
+                data = {**data, "params": {**data["params"], "text": c.text}}
+        elif kind == "task.updated" and isinstance(data.get("notes"), list):
+            notes = [speech.check(n).text if isinstance(n, str) else n for n in data["notes"]]
+            if notes != data["notes"]:
+                live_log.info("speech check: changed a task note")
+                data = {**data, "notes": notes}
+        return data
 
     async def emit_media(self, kind, payload):
         """Binary frame to the client (kind 3 = agent voice, PCM16 24 kHz)."""
