@@ -5,30 +5,44 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-// Freefall: menu-bar app. The Drop lives on screen; this shell is the quiet
-// utility around it (popover, onboarding, settings, history).
+// Freefall: a regular Mac app with a Dock icon and one main window (status,
+// Live, the current task and its steps). The Drop lives on screen; this shell
+// is the utility around it (main window, onboarding, settings, history).
+// Closing the window keeps Freefall running so the talk shortcut still works;
+// clicking the Dock icon brings the window back.
 //
 //   Freefall.app                      normal launch
 //   FreefallApp --shot popover|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
 //                                     render one window with sample data for screenshots
 //                                     (no brain connection, no microphone, no prompts)
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     let state = AppState.shared
-    var statusItem: NSStatusItem?
-    let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
     private var indicatorObserver: AnyCancellable?
+    private var taskObserver: AnyCancellable?
+    private var activationObserver: NSObjectProtocol?
+    /// The app that was in front before Freefall's window, so a task asked for
+    /// from the window can hand the keyboard back to it.
+    private var lastOtherApp: NSRunningApplication?
 
-    /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
-    /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
-    /// nothing sends them to the focused field, so a key could not be pasted.
+    /// The app's menus. The Edit menu's key equivalents are also how AppKit sends
+    /// Cmd+V, Cmd+C, Cmd+A and Cmd+Z to the focused field.
     func installMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About Freefall", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         if let update = Updater.shared.menuItem() { appMenu.addItem(update) }
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Freefall", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let others = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        others.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
@@ -43,25 +57,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
+        let windowItem = NSMenuItem()
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Freefall", action: #selector(openMain), keyEquivalent: "0").target = self
+        window.addItem(withTitle: "History", action: #selector(openHistory), keyEquivalent: "y").target = self
+        window.addItem(.separator())
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = window
+        main.addItem(windowItem)
+        NSApp.windowsMenu = window
         NSApp.mainMenu = main
     }
+
+    @objc func openMain() { show("main") }
+    @objc func openSettings() { show("settings") }
+    @objc func openHistory() { show("history") }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         installMenu()
         Updater.shared.start()
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = StatusIcon.image(running: false)
-        item.button?.target = self
-        item.button?.action = #selector(togglePopover)
-        item.button?.setAccessibilityLabel("Freefall")
-        item.button?.toolTip = "Freefall: hold \(Freefall.talkShortcut) to talk"
-        statusItem = item
-
-        popover.behavior = .transient
-        popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: PopoverView(
-            state: state, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") }))
-
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
@@ -71,6 +86,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
             }
+        if let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            lastOtherApp = f
+        }
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  a.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+            self?.lastOtherApp = a
+        }
+        // A task started from the window must not type or click into Freefall:
+        // give the front back to the app the user was in, and keep the window open
+        // behind it so the steps stay visible.
+        taskObserver = state.$tasks.map { tasks in tasks.first { t in t.state == "active" }?.id }.removeDuplicates().dropFirst().sink { [weak self] id in
+            guard id != nil, NSApp.isActive, let other = self?.lastOtherApp, !other.isTerminated else { return }
+            DispatchQueue.main.async { other.activate() }
+        }
         state.showDisclosure = { [weak self] in
             guard let self, self.windows["onboarding"]?.isVisible != true else { return }
             self.show("disclosure")
@@ -79,63 +110,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
-        if !state.onboarded { show("onboarding") } else { state.connect() }
+        if !state.onboarded { show("onboarding") } else { show("main"); state.connect() }
     }
+
+    /// Clicking the Dock icon with no window open brings the main window back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { show(state.onboarded ? "main" : "onboarding") }
+        return true
+    }
+
+    /// Closing the window keeps Freefall running: the talk shortcut and Live keep working.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ n: Notification) {
         state.session?.close()
         state.brain.stop()  // only stops a brain this app started
     }
 
-    /// "Screen → OpenAI" next to the icon while frames stream, with the full
-    /// sentence as tooltip and accessibility label; the bare icon otherwise.
+    /// What goes where ("Screen → OpenAI") under the main window's title while
+    /// connected, and a dot on the Dock icon while a task or the microphone runs.
     func refreshIndicator() {
-        guard let item = statusItem, let b = item.button else { return }
-        let activity = state.menuBarActivity
-        b.image = StatusIcon.image(running: activity.isActive)
-        let label = activity.displayLabel
-        let word = label == .idle ? "" : ", \(label.word)"
-        if state.status == .connected {
-            item.length = NSStatusItem.variableLength
-            b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Hold \(Freefall.talkShortcut) to talk."
-            b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
-        } else {
-            item.length = NSStatusItem.squareLength
-            b.title = ""
-            b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: hold \(Freefall.talkShortcut) to talk. Not sending anything."
-            b.setAccessibilityLabel("Freefall\(word)")
-        }
-    }
-
-    @objc func togglePopover() {
-        guard let b = statusItem?.button else { return }
-        if popover.isShown { popover.performClose(nil) } else { popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY) }
+        let active = state.menuBarActivity.isActive
+        NSApp.dockTile.badgeLabel = active ? "●" : nil
+        windows["main"]?.subtitle = state.status == .connected ? state.menuBarTitle : ""
     }
 
     func show(_ name: String) {
-        popover.performClose(nil)
         if let w = windows[name] {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let w = AppWindows.make(name, state: state) { [weak self] in
+        let w = AppWindows.make(name, state: state, onboardingDone: { [weak self] in
             self?.windows[name]?.close()
+            if name == "onboarding" { self?.show("main") }
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
-        }
+        }, openSettings: { [weak self] in self?.show("settings") }, openHistory: { [weak self] in self?.show("history") })
         w.isReleasedWhenClosed = false
-        w.center()
+        if name == "main" {
+            w.setFrameAutosaveName("FreefallMain")
+            if !w.setFrameUsingName("FreefallMain") { w.center() }
+        } else {
+            w.center()
+        }
         windows[name] = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if name == "main" { refreshIndicator() }
     }
 }
 
 enum AppWindows {
-    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {}) -> NSWindow {
+    static func make(_ name: String, state: AppState, onboardingDone: @escaping () -> Void = {},
+                     openSettings: @escaping () -> Void = {}, openHistory: @escaping () -> Void = {}) -> NSWindow {
         let view: AnyView
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
         var title = "Freefall"
@@ -154,6 +181,10 @@ enum AppWindows {
         case "disclosure":
             view = AnyView(DisclosureView(state: state, done: onboardingDone))
             title = "What Freefall sends"
+        case "main":
+            view = AnyView(PopoverView(state: state, inWindow: true, openSettings: openSettings, openHistory: openHistory)
+                .background(P.surface))
+            style.insert(.resizable)
         default:
             view = AnyView(PopoverView(state: state).background(.regularMaterial))
         }
@@ -171,33 +202,6 @@ enum AppWindows {
             w.titlebarAppearsTransparent = true
         }
         return w
-    }
-}
-
-/// Menu-bar icon: template outline, with an orange dot during tasks or microphone capture.
-enum StatusIcon {
-    static func image(running: Bool) -> NSImage {
-        let size = NSSize(width: 18, height: 18)
-        let img = NSImage(size: size, flipped: true) { _ in
-            let k: CGFloat = 14 / 28
-            let p = NSBezierPath()
-            func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: 2 + x * k, y: 2 + y * k) }
-            p.move(to: pt(3, 3))
-            p.line(to: pt(18.43, 7.34))
-            p.appendArc(withCenter: pt(16, 16), radius: 9 * k, startAngle: atan2(7.34 - 16, 18.43 - 16) * 180 / .pi,
-                        endAngle: atan2(18.43 - 16, 7.34 - 16) * 180 / .pi, clockwise: false)
-            p.close()
-            p.lineWidth = 1.4
-            NSColor.black.setStroke()
-            p.stroke()
-            if running {
-                NSColor(srgbRed: 1, green: 0.384, blue: 0.2, alpha: 1).setFill()
-                NSBezierPath(ovalIn: NSRect(x: 13, y: 13, width: 4, height: 4)).fill()
-            }
-            return true
-        }
-        img.isTemplate = !running
-        return img
     }
 }
 
@@ -238,6 +242,6 @@ if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
 } else {
     let delegate = AppDelegate()
     app.delegate = delegate
-    app.setActivationPolicy(.accessory)
+    app.setActivationPolicy(.regular)  // Dock icon and menu bar menus, like any Mac app
     withExtendedLifetime(delegate) { app.run() }
 }
