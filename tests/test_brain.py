@@ -471,3 +471,27 @@ def test_a_turn_that_repeats_the_last_one_ends_the_task():
     result = asyncio.run(brain.run("type 12 plus 30"))
     assert result.status == "runaway" and "same actions" in result.error
     assert len(provider.calls) == 2 and len(clicks(backend)) == 2
+
+
+def test_a_retry_after_a_failed_step_is_not_a_runaway():
+    """Mac test: open Safari + a click refused as stale, then the same two
+    again, ended the task as "runaway" after three actions."""
+    from freefall.act.executor import ExecResult
+
+    batch = 'open "Safari"\nclick 10 10\n'
+    brain, provider, backend, _ = make([batch] * 3 + ['done "x"\n'], decider=FakeDecider({"risk": 0, "step_done": 0.1}),
+                                       max_turns=6, dry_run=False, app_response_timeout_s=0.01,
+                                       early_done_threshold=None)
+    real = brain.executor.execute
+    failed = []
+
+    async def execute(cmd, frame):
+        if cmd.verb == "click" and not failed:
+            failed.append(cmd)
+            return ExecResult(cmd, error="stale_target")
+        return await real(cmd, frame)
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("search the web in Safari"))
+    # Turn 2 retries the failed click; turn 3 repeats a turn that worked: that one ends it.
+    assert result.status == "runaway" and len(provider.calls) == 3
