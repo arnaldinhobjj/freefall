@@ -497,12 +497,13 @@ class LiveAgent:
             return {"ok": False, "error": "this session cannot take spoken requests"}
         return await hear(text)
 
-    async def tool_hear_partial(self, text: str = "") -> dict:
-        """Local Live mode only: the words of a sentence still being spoken."""
+    async def tool_hear_partial(self, text: str = "", utt: int | None = None) -> dict:
+        """Local Live mode only: the words of a sentence still being spoken
+        (`utt` numbers the sentence, so its partials can be told apart)."""
         hear = getattr(self.s, "hear_partial", None)
         if hear is None:
             return {"ok": False, "error": "this session cannot start on partial speech"}
-        return await hear(text)
+        return await hear(text, utt=utt)
 
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])

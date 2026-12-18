@@ -593,7 +593,7 @@ class Session:
             vendor = split_spec(rest)[0]
         return bool(self.cfg.api_key(vendor)) or vendor == "fake" or vendor in self.KEYLESS_DECIDERS
 
-    async def hear_partial(self, text):
+    async def hear_partial(self, text, utt=None):
         """Local Live mode: the words of a sentence the user is still saying.
         Start on them when they name Freefall (or answer its question), are
         not an instant command, and the decider calls them a complete
@@ -602,6 +602,15 @@ class Session:
         read-back waits."""
         text = (text or "").strip()
         finals = self.finals_heard
+        from ..live.addressee import WAKE
+
+        # Speech-to-text can drop the name from one partial and keep it in
+        # another (Mac test: "not named" on a sentence that began with
+        # "Freefall"): once a partial of this sentence named Freefall, the
+        # rest of its partials count as named too.
+        if utt is not None and WAKE.search(text):
+            self.named_utt = utt
+        named = bool(WAKE.search(text)) or (utt is not None and utt == getattr(self, "named_utt", None))
 
         def skip(why):
             live_log.info("live partial: not started (%s)", why)
@@ -612,9 +621,7 @@ class Session:
         if (self.job and not self.job.done()) or self.readback is not None or self.early_brain is not None \
                 or self.guard_tripped():
             return skip("busy")
-        from ..live.addressee import WAKE
-
-        if not (WAKE.search(text) or self.awaiting_reply()) or self.echo_of_said(text):
+        if not (named or self.awaiting_reply()) or self.echo_of_said(text):
             return skip("not named")
         request = strip_wake(text) or text
         if name_only(text) or len(request.split()) < 3:

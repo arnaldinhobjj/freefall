@@ -245,3 +245,26 @@ def test_added_words():
         ("and print it", True)
     assert added_words("open Mail", "open Mail") == ("", True)
     assert added_words("open Mail and find the invoice", "open Messages and text Ana")[1] is False
+
+
+def test_a_partial_that_lost_the_name_counts_once_the_sentence_named_freefall(monkeypatch):
+    """Mac test: speech-to-text dropped "Freefall" from one partial of a
+    sentence that began with it ("not named")."""
+    async def run():
+        s, started = hands_free(monkeypatch)
+        assert (await s.hear_partial("Freefall, open", utt=4))["why"] == "short"
+        r = await s.hear_partial("open Mail and find the invoice", utt=4)
+        assert r["started"] and started[0][0] == "open Mail and find the invoice"
+
+    asyncio.run(run())
+
+
+def test_a_name_in_another_sentence_does_not_count(monkeypatch):
+    async def run():
+        s, started = hands_free(monkeypatch)
+        await s.hear_partial("Freefall, open", utt=4)
+        assert (await s.hear_partial("open Mail and find the invoice", utt=5))["why"] == "not named"
+        assert (await s.hear_partial("open Mail and find the invoice"))["why"] == "not named"  # no sentence number
+        assert not started
+
+    asyncio.run(run())

@@ -125,7 +125,7 @@ class LocalLiveBackend:
             return
         self.partials += 1
         await self.q.put(LiveEvent("tool_call", call_id=f"partial_{utt}_{self.partials}", name="hear_partial",
-                                   args={"text": text}))
+                                   args={"text": text, "utt": utt}))
 
     async def _transcribe_loop(self) -> None:
         """One utterance at a time, in the order spoken."""
