@@ -586,9 +586,11 @@ class Session:
             return False
         if not (self.permissions == "full_access" or self.mode in ("dry-run", "guide")):
             return False
-        vendor, _ = split_spec(self.cfg.decider or "")
-        if vendor in ("", "local"):
+        vendor, rest = split_spec(self.cfg.decider or "")
+        if vendor in ("", "local", "heuristic", "none"):
             return False
+        if vendor == "structured":  # structured:ollama:qwen3 needs what ollama needs
+            vendor = split_spec(rest)[0]
         return bool(self.cfg.api_key(vendor)) or vendor == "fake" or vendor in self.KEYLESS_DECIDERS
 
     async def hear_partial(self, text):
@@ -1296,7 +1298,16 @@ class Session:
             except Exception:
                 grounder = None
         ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
+        try:
+            decider = get_decider(cfg.decider, cfg)
+        except Exception as exc:
+            # A decider this build cannot make must not keep Live off with
+            # nothing in the log: say so, and judge with the offline rules.
+            live_log.warning("live: decider %r unusable (%s); using the offline rules", cfg.decider,
+                             type(exc).__name__)
+            await self.emit("error", code="decider",
+                            message=f"The decider “{str(cfg.decider)[:80]}” can't be used: {str(exc)[:120]}"[:300])
+            decider = get_decider("local", cfg)
         resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider,
                             changed_seq=lambda: self.ring.last_changed_seq)
         agent = LiveAgent(self, backend, resolver, decider, video=getattr(cfg, "live_video", "continuous"))

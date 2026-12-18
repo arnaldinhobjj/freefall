@@ -8,13 +8,15 @@ Specs:
   jev[:<model>]                  TypeSafe Jev (optional)
   jev:openrouter:<model>         Jev through OpenRouter's Decisions API,
                                  e.g. jev:openrouter:typesafe/jev-1.14
+  ollama:<model> (or any other provider spec that is not a decider name)
+                                 shorthand for structured:ollama:<model>
 """
 from __future__ import annotations
 
 import importlib
 
 from ..config import Config, split_spec
-from ..providers import instantiate
+from ..providers import VENDORS, instantiate
 from .base import Answer, Decider, Question
 
 __all__ = ["get_decider", "Answer", "Decider", "Question", "DECIDERS"]
@@ -37,6 +39,10 @@ def get_decider(spec: str, config: Config | None = None) -> Decider:
     config = config or Config()
     kind, rest = split_spec(spec)
     mod_name = DECIDERS.get(kind)
+    if mod_name is None and kind in VENDORS:
+        # "ollama:qwen3" means that model answering in JSON, as
+        # structured:ollama:qwen3 does (Mac test: Live never started).
+        mod_name, rest = "structured", spec
     if mod_name is None:
         raise ValueError(f"unknown decider {kind!r}; known: {', '.join(sorted(DECIDERS))}")
     try:

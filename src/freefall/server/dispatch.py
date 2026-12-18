@@ -1,6 +1,7 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
 import asyncio
+import logging
 import math
 import uuid
 from io import BytesIO
@@ -64,6 +65,8 @@ async def changed_after_seq(ring, seq, timeout):
     """A changed frame newer than frame `seq`, or None after `timeout` s."""
     return await ring.wait_for(lambda f: f.changed and f.seq > seq, timeout)
 
+
+ack_log = logging.getLogger("freefall.live")
 
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
@@ -275,9 +278,13 @@ class WireSink(Executor):
         info = {"tier": via or "client", "latency_ms": latency_ms}
         if not reply or reply.get("ok") is not True:
             error = (reply or {}).get("error") or "no acknowledgement"
+            ack_log.info("task %s: %s via %s failed: %s (%.0f ms)", s.current, cmd.verb, via or "client",
+                         str(error).split(":")[0][:60], latency_ms)
             self.count("error", via=via, error=error)
             return ExecResult(cmd, error=error, exec=dict(info, outcome="error", verified=False))
         outcome, error = await self.verify(cmd, item, reply, via, sent, frame)
+        # The verb and how the client acted, never the typed text or target.
+        ack_log.info("task %s: %s via %s -> %s (%.0f ms)", s.current, cmd.verb, via or "client", outcome, latency_ms)
         self.count(outcome, via=via, error=error)
         info.update(outcome=outcome, verified=(True if outcome in ("ok", "retried_ok") and self.verifies(via) else
                                                False if outcome in ("no_change", "error") else None))
