@@ -601,3 +601,42 @@ def test_stop_while_freefall_talks_is_not_an_echo():
         s.start.assert_not_awaited()
 
     asyncio.run(run())
+
+
+def test_a_provider_spec_works_as_a_decider():
+    """Mac test: decider = "ollama:<model>" kept Live off with nothing in the
+    log, because only structured:ollama:<model> was a known decider."""
+    from freefall.decide import get_decider
+
+    d = get_decider("ollama:qwen3", Config())
+    assert d.name.startswith("structured:")
+    assert get_decider("local", Config()).__class__.__name__ != d.__class__.__name__
+    with pytest.raises(ValueError):
+        get_decider("nonsense:x", Config())
+
+
+@pytest.mark.parametrize("decider", ["ollama:qwen3", "structured:ollama:qwen3", "lmstudio:x"])
+def test_a_local_model_decider_allows_the_early_start(decider):
+    s = hands_free_session("yes")
+    s.cfg.decider = decider
+    s.live = object()
+    s.permissions = "full_access"
+    assert s.live_early_start_allowed()
+
+
+def test_an_unusable_decider_never_keeps_live_off(caplog):
+    async def run():
+        s = hands_free_session("no")
+        s.cfg.stt = "fake:x"
+        s.cfg.decider = "nonsense:model"
+        await s.live_start("local")
+        on = s.live is not None
+        await s.live_stop()
+        return s, on
+
+    caplog.set_level("INFO", logger="freefall.live")
+    s, on = asyncio.run(run())
+    assert on
+    text = "\n".join(r.getMessage() for r in caplog.records if r.name == "freefall.live")
+    assert "decider 'nonsense:model' unusable" in text and "live started" in text
+    assert any(c.args[0] == "error" and c.kwargs.get("code") == "decider" for c in s.emit.await_args_list)
