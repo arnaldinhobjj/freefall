@@ -405,6 +405,18 @@ public final class Executor {
         return nil
     }
 
+    /// The field took the text but reads back something else (a web search
+    /// box that reformats it, or reports it late): count it as typed. Trying
+    /// the next way as well typed it twice on the Mac ("weather in
+    /// Lisbonweather in Lisbon"); the model sees the screen and can fix it.
+    func changedAnyway(before: String, field: AXTextField, via: String, at t: Double, planned: [OSEvent]) -> ExecOutcome? {
+        let now = field.readValue() ?? ""
+        guard Self.normalizeAXText(now) != Self.normalizeAXText(before) else { return nil }
+        var obs = field.summary()
+        obs["value"] = now
+        return ExecOutcome(ok: true, via: via, postedAt: t, observed: obs, planned: planned)
+    }
+
     /// Insert text into the focused text element of the app.
     func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
         let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
@@ -426,6 +438,7 @@ public final class Executor {
                 obs["value"] = after
                 return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
             }
+            if let out = changedAnyway(before: before, field: field, via: "ax-insert", at: t, planned: planned) { return out }
         }
         // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
         // fields report `"\n"` as their empty-block sentinel; drop it so we do
@@ -440,6 +453,7 @@ public final class Executor {
                 obs["value"] = after
                 return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: obs, planned: planned)
             }
+            if let out = changedAnyway(before: before, field: field, via: "ax-value", at: clock.now(), planned: planned) { return out }
         }
         return nil
     }

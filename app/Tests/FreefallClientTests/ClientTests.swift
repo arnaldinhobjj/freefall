@@ -794,19 +794,39 @@ import Testing
         #expect(noopSets == 2)
     }
 
+    @Test func axTypeNeverTypesTwiceWhenAWebFieldReformatsTheText() {
+        // Mac test: a site search box took the inserted text but read back
+        // something else, so the value was set as well and the text doubled.
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+        var value = ""
+        var sets: [String] = []
+        let field = Executor.AXTextField(
+            readValue: { value },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { attr, v in sets.append(attr); value = v.lowercased() + " "; return true }
+        )
+        let out = ex.axType("Weather in Lisbon", field: field, planned: [])
+        #expect(out?.ok == true && out?.via == "ax-insert")
+        #expect(sets == [kAXSelectedTextAttribute])  // never a second insert
+    }
+
     @Test func axTypeRequiresCountIncreaseWhenAppendingDuplicateTextViaAXValue() {
         let ex = Executor(mode: .background, poster: RecordingPoster())
         ex.axTypeSettleTimeout = 0.02
         ex.axTypeSleep = { _ in }
 
-        // Field already contains "hello"; if AXValue stays "hello!" without adding a second "hello", do not falsely accept.
+        // Field already contains "hello"; AXValue becomes "hello!" without a second "hello". The field
+        // changed, so typing it again with key events would double it: report what the field now reads.
         var changed = false
         let field = Executor.AXTextField(
             readValue: { changed ? "hello!" : "hello" },
             isSettable: { $0 == kAXValueAttribute },
             set: { _, _ in changed = true; return true }
         )
-        #expect(ex.axType("hello", field: field, planned: []) == nil)
+        let changedOut = ex.axType("hello", field: field, planned: [])
+        #expect(changedOut?.ok == true && changedOut?.observed["value"] == "hello!")
 
         // When it truly appends a second "hello", accept it.
         var appended = false
