@@ -794,6 +794,29 @@ import Testing
         #expect(noopSets == 2)
     }
 
+    @Test func typingRightAfterClickingIntoAnAddressBarReplacesIt() {
+        // Mac test: Safari's address bar got the old URL plus the new text.
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+        var value = "https://mail.google.com/"
+        var sets: [(String, String)] = []
+        let field = Executor.AXTextField(
+            readValue: { value },
+            isSettable: { $0 == kAXSelectedTextAttribute || $0 == kAXValueAttribute },
+            set: { attr, v in sets.append((attr, v)); value = attr == kAXValueAttribute ? v : value + v; return true }
+        )
+        let out = ex.axType("weather in Lisbon", field: field, planned: [], replace: true)
+        #expect(out?.ok == true && out?.via == "ax-replace" && value == "weather in Lisbon")
+        #expect(sets.count == 1 && sets[0].0 == kAXValueAttribute)
+        // Already holding exactly that: nothing is set again.
+        #expect(ex.axType("weather in Lisbon", field: field, planned: [], replace: true)?.via == "ax-replace")
+        #expect(sets.count == 1)
+        // Without the click (replace false) typing still inserts at the caret.
+        let out2 = ex.axType(" today", field: field, planned: [])
+        #expect(out2?.via == "ax-insert" && value == "weather in Lisbon today")
+    }
+
     @Test func axTypeNeverTypesTwiceWhenAWebFieldReformatsTheText() {
         // Mac test: a site search box took the inserted text but read back
         // something else, so the value was set as well and the text doubled.
