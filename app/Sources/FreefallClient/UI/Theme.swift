@@ -94,6 +94,8 @@ public enum Theme {
         public static let tip = CGPoint(x: 3, y: 3)
         public static let tipToCenter = CGSize(width: 13, height: 13)
         public static let restOffset = CGSize(width: 24, height: 20)
+        /// How far below the top of the main display the pointer waits at first.
+        public static let homeDrop = 96.0
         public static let breathPeriod: Double = 3.6
         public static func flightDuration(_ d: CGFloat, speed: PointerSpeed = .current) -> Double {
             min(max(Double(d) / 900, 0.55), 1.2) * speed.scale
