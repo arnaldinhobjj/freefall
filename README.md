@@ -235,7 +235,7 @@ In every mode, **Esc twice** within one second stops everything. Actions that ne
 The companion shows what Freefall is doing at a glance:
 
 <p align="center">
-  <img src="assets/freefall-app-states-dark.png" alt="The Freefall companion in seven states: Idle follows your cursor, Listening shows rings that follow your voice, Thinking shimmers, Working flies and leaves a trail, Paused is amber and still, Error shakes once with a plain message, Done has landed and verified.">
+  <img src="assets/freefall-app-states-dark.png" alt="The Freefall companion in seven states: Idle waits on its own away from your cursor, Listening shows rings that follow your voice, Thinking shimmers, Working flies and leaves a trail, Paused is amber and still, Error shakes once with a plain message, Done has landed and verified.">
 </p>
 
 Background mode is tested end to end against `FixtureApp`, a small test app in the package: Freefall typed into its search field and pressed Search, the result label read back "Results for Jev" through Accessibility, and the frontmost app stayed the same.

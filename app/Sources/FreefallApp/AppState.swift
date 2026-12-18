@@ -125,7 +125,7 @@ final class AppState: ObservableObject {
     @Published var permissions: PermissionMode { didSet { defaults.set(permissions.rawValue, forKey: "permissions"); captureChanged(oldValue != permissions) } }
     @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
-    @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
+    @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "buddyFollowsCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     /// Zero retention: no history on disk, and the brain writes no prompts
@@ -244,7 +244,8 @@ final class AppState: ObservableObject {
         permissions = PermissionMode(rawValue: d.string(forKey: "permissions") ?? "") ?? .fullAccess
         countdown = d.object(forKey: "countdown") as? Int ?? 3
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
-        followCursor = d.object(forKey: "followCursor") as? Bool ?? true
+        // A new key: the old one defaulted to on, so every install starts independent.
+        followCursor = d.object(forKey: "buddyFollowsCursor") as? Bool ?? false
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         zeroRetention = d.bool(forKey: HistoryStore.zeroRetentionKey)
