@@ -70,6 +70,10 @@ public final class Executor {
     public private(set) var postedCount = 0
     /// Element focused by the last background click, used by `type`.
     var lastFocused: AXNode?
+    /// A one-line field Freefall itself just clicked into (Background): the
+    /// next `type` replaces what it holds, as a real click in an address bar
+    /// selects it all. Mac test: the old URL plus the new text went to Google.
+    var replaceOnType: AXNode?
     /// Drive mode with a target app refuses clicks that would land on another
     /// app's window. Sessions set this from the capture mode: on in Private
     /// mode, off when the whole screen is shared (the agent may act on any window).
@@ -261,6 +265,7 @@ public final class Executor {
 
     func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
+        if case .type = cmd {} else { replaceOnType = nil }  // only the very next step replaces
 
         switch cmd {
         case .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
@@ -319,6 +324,7 @@ public final class Executor {
                 let t = clock.now()
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
                 lastFocused = n
+                replaceOnType = AXNode.singleLineRoles.contains(n.role) ? n : nil
                 var obs = n.summary
                 obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
                 return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
@@ -421,13 +427,29 @@ public final class Executor {
     func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
         let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
         guard let node = candidates.first else { return nil }
-        return axType(text, field: AXTextField(node), planned: planned)
+        let replace = replaceOnType.map { CFEqual($0.element, node.element) } ?? false
+        replaceOnType = nil
+        return axType(text, field: AXTextField(node), planned: planned, replace: replace)
     }
 
-    func axType(_ text: String, field: AXTextField, planned: [OSEvent]) -> ExecOutcome? {
+    func axType(_ text: String, field: AXTextField, planned: [OSEvent], replace: Bool = false) -> ExecOutcome? {
         guard !text.isEmpty else { return nil }
         let before = field.readValue() ?? ""
         let t = clock.now()
+        // 0) Right after Freefall's own click into a one-line field: replace it.
+        if replace, !field.isSecure, !before.isEmpty, field.isSettable(kAXValueAttribute) {
+            if Self.normalizeAXText(before) == Self.normalizeAXText(text) {
+                return ExecOutcome(ok: true, via: "ax-replace", postedAt: t, observed: field.summary(), planned: planned)
+            }
+            if field.set(kAXValueAttribute, text) {
+                if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: false) {
+                    var obs = field.summary()
+                    obs["value"] = after
+                    return ExecOutcome(ok: true, via: "ax-replace", postedAt: t, observed: obs, planned: planned)
+                }
+                if let out = changedAnyway(before: before, field: field, via: "ax-replace", at: t, planned: planned) { return out }
+            }
+        }
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
             if field.isSecure {

@@ -122,6 +122,10 @@ class LocalLiveBackend:
         # Too late: the sentence ended (its final transcript is on the way)
         # or another one began.
         if not text or utt != self.utt or self.ended >= utt or self.closed:
+            if text and not self.closed:
+                # Speech-to-text was slower than the sentence: say so, or the
+                # log shows no partial at all (Mac test with a busy GPU).
+                log.info("live partial: too late (the sentence had ended)")
             return
         self.partials += 1
         await self.q.put(LiveEvent("tool_call", call_id=f"partial_{utt}_{self.partials}", name="hear_partial",

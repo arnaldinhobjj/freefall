@@ -175,6 +175,8 @@ public struct AXNode: CustomStringConvertible {
     }
 
     public static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
+    /// One-line text roles: a click into one selects its text in most apps.
+    public static let singleLineRoles: Set<String> = ["AXTextField", "AXSearchField", "AXComboBox"]
     public static let pressRoles: Set<String> = [
         "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton",
         "AXLink", "AXDisclosureTriangle", "AXMenuBarItem", "AXTab",
