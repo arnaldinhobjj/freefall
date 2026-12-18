@@ -128,6 +128,8 @@ def test_does_not_start_early_when_it_should_not(monkeypatch):
             (dict(), "open Mail and find the invoice", "not named"),  # talk in the room
             (dict(), "Freefall, scroll down", "short"),
             (dict(), "Freefall, scroll down a bit please", "instant"),
+            # Mac test: "make your notes" started the planner before "bigger".
+            (dict(), "Freefall, make your notes", "style"),
             (dict(answers=NOT_YET), "Freefall, open Mail and find the", "incomplete"),
             (dict(permissions="default"), "Freefall, open Mail and find the invoice", "off"),  # read-back first
             (dict(decider="local"), "Freefall, open Mail and find the invoice", "off"),  # no model to judge
