@@ -10,6 +10,8 @@ permission mode, instant commands, then the planner loop.
 
     mic PCM -> EnergyVAD -> stt.transcribe -> hear(text) -> Session.hear
                                                     addressed? -> start / answer / stop
+             (speaking) -> stt of the words so far -> hear_partial(text)
+                           named and a complete request? -> start early
 
 Screen frames are not streamed anywhere: the planner takes the newest frame
 from the ring when a request starts, as with push to talk.
@@ -39,7 +41,8 @@ class LocalLiveBackend:
     audio_rate = RATE
     prefers_crops = False
 
-    def __init__(self, stt, *, silence_ms: int | None = None, max_utterance_s: float = 30.0):
+    def __init__(self, stt, *, silence_ms: int | None = None, max_utterance_s: float = 30.0,
+                 partial_every_s: float = 0.0):
         self.model = "local"
         self.name = "local"
         self.stt_name = getattr(stt, "name", "")
@@ -54,6 +57,16 @@ class LocalLiveBackend:
         self.calls = 0
         self.dropped = 0
         self.closed = False
+        # While a long sentence is still being spoken: transcribe what was
+        # said so far every partial_every_s seconds and hand it over as a
+        # `hear_partial` call, so the session can start on a request before
+        # the user stops talking (as Skydive does). 0 = off.
+        self.partial_every_s = max(0.0, float(partial_every_s or 0))
+        self.utt = 0  # utterances begun
+        self.ended = 0  # utterances ended
+        self.partials = 0
+        self._partial_at = 0.0  # seconds of the open utterance at its last partial
+        self._partial: asyncio.Task | None = None
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self.worker = asyncio.get_running_loop().create_task(self._transcribe_loop())
@@ -65,8 +78,13 @@ class LocalLiveBackend:
             pcm = resample_pcm16(pcm, rate, RATE)
         for ev in self.vad.feed(pcm):
             if ev.kind == "start":
+                self.utt += 1
+                self._partial_at = 0.0
                 await self.q.put(LiveEvent("activity", active=True))
+            elif ev.kind == "speech":
+                self._maybe_partial(ev.pcm)
             elif ev.kind == "end":
+                self.ended = self.utt
                 await self.q.put(LiveEvent("activity", active=False))
                 # Voiced time, not the cut: the cut also holds the pause
                 # that ended it and the lead-in before it.
@@ -79,6 +97,35 @@ class LocalLiveBackend:
                 except asyncio.QueueFull:
                     self.dropped += 1  # transcription far behind: keep the mic loop moving
                     log.warning("live dropped a sentence: speech-to-text is %d sentences behind", self.utterances.qsize())
+
+    def _maybe_partial(self, pcm: bytes) -> None:
+        """One partial transcription at a time, at most every partial_every_s
+        of audio, from 1.2 s in (a short request needs none)."""
+        if not self.partial_every_s:
+            return
+        secs = len(pcm) / 2 / RATE
+        if secs < 1.2 or secs - self._partial_at < self.partial_every_s:
+            return
+        if self._partial is not None and not self._partial.done():
+            return
+        self._partial_at = secs
+        self._partial = asyncio.get_running_loop().create_task(self._transcribe_partial(pcm, self.utt))
+
+    async def _transcribe_partial(self, pcm: bytes, utt: int) -> None:
+        try:
+            text = (await self.stt.transcribe(pcm, RATE)).strip()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.info("live partial speech-to-text failed: %s", type(exc).__name__)
+            return
+        # Too late: the sentence ended (its final transcript is on the way)
+        # or another one began.
+        if not text or utt != self.utt or self.ended >= utt or self.closed:
+            return
+        self.partials += 1
+        await self.q.put(LiveEvent("tool_call", call_id=f"partial_{utt}_{self.partials}", name="hear_partial",
+                                   args={"text": text}))
 
     async def _transcribe_loop(self) -> None:
         """One utterance at a time, in the order spoken."""
@@ -122,6 +169,9 @@ class LocalLiveBackend:
         if self.closed:
             return
         self.closed = True
+        if self._partial is not None and not self._partial.done():
+            self._partial.cancel()
+            await asyncio.gather(self._partial, return_exceptions=True)
         if self.worker is not None and not self.worker.done():
             self.worker.cancel()
             await asyncio.gather(self.worker, return_exceptions=True)
@@ -134,6 +184,8 @@ def create(model: str, config, silence_ms: int | None = None, stt=None, **kw) ->
         return LocalLiveBackend(stt, silence_ms=silence_ms, **kw)
     if not config.stt:
         raise ValueError("local Live mode needs a speech-to-text model (set stt)")
+    if getattr(config, "start_on_partial", True):
+        kw.setdefault("partial_every_s", float(getattr(config, "partial_every_s", 1.0) or 0))
     backend = LocalLiveBackend(make_stt(config.stt, config), silence_ms=silence_ms, **kw)
     backend.stt_name = config.stt  # the spec, for brain.log
     return backend
