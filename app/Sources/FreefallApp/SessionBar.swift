@@ -226,9 +226,10 @@ final class SessionBarModel: ObservableObject {
 /// A floating panel that takes typing without making Freefall the front app,
 /// so the app you work in stays in front and keeps the keyboard for tasks.
 final class SessionPanel: NSPanel {
-    /// `content` resizes the panel to fit (preferredContentSize). The top edge
-    /// and the horizontal centre stay put, so the bar opens downward from the
-    /// cloud and folds back into it.
+    /// `content` resizes the panel to fit (preferredContentSize). The panel is
+    /// pinned to the top centre of the main screen, just under the menu bar: it
+    /// cannot be dragged, the bar opens downward from the cloud and folds back
+    /// into it, and it moves back when displays change.
     init(content: NSHostingController<some View>) {
         content.sizingOptions = [.preferredContentSize]
         super.init(contentRect: NSRect(origin: .zero, size: content.view.fittingSize),
@@ -237,31 +238,37 @@ final class SessionPanel: NSPanel {
         isFloatingPanel = true
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        isMovableByWindowBackground = true
+        isMovable = false
         hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
         contentViewController = content
-        setFrameAutosaveName("FreefallCloud")
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.setFrame(self.frame, display: true)
+        }
+    }
+
+    /// The top centre of the screen with the menu bar, for a panel of `size`.
+    static func pinnedOrigin(size: NSSize, area: NSRect) -> NSPoint {
+        NSPoint(x: (area.midX - size.width / 2).rounded(), y: (area.maxY - size.height - 8).rounded())
     }
 
     override func setFrame(_ r: NSRect, display: Bool) {
         var r = r
-        if frame.width > 0, r.width != frame.width, r.minX == frame.minX { r.origin.x = frame.midX - r.width / 2 }
-        if frame.height > 0, r.height != frame.height, r.minY == frame.minY { r.origin.y = frame.maxY - r.height }
+        if let area = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame {
+            r.origin = Self.pinnedOrigin(size: r.size, area: area)
+        }
         super.setFrame(r, display: display)
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    /// Top centre of the screen with the pointer, just under the menu bar, the first time.
-    func placeIfNew() {
-        guard !setFrameUsingName("FreefallCloud") else { return }
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-        guard let area = screen?.visibleFrame else { return }
-        setFrameOrigin(NSPoint(x: area.midX - frame.width / 2, y: area.maxY - frame.height - 8))
-    }
+    override func setFrameOrigin(_ p: NSPoint) { setFrame(NSRect(origin: p, size: frame.size), display: true) }
+
+    /// Put the panel at its pinned place (also done on every resize).
+    func pin() { setFrame(frame, display: true) }
 }

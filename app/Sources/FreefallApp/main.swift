@@ -164,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 openSettings: { [weak self] in self?.show("settings") },
                 openHistory: { [weak self] in self?.show("history") }, hide: { [weak self] in self?.barModel.collapsed = true }))
             let panel = SessionPanel(content: host)
-            panel.placeIfNew()
+            panel.pin()
             bar = panel
             // Clicking anywhere else folds the bar back into the cloud.
             resignObserver = NotificationCenter.default.addObserver(
