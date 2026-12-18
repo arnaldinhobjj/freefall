@@ -137,8 +137,24 @@ final class FakeSink: PCMSink {
         #expect(ClientSession.mark(for: .click(x: 1, y: 1, button: .left, count: 1), mapping: m) == nil)
     }
 
+    @Test func companionPointerIsIndependentOfTheUsersMouse() {
+        let b = BuddyModel()
+        #expect(!b.followPointer)
+        let d = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)
+        #expect(BuddyModel.home(d) == CGPoint(x: 720, y: Theme.Buddy.homeDrop))
+        let start = b.pose.tip
+        let t0 = BuddyModel.now
+        for i in 1...30 { b.advance(pointer: CGPoint(x: 10 * i, y: 5 * i), now: t0 + Double(i) / 60) }
+        #expect(b.pose.tip == start)  // the user's mouse moved; Freefall's pointer did not
+        b.fly(to: CGPoint(x: 300, y: 200))
+        b.advance(pointer: .zero, now: BuddyModel.now + 2)
+        b.advance(pointer: CGPoint(x: 900, y: 700), now: BuddyModel.now + 4)
+        #expect(abs(b.pose.tip.x - 300) < 0.5 && abs(b.pose.tip.y - 200) < 0.5)  // waits where it last worked
+    }
+
     @Test func companionLandsHoldsAndInkFades() {
         let b = BuddyModel()
+        b.followPointer = true  // the hold matters only when it would follow
         let target = CGPoint(x: 640, y: 300)
         b.point(to: target, hold: 3)
         let t0 = BuddyModel.now

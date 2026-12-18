@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import FreefallCore
 import QuartzCore
 import SwiftUI
 
@@ -106,7 +107,9 @@ public final class BuddyModel: ObservableObject {
         didSet {}
     }
 
-    public var followPointer = true
+    /// Off by default: Freefall's pointer is its own, like a second person's.
+    /// It stays where it last worked instead of trailing the user's mouse.
+    public var followPointer = false
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
@@ -122,8 +125,13 @@ public final class BuddyModel: ObservableObject {
     var rawLevel: Double = 0
 
     public init() {
-        let p = Displays.pointer
-        pose.tip = CGPoint(x: p.x + Theme.Buddy.restOffset.width, y: p.y + Theme.Buddy.restOffset.height)
+        pose.tip = Self.home(Displays.main)
+    }
+
+    /// Where Freefall's own pointer waits before its first move: just under
+    /// the cloud at the top centre of the main display, away from the user's.
+    public static func home(_ d: DisplayGeometry) -> CGPoint {
+        CGPoint(x: d.x + d.widthPt / 2, y: d.y + Theme.Buddy.homeDrop)
     }
 
     public static var now: Double { CACurrentMediaTime() }

@@ -501,6 +501,32 @@ def test_the_wake_word_is_not_part_of_the_request():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("said", ["Freefall. Freefall.", "Freefall —", "Um, Freefall?", "Hey, free fall!",
+                                  "Freefall. Thank you."])
+def test_the_name_said_alone_never_starts_a_task(said):
+    """Mac test: a bare "Freefall," heard as its own sentence started a
+    planner task that opened things three times."""
+    from freefall.live.addressee import name_only
+
+    assert name_only(said)
+
+    async def run():
+        s = hands_free_session("no")
+        assert (await s.hear(said))["heard"] == "name"
+        s.emit.assert_any_await("say", text="Yes?")
+        s.start.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_a_request_with_the_name_is_not_the_name_alone():
+    from freefall.live.addressee import name_only
+
+    assert not name_only("Freefall, open Notes")
+    assert not name_only("Um, Freefall, thanks, quit Safari")
+    assert not name_only("open Safari")  # no name at all
+
+
 @pytest.mark.parametrize("said", ["Stop.", "stop!", "Stop it.", "Freefall, stop", "STOP"])
 def test_stop_while_busy_in_every_spelling(said):
     async def run():

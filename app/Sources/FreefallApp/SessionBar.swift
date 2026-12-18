@@ -4,14 +4,14 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// The floating bar Freefall opens from the Dock (or ⌃Space): type or talk,
-/// see what it is doing right now in plain words, stop it. It floats over every
-/// app, centred near the bottom of the screen. While Freefall is active (a
-/// task runs, the mic is open or Live is on) it shrinks to just its logo; click the logo
-/// for the full bar. Settings and History are in the menus and the ··· menu.
+/// Freefall on screen: just a cloud floating at the top centre, over every
+/// app. Clicking the cloud opens the bar under it: type or talk, see what it
+/// is doing right now in plain words, stop it. The bar folds back into the
+/// cloud when Freefall gets to work, on Esc or the × button, and when you
+/// click elsewhere. Settings and History are in the bar's ··· menu.
 struct SessionBar: View {
     @ObservedObject var state: AppState
-    /// Shared with the app, so the Dock icon can open the full bar.
+    /// Shared with the app, so ⌃⌥Space can open the full bar.
     @ObservedObject var model: SessionBarModel
     /// Stop and exit: the logo's Stop, like Esc twice.
     var endSession: () -> Void = {}
@@ -27,33 +27,36 @@ struct SessionBar: View {
         }
         .animation(Theme.Motion.snappy, value: model.collapsed)
         .onChange(of: model.collapsed) { _, c in if !c { askFocused = true } }
-        // Shrink to the logo while Freefall is active (a task, the mic, or Live);
-        // open again when it goes idle.
-        .onChange(of: state.current?.id) { _, _ in model.collapsed = isActive }
-        .onChange(of: state.listening) { _, _ in model.collapsed = isActive }
-        .onChange(of: state.live) { _, _ in model.collapsed = isActive }
+        // Back to just the cloud when Freefall gets to work (a task, the mic or Live).
+        // It stays the cloud afterwards: the cloud is Freefall's only presence.
+        .onChange(of: state.current?.id) { _, _ in if isActive { model.collapsed = true } }
+        .onChange(of: state.listening) { _, _ in if isActive { model.collapsed = true } }
+        .onChange(of: state.live) { _, _ in if isActive { model.collapsed = true } }
     }
 
     var isActive: Bool { SessionBarModel.isActive(state) }
 
-    /// Active: only the logo, breathing while it works. Hover shows Stop.
+    /// Freefall's only presence on screen: a cloud at the top centre, coloured
+    /// by what it is doing and breathing while it works. Click it for the bar;
+    /// while Freefall is active, hover shows Stop.
     var logo: some View {
         TimelineView(.periodic(from: .now, by: 1 / 30)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
-            let pulse = Theme.Motion.reduce ? 1 : 1 + 0.06 * sin(t * 2 * .pi / Theme.Buddy.breathPeriod)
+            let pulse = Theme.Motion.reduce || !isActive ? 1 : 1 + 0.06 * sin(t * 2 * .pi / Theme.Buddy.breathPeriod)
             ZStack(alignment: .topTrailing) {
                 ZStack {
                     Circle().fill(.regularMaterial)
                     Circle().stroke(P.hairlineStrong, lineWidth: 0.5)
-                    DropShape().fill(Theme.Gradient.body(for: state.label))
-                        .overlay(DropShape().stroke(.white.opacity(0.9), lineWidth: 1.2))
-                        .frame(width: 30, height: 30)
+                    Image(systemName: "cloud.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(Theme.Gradient.body(for: state.label))
+                        .shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
                         .scaleEffect(pulse)
                 }
                 .frame(width: 56, height: 56)
                 .contentShape(Circle())
                 .onTapGesture { model.collapsed = false }
-                if hovering {
+                if hovering && isActive {
                     Button(action: endSession) {
                         RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 7, height: 7)
                             .frame(width: 20, height: 20).background(Circle().fill(P.cutaway))
@@ -102,7 +105,7 @@ struct SessionBar: View {
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(P.hairlineStrong, lineWidth: 0.5))
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .animation(Theme.Motion.soft, value: nowLine?.text)
-        .onExitCommand { if isActive { model.collapsed = true } else { hide() } }  // Esc twice anywhere still stops everything
+        .onExitCommand { model.collapsed = true }  // Esc twice anywhere still stops everything
         .onAppear { askFocused = true }
     }
 
@@ -135,13 +138,13 @@ struct SessionBar: View {
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .accessibilityLabel("More")
-            Button(action: hide) {
+            Button { model.collapsed = true } label: {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(P.ink3)
                     .frame(width: 18, height: 18)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Hide")
-            .help("Hide (Esc). Freefall keeps running: hold \(Freefall.talkShortcut) to talk.")
+            .accessibilityLabel("Close")
+            .help("Back to the cloud (Esc). Hold \(Freefall.talkShortcut) to talk.")
         }
     }
 
@@ -223,9 +226,9 @@ final class SessionBarModel: ObservableObject {
 /// A floating panel that takes typing without making Freefall the front app,
 /// so the app you work in stays in front and keeps the keyboard for tasks.
 final class SessionPanel: NSPanel {
-    /// `content` resizes the panel to fit (preferredContentSize). The bottom
-    /// edge and the horizontal centre stay put, so the bar grows upward and
-    /// shrinks to the logo in place.
+    /// `content` resizes the panel to fit (preferredContentSize). The top edge
+    /// and the horizontal centre stay put, so the bar opens downward from the
+    /// cloud and folds back into it.
     init(content: NSHostingController<some View>) {
         content.sizingOptions = [.preferredContentSize]
         super.init(contentRect: NSRect(origin: .zero, size: content.view.fittingSize),
@@ -240,24 +243,25 @@ final class SessionPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = true
         contentViewController = content
-        setFrameAutosaveName("FreefallSessionBar")
+        setFrameAutosaveName("FreefallCloud")
     }
 
     override func setFrame(_ r: NSRect, display: Bool) {
         var r = r
         if frame.width > 0, r.width != frame.width, r.minX == frame.minX { r.origin.x = frame.midX - r.width / 2 }
+        if frame.height > 0, r.height != frame.height, r.minY == frame.minY { r.origin.y = frame.maxY - r.height }
         super.setFrame(r, display: display)
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    /// Bottom centre of the screen with the pointer, above the Dock, the first time.
+    /// Top centre of the screen with the pointer, just under the menu bar, the first time.
     func placeIfNew() {
-        guard !setFrameUsingName("FreefallSessionBar") else { return }
+        guard !setFrameUsingName("FreefallCloud") else { return }
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
         guard let area = screen?.visibleFrame else { return }
-        setFrameOrigin(NSPoint(x: area.midX - frame.width / 2, y: area.minY + 24))
+        setFrameOrigin(NSPoint(x: area.midX - frame.width / 2, y: area.maxY - frame.height - 8))
     }
 }

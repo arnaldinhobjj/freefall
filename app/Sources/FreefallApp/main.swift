@@ -5,12 +5,11 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-// Freefall: a Dock app. Clicking its Dock icon brings up the session bar, a
-// small floating bar over every app where you type or talk, see what it is
-// doing now and stop it. The Drop and its pill show the rest on screen, and
-// Esc twice stops everything. Hiding the bar keeps Freefall running, so the
-// talk shortcut and Live keep working. Settings, History and onboarding are
-// ordinary windows.
+// Freefall: just a cloud floating at the top centre of the screen, with no
+// Dock icon and no menu bar item. Clicking the cloud opens the session bar
+// under it, where you type or talk, see what it is doing now and stop it.
+// Esc twice stops everything. Settings, History and onboarding are ordinary
+// windows, opened from the bar's ··· menu.
 //
 //   Freefall.app                      normal launch
 //   FreefallApp --shot bar|popover|onboarding|settings|history [--theme light|dark] [--frame-file PATH]
@@ -27,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var indicatorObserver: AnyCancellable?
     private var taskObserver: AnyCancellable?
     private var activationObserver: NSObjectProtocol?
+    private var resignObserver: NSObjectProtocol?
     /// The app that was in front before Freefall's window, so a task asked for
     /// from the window can hand the keyboard back to it.
     private var lastOtherApp: NSRunningApplication?
@@ -112,29 +112,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
-                        down: { [weak self] in self?.showBar(focus: false); self?.state.startListening() },
+                        down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
-        // At login with Live on, start as just the logo.
         // ⌃⌥Space starts a session, and ends it when one is on (Esc twice too).
         sessionHotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey), id: 2,
                                down: { [weak self] in self?.toggleSession() }, up: {})
-        state.sessionEnded = { [weak self] in self?.bar?.orderOut(nil) }
-        if !state.onboarded { show("onboarding") } else { showBar(focus: !state.liveByDefault); state.connect() }
+        state.sessionEnded = { [weak self] in self?.barModel.collapsed = true }  // back to just the cloud
+        if !state.onboarded { show("onboarding") } else { showBar(focus: false); state.connect() }
     }
 
-    /// Clicking the Dock icon starts a session: the bar opens, ready for typing,
-    /// and Live comes on if the user has used it before (or onboarding, the first time).
+    /// Opening Freefall.app again (Finder, Spotlight) opens the bar under the cloud.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if state.onboarded {
-            showBar()
-            state.startSession()
-        } else {
-            show("onboarding")
-        }
+        if state.onboarded { showBar() } else { show("onboarding") }
         return true
     }
 
-    /// ⌃⌥Space: start a session (just the logo when Live comes on, the bar
+    /// ⌃⌥Space: start a session (just the cloud when Live comes on, the bar
     /// otherwise), or stop and exit the one that is on.
     func toggleSession() {
         guard state.onboarded else { return }
@@ -154,25 +147,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.brain.stop()  // only stops a brain this app started
     }
 
-    /// A dot on the Dock icon while a task or the microphone runs. What goes
-    /// where ("Screen → OpenAI") is on the bar.
+    /// The cloud's colour follows the label on its own; what goes where
+    /// ("Screen → OpenAI") is on the bar, and in the cloud's tooltip.
     func refreshIndicator() {
-        NSApp.dockTile.badgeLabel = state.menuBarActivity.isActive ? "●" : nil
+        bar?.setAccessibilityHelp(state.status == .connected ? state.sendingText : "Not sending anything")
     }
 
-    /// Show the session bar. `focus` opens the full bar with the cursor in its
-    /// field (Dock icon, ⌘0); otherwise it shows as it is (just the logo while
-    /// Freefall is active) without taking the keyboard from the app in front.
+    /// Show the cloud. `focus` opens the bar under it with the cursor in its
+    /// field; otherwise it shows just the cloud without taking the keyboard
+    /// from the app in front.
     func showBar(focus: Bool = true) {
         if bar == nil {
-            barModel.collapsed = SessionBarModel.isActive(state) && !focus
+            barModel.collapsed = !focus
             let host = NSHostingController(rootView: SessionBar(
                 state: state, model: barModel, endSession: { [weak self] in self?.state.endSession() },
                 openSettings: { [weak self] in self?.show("settings") },
-                openHistory: { [weak self] in self?.show("history") }, hide: { [weak self] in self?.bar?.orderOut(nil) }))
+                openHistory: { [weak self] in self?.show("history") }, hide: { [weak self] in self?.barModel.collapsed = true }))
             let panel = SessionPanel(content: host)
             panel.placeIfNew()
             bar = panel
+            // Clicking anywhere else folds the bar back into the cloud.
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
+                self?.barModel.collapsed = true
+            }
         }
         if focus {
             barModel.collapsed = false
@@ -286,6 +284,6 @@ if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
 } else {
     let delegate = AppDelegate()
     app.delegate = delegate
-    app.setActivationPolicy(.regular)  // Dock icon and menu bar menus, like any Mac app
+    app.setActivationPolicy(.accessory)  // no Dock icon, no menu bar: just the cloud
     withExtendedLifetime(delegate) { app.run() }
 }

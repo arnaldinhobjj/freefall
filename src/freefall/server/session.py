@@ -29,7 +29,7 @@ from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
 from ..live.addressee import Verdict
 from ..live.addressee import rule as addressee_rule
-from ..live.addressee import strip_wake
+from ..live.addressee import name_only, strip_wake
 from ..live.addressee import words as addressee_words
 from ..providers import get_provider
 from ..redact import redact
@@ -615,7 +615,7 @@ class Session:
         if not (WAKE.search(text) or self.awaiting_reply()) or self.echo_of_said(text):
             return skip("not named")
         request = strip_wake(text) or text
-        if len(request.split()) < 3:
+        if name_only(text) or len(request.split()) < 3:
             return skip("short")
         if instant.match(request, last_scroll=self.last_scroll, now=self.clock.now()) is not None \
                 or overlay_style.parse(request) is not None:
@@ -1494,8 +1494,8 @@ class Session:
         if self.answer_readback(text):
             return {"ok": True, "heard": "answer"}
         request = strip_wake(text)
-        if not request:
-            # Only the name ("Freefall?"): answer, and the next sentence is
+        if not request or name_only(text):
+            # Only the name ("Freefall?", "Freefall. Freefall."): answer, and the next sentence is
             # the request (the reply window). A running task keeps going.
             await self.emit("say", text="Yes?")
             return {"ok": True, "heard": "name"}
