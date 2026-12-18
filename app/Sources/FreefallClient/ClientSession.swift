@@ -605,17 +605,13 @@ public final class ClientSession {
         return Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
     }
 
-    /// True while a cloud Live model is talking with its own voice. Local
-    /// Live has no voice of its own: Freefall's voice speaks for it.
-    var liveSpeaksItself: Bool {
-        guard let l = live else { return false }
-        return !LiveProviders.isLocal(l.provider ?? "")
-    }
-
-    /// A `say` line: the bubble, and the voice unless Live is talking itself.
+    /// A `say` line: the bubble always; the voice only without Live. While
+    /// Live listens, the microphone would hear Freefall's own voice and take
+    /// it for a new request (the same action ran several times), so it shows
+    /// what it would say and stays quiet. A cloud Live model has its own voice.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if !liveSpeaksItself, !stopped { speaker?.speak(text) }
+        if live == nil, !stopped { speaker?.speak(text) }
         events.say(text)
     }
 

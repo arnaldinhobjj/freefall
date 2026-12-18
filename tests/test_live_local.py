@@ -587,3 +587,17 @@ def test_hands_free_tasks_say_how_they_ended():
         s.emit.assert_not_awaited()
 
     asyncio.run(run())
+
+
+def test_stop_while_freefall_talks_is_not_an_echo():
+    """Mac test: "Stop" said over Freefall's own speech (no task running) was
+    logged addressed=no why=echo. It now silences the voice."""
+    async def run():
+        s = hands_free_session("no")
+        await Session.emit(s, "say", text="I stopped: that took too many steps.")
+        s.emit.reset_mock()
+        assert (await s.hear("Stop."))["heard"] == "stop"
+        s.emit.assert_any_await("live.activity", who="agent", active=False, interrupted=True)
+        s.start.assert_not_awaited()
+
+    asyncio.run(run())
