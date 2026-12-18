@@ -32,12 +32,16 @@ import Testing
         var out = executor(.dryRun, opens: opens).execute(.open(target: "Safari"), mapping: nil)
         #expect(out.ok && out.via == "dry-run" && out.observed["open"] == "app" && out.planned.isEmpty)
         #expect(opens.calls.isEmpty)
-        // Background opens without bringing it forward; drive brings it forward.
+        // Background brings it forward when the frames are the whole screen
+        // (else the model never sees it), behind with a target app; drive
+        // always brings it forward.
         out = executor(.background, opens: opens).execute(.open(target: "Safari"), mapping: nil)
         #expect(out.ok && out.via == "workspace")
+        out = executor(.background, target: "Safari", opens: opens).execute(.open(target: "Safari"), mapping: nil)
+        #expect(out.ok)
         out = executor(.drive, opens: opens).execute(.open(target: "downloads"), mapping: nil)
         #expect(out.ok && out.observed["open"] == "folder")
-        #expect(opens.calls.map(\.1) == [false, true])
+        #expect(opens.calls.map(\.1) == [true, false, true])
         // Not found, in every mode, and no event is ever posted (Guide refuses
         // before it even looks the name up).
         for mode in InputMode.allCases {
@@ -45,7 +49,7 @@ import Testing
             let miss = e.execute(.open(target: "Nonexistent"), mapping: nil)
             #expect(!miss.ok && miss.error == (mode == .guide ? Executor.guideRefusal : "open_not_found") && e.postedCount == 0)
         }
-        #expect(opens.calls.count == 2)
+        #expect(opens.calls.count == 3)
     }
 
     /// Overnight Mac test: "type 12 plus 30 in the calculator" opened

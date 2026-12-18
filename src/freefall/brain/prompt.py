@@ -207,7 +207,9 @@ def build_context(
     elif background:
         lines.append(
             "Mode: background. Your keys and clicks reach only the app in front, never the system: "
-            'Spotlight, cmd+tab and other system shortcuts are refused. Use open "App Name" to launch or switch apps.'
+            'Spotlight, cmd+tab and other system shortcuts are refused. Use open "App Name" to launch or switch apps. '
+            "A click on a text field does not select its text: to replace what a field holds (an address bar, "
+            "a search box), press cmd+a, then type. After press return, look at the result before typing again."
         )
     elif dry_run:
         lines.append(
