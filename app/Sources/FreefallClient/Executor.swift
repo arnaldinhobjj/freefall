@@ -492,7 +492,7 @@ public final class Executor {
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
-    /// bring it forward (drive); background opens without taking focus.
+    /// bring it forward (see `bringsForward`).
     /// Returns an error string or nil. Replaceable in tests.
     public var performOpen: (OpenTarget, Bool) -> String? = { target, activate in
         let ws = NSWorkspace.shared
@@ -527,9 +527,16 @@ public final class Executor {
         return Bundle(url: url)?.bundleIdentifier?.lowercased() == t
     }
 
+    /// Whether `open` brings the app forward. Drive does. Background does too
+    /// when the frames are the whole screen (no target app): an app opened
+    /// behind is not in any frame, so the model saw no Safari and opened it
+    /// six times (Mac test). With a target app the frames follow its windows
+    /// wherever they are, so it opens behind the user's work.
+    var bringsForward: Bool { mode == .drive || (mode == .background && targetApp == nil) }
+
     /// `open "name"`: no input events. Dry-run resolves and reports only.
-    /// Background opens without bringing anything forward; drive brings it
-    /// forward. A session with a target app opens only that app. What the
+    /// Background brings it forward only without a target app (`bringsForward`);
+    /// drive brings it forward. A session with a target app opens only that app. What the
     /// brain gets back is the kind (app or folder), never another app's name.
     func open(_ name: String) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
@@ -549,7 +556,7 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if let err = performOpen(target, bringsForward) { return fail(err) }
         if mode == .background {
             // The app opened behind the user's: the next keys belong to it.
             let pid: pid_t?

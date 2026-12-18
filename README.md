@@ -455,7 +455,7 @@ callout #N "text" [...]                                      (a floating text bo
 | click, double click, right click | at the pointer when you release ⌃Space |
 | click Send, press the Save button | `press #N` when exactly one element of the target app has that name; otherwise the model plans it |
 | type hello, type "see you at 5, ok" | `type "..."` (quote text that reads like a task) |
-| open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
+| open Safari, open the Downloads folder | `open "..."`: Background and Drive bring it forward (Background with a target app opens it behind your work), Dry-run only checks the name |
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |
 
 Coordinates are screenshot pixels; the executor maps them to screen points. When the app limits itself to one target app, each turn also lists that app's accessibility elements as `#N`, and the model can act on an element by its number instead of guessing pixels. The app checks the element again right before acting and refuses if it changed.
