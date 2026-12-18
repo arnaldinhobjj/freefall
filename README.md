@@ -89,7 +89,7 @@ flowchart LR
 </p>
 
 - **Native macOS app.** Just a cloud floating at the top centre of your screen (no Dock icon, no menu bar item) with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
-- **Spoken replies.** Every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. ⌃Space or Esc stops it at once.
+- **Spoken replies (off by default).** Replies show in Freefall's bubble. Turn on Settings > Voice > Speak replies to hear them too, on your Mac with no key and no network (an OpenAI voice is optional; ⌃Space or Esc stops it at once). Even then Freefall stays quiet while Live listens, so the microphone never takes its voice for a new request.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
 - **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete. In the app, push-to-talk audio streams to OpenAI realtime transcription while you hold ⌃Space (`stt_stream`, needs an OpenAI key), so the request is ready right after you let go; if that fails, the whole clip goes to `stt` as before.
@@ -333,7 +333,7 @@ Everything the default setup sends to a cloud service has a local stand-in:
 | Safety checker | `decider` | `local` (offline rules, the default without an OpenAI key), or `structured:ollama:<model>` for a model's judgment |
 | Speech-to-text (push to talk and hands-free Live) | `stt` | Whisper through mlx-audio on a Mac (`openai-compatible:mlx-community/whisper-large-v3-turbo-asr-fp16`, below), `vllm:<whisper model>`, any Whisper server that speaks `/v1/audio/transcriptions` through `openai-compatible:<model>`, or `ollama:gemma4:e2b` |
 | Streamed speech-to-text | `stt_stream` | none local; without an OpenAI key it is skipped and the whole clip goes to `stt` |
-| Spoken replies | app setting | the on-device macOS voice (default) |
+| Spoken replies (off by default) | app setting | the on-device macOS voice |
 | Live mode (hands free) | `live_provider`, `live_listen_model` | `local` (the default): voice detection on the Mac, then `stt` and the planner. Gemini Live, OpenAI Realtime and Qwen Omni are cloud services |
 
 ```toml

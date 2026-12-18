@@ -261,7 +261,14 @@ final class AppState: ObservableObject {
             storedLive == LiveProviders.gemini && !d.bool(forKey: Self.livePickedKey) ? nil : storedLive)
         liveByDefault = d.object(forKey: "liveByDefault") as? Bool ?? true
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
-        voiceOn = d.object(forKey: "voiceOn") as? Bool ?? true
+        // Silent by default, and once for earlier installs (Dec 2026:
+        // Freefall heard its own voice and repeated the action). "Speak
+        // replies" in Settings turns the voice back on.
+        if !d.bool(forKey: "voiceOffDefault") {
+            d.set(false, forKey: "voiceOn")
+            d.set(true, forKey: "voiceOffDefault")
+        }
+        voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
