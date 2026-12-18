@@ -216,14 +216,15 @@ final class FakeSink: PCMSink {
         #expect(fake.spoken.isEmpty)
     }
 
-    @MainActor @Test func localLiveSpeaksWithFreefallsVoiceAndStopsWhenTalkedOver() throws {
+    /// Arnaldo: Freefall heard its own voice and ran the same action again.
+    /// Hands free it shows what it would say and never speaks.
+    @MainActor @Test func localLiveStaysQuietAndStopsWhenTalkedOver() throws {
         let s = ClientSession(config: SessionConfig())
         let fake = FakeSpeech()
         s.speaker = fake
         s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": true, "provider": "local"]))
-        #expect(!s.liveSpeaksItself)
         s.handle(sayEnvelope("Opening Spotify."))
-        #expect(fake.spoken == ["Opening Spotify."])
+        #expect(fake.spoken.isEmpty)
         s.handle(Envelope(type: EventType.liveActivity, ts: 0,
                           data: ["who": "agent", "active": false, "interrupted": true]))
         #expect(fake.stops == 1)
