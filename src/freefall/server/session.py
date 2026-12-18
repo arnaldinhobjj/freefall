@@ -1453,6 +1453,12 @@ class Session:
             await self.hush()
             await self.stop()
             return {"ok": True, "heard": "stop"}
+        if short and self.STOP_WORDS & words and self.said and self.clock.now() - self.said[-1][0] <= self.HUSH_S:
+            # No task, but Freefall may still be talking (Mac test: a spoken
+            # "Stop" during its own speech was dropped as an echo).
+            live_log.info("live heard a sentence: addressed=yes why=stop-speech")
+            await self.hush()
+            return {"ok": True, "heard": "stop"}
         if self.echo_of_said(text):
             live_log.info("live heard a sentence: addressed=no why=echo")
             return {"ok": True, "heard": "echo"}
