@@ -264,6 +264,7 @@ class Brain:
         self._turn_verbs: set[str] = set()
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
+        self._turn_failed = False  # one of them failed (refused as stale, an error...)
         self._runaway: str | None = None  # why the task must end now
 
     # ------------------------------------------------------------------ utils
@@ -516,6 +517,8 @@ class Brain:
         if cmd.verb == "open" and res.error is None:
             self._opened = cmd.args["text"]
         if res.error:
+            if cmd.verb in MUTATING:
+                self._turn_failed = True
             timing.extra["error"] = res.error
             not_run = getattr(self.gate, "not_run", None)
             if res.error == "stale_target" and not_run is not None:
@@ -1228,6 +1231,7 @@ class Brain:
             self._shown_t = None
             self._turn_verbs = set()
             previous_acts, self._turn_acts = self._turn_acts, []
+            previous_failed, self._turn_failed = self._turn_failed, False
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None and hold is not None and threshold is not None:
                 try:
@@ -1254,6 +1258,7 @@ class Brain:
                 break
             result.commands += n
             if (self._runaway is None and previous_acts and self._turn_acts == previous_acts
+                    and not previous_failed  # a retry after a failed step (Mac: a stale click) is not a loop
                     and not all(a.startswith("open ") for a in previous_acts)):  # opening again is harmless
                 # The whole batch again (open, type, press...): it would type
                 # or send the same thing twice. Never a third time.
