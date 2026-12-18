@@ -620,6 +620,11 @@ class Session:
         if instant.match(request, last_scroll=self.last_scroll, now=self.clock.now()) is not None \
                 or overlay_style.parse(request) is not None:
             return skip("instant")  # runs in milliseconds once the sentence ends anyway
+        if overlay_style.OVERLAY.search(request.lower()):
+            # "Freefall, make your notes..." names the overlay: the end of the
+            # sentence ("bigger") makes it a style change, never a planner task
+            # (Mac test: it started the planner on "make your notes").
+            return skip("style")
         try:
             p = await intent_ready(get_decider(self.cfg.decider, self.cfg), request)
         except Exception:
