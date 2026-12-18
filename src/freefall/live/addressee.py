@@ -64,6 +64,19 @@ def strip_wake(text: str) -> str:
     return LEADING_WAKE.sub("", text.strip(), count=1).strip()
 
 
+GREETINGS = {"hey", "hi", "hello", "oi", "ola", "olá"}
+
+
+def name_only(text: str) -> bool:
+    """True when the sentence holds nothing but the name, said once or more,
+    with greetings, fillers or punctuation ("Freefall. Freefall.", "Um,
+    Freefall —", "Hey Freefall?"): no request to plan."""
+    if not WAKE.search(text):
+        return False
+    rest = [w for w in words(WAKE.sub(" ", text)) if w]
+    return all(w in FILLERS or w in GREETINGS for w in rest)
+
+
 def rule(text: str) -> Verdict | None:
     """A verdict without a model, or None."""
     if WAKE.search(text):
