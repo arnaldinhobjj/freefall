@@ -212,6 +212,11 @@ HAND_REDACT = [
     "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefgh", "error 401: invalid key sk-proj-abcdefghijklmnop",
     "value secretvalue12345 and secretvalue12", "prefix-secret-longer and prefix-secret", "plain message, nothing here",
     "Basic dXNlcjpwYXNz", "Bearer short", "access_token=abc&token=def", "",
+    # Provider token shapes (synthetic): GitHub, GitLab, Hugging Face, Slack, AWS, Stripe, a key block.
+    # Built from pieces, so GitHub's push protection does not take them for real keys.
+    "gh" + "p_" + "a1" * 18, "github" + "_pat_11AB" + "c" * 30, "gl" + "pat-" + "x" * 22, "h" + "f_" + "q" * 34,
+    "xo" + "xb-123456789012-abcdefghij", "AK" + "IA" + "Q" * 16 + " and AKIAshort", "sk" + "_live_" + "z" * 24,
+    "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
 ]
 
 HAND_INSTANT = [

@@ -47,6 +47,16 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
+    # GitHub tokens (ghp_, gho_, ghu_, ghs_, ghr_, github_pat_), GitLab, Hugging Face
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,})"), MARK),
+    # Slack tokens
+    (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"), MARK),
+    # AWS access key ids
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), MARK),
+    # Stripe secret and restricted keys (sk_live_..., rk_test_...)
+    (re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"), MARK),
+    # A private key block's header line
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), MARK),
 ]
 
 
