@@ -602,7 +602,7 @@ final class AppState: ObservableObject {
     /// Freefall is in a session while a task runs, the mic is open or Live is on.
     var inSession: Bool { current != nil || listening || live }
 
-    /// Start a session from the Dock icon or ⌃⌥Space: Live comes on when the
+    /// Start a session from ⌃⌥Space (or the app reopened): Live comes on when the
     /// user has turned it on themselves before (never the first time, so the mic
     /// never opens on its own); otherwise the bar waits for typing or ⌃Space.
     /// Returns whether Live is on.
