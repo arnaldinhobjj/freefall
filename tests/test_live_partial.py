@@ -268,3 +268,24 @@ def test_a_name_in_another_sentence_does_not_count(monkeypatch):
         assert not started
 
     asyncio.run(run())
+
+
+def test_background_work_is_kept_until_it_ends_and_failures_are_logged(caplog):
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+
+        async def boom():
+            await asyncio.sleep(0)
+            raise RuntimeError("no luck")
+
+        task = s.spawn(boom(), "early-start rest")
+        assert task in s.background
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.sleep(0)
+        assert task not in s.background
+        assert s.last_error.startswith("early-start rest: RuntimeError")
+        await s.close()
+
+    with caplog.at_level("WARNING", logger="freefall.server.session"):
+        asyncio.run(run())
+    assert "early-start rest failed" in caplog.text
