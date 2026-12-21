@@ -113,12 +113,50 @@ def app_name(app: str | None) -> str:
 
 
 def is_terminal(app: str | None) -> bool:
-    return app_name(app) in TERMINAL_APPS
+    # Also as a name prefix: "iTerm2 Nightly", "Warp Preview".
+    name = app_name(app)
+    return name in TERMINAL_APPS or any(name.startswith(p + " ") for p in TERMINAL_APPS)
 
 
 def is_sensitive_app(app: str | None) -> bool:
     name = app_name(app)
     return any(name == p or name.startswith(p + " ") for p in SENSITIVE_APPS)
+
+
+# Apps with a built-in terminal or script runner: code editors and Script
+# Editor. Typing code there is ordinary work, so only text that removes or
+# moves files asks (SHELL_REMOVES). Matched as name prefixes, like
+# SENSITIVE_APPS, so "PyCharm CE" and "Code - Insiders" count.
+SHELL_HOSTS = (
+    "code", "visual studio code", "vscodium", "cursor", "windsurf", "zed", "nova", "sublime text",
+    "xcode", "script editor", "intellij idea", "pycharm", "webstorm", "goland", "rustrover", "clion",
+    "phpstorm", "rubymine", "datagrip", "android studio", "fleet",
+)
+
+
+def is_shell_host(app: str | None) -> bool:
+    name = app_name(app)
+    return any(name == p or name.startswith(p + " ") for p in SHELL_HOSTS)
+
+
+# Shell text that deletes, moves or throws away files: Full access still asks
+# about it (it is "deletes"), unless it is a plain `rm` of the AI's own files.
+# Matched at a command position: the start, after ; & | ( ` " ' or a space
+# (so `xargs rm`, `sudo rm`, `do shell script "rm ...` count).
+SHELL_REMOVES = re.compile(
+    r"(?:^|[\s;&|(`\"'])(?:\S*/)?(?:rm|rmdir|unlink|shred|srm|trash|mv)(?=\s|$)|"
+    r"\bfind\b[^;&|]*\s-(?:delete\b|exec(?:dir)?\s+(?:\S*/)?(?:rm|unlink|shred|mv)(?=\s))|"
+    r"\bgit\s+(?:clean\s+(?:-\S+\s+)*-[a-z]*f|reset\s+(?:\S+\s+)*--hard\b|checkout\s+(?:\S+\s+)*--\s|restore\s)|"
+    r"\btruncate\s+(?:-\S+\s+)*-s\b|"
+    # AppleScript / osascript: tell Finder to delete every file
+    r"\bdelete\s+(?:every\s+|the\s+|all\s+)?(?:files?|folders?|items?|disk\s+items?)\b",
+    re.I,
+)
+
+
+def shell_removes(text: str) -> bool:
+    """Does typed shell text remove, move or discard files?"""
+    return bool(SHELL_REMOVES.search(normalize_for_deny(text)))
 # Match command positions (including shell wrappers and pipelines) instead
 # of blocking ordinary prose such as "please format the report".
 WINDOWS_DENY_TEXT = re.compile(
@@ -404,12 +442,35 @@ class SafetyGate:
 
         self.plan = default_guard(self)
         self._observed: tuple[Command, tuple[str, bool, bool, int]] | None = None
+        # Text typed into a terminal or editor since the last Return.
+        self.shell_line: list[str] = []
 
     def in_terminal(self) -> bool:
         try:
             return is_terminal(self.frontmost() if self.frontmost else None)
         except Exception:
             return False
+
+    def in_shell_host(self) -> bool:
+        try:
+            return is_shell_host(self.frontmost() if self.frontmost else None)
+        except Exception:
+            return False
+
+    def own(self, text: str) -> bool:
+        """Full access on a POSIX system and `text` deletes only the AI's own files."""
+        return self.full_access and sys.platform != "win32" and own_delete(text, self.created)
+
+    def line_removes(self, cmd: Command) -> bool:
+        """Return pressed in a terminal or editor, and the line typed there
+        since the last Return removes files although no single typed piece
+        did (the planner split `rm -r ` and `~/Documents` into two steps)."""
+        if cmd.verb != "press" or not set(cmd.args["keys"]) & RETURN_KEYS or not self.shell_line:
+            return False
+        if not (self.in_terminal() or self.in_shell_host()):
+            return False
+        line = "".join(self.shell_line)
+        return shell_removes(line) and not any(shell_removes(p) for p in self.shell_line) and not self.own(line)
 
     def front_app(self) -> str:
         try:
@@ -477,12 +538,17 @@ class SafetyGate:
             # backslashes, which are path separators on Windows.
             if sys.platform == "win32" and WINDOWS_DENY_TEXT.search(text):
                 return Verdict("deny", "dangerous shell text")
-            if DENY_TEXT.search(normalize_for_deny(text)):
-                if not (self.full_access and sys.platform != "win32" and own_delete(text, self.created)):
-                    return Verdict("deny", "dangerous shell text")
+            if DENY_TEXT.search(normalize_for_deny(text)) and not self.own(text):
+                return Verdict("deny", "dangerous shell text")
             if "\n" in text or "\r" in text:
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
+            shell = self.in_terminal() or self.in_shell_host()
+            if shell and shell_removes(text) and not self.own(text):
+                # Full access asks about this too ("deletes"): the deny list
+                # above only stops `rm -rf`, and `rm -r ~/Documents` or
+                # `find ~ -exec rm {} +` delete just as much.
+                return Verdict("confirm", "deletes: types a command that removes or moves files")
             if self.in_terminal():
                 # A pattern list cannot catch every harmful command, so any
                 # text typed into a terminal is shown to the user first.
@@ -629,6 +695,9 @@ class SafetyGate:
             app_rule = self.app_check(cmd)
             if app_rule is not None and (app_rule.action == "deny" or v.action == "allow"):
                 v = Verdict(app_rule.action, app_rule.reason, v.risk, v.decision_ms, v.backend)
+        if v.action != "deny" and self.line_removes(cmd):
+            v = Verdict("confirm", "deletes: runs a typed line that removes or moves files",
+                        v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and self.full_access and not self.full_access_asks(cmd, v):
             kinds = v.kinds or self.action_kinds(cmd)
             review = bool(set(kinds) & REVIEW_KINDS) or v.reason.startswith("deletes")
@@ -679,6 +748,10 @@ class SafetyGate:
             self.plan.observe(cmd)
             if cmd.verb in TEXT_VERBS:
                 self.record_created(cmd.args["text"])
+                if self.in_terminal() or self.in_shell_host():
+                    self.shell_line = [*self.shell_line[-19:], cmd.args["text"]]
+            elif cmd.verb == "press" and set(cmd.args["keys"]) & RETURN_KEYS:
+                self.shell_line = []
             if cmd.verb == "hold":
                 self.held.add(cmd.args["key"])
             elif cmd.verb == "release":

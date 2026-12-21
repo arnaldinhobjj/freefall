@@ -165,7 +165,7 @@ def safety_cases(lines, table):
                     continue
                 if platform == "windows" and cmd.verb not in ("type", "el_type", "press"):
                     continue  # only text and key rules differ by platform
-                for front in (None, "Terminal", "Safari", "1Password 7", "System Settings"):
+                for front in (None, "Terminal", "Code", "Safari", "1Password 7", "System Settings"):
                     for ctx in contexts:
                         gate = G.SafetyGate(None, frontmost=(lambda f=front: f))
                         rule = gate.rule_check(cmd)
