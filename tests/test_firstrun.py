@@ -307,7 +307,7 @@ def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
 
 def test_serve_refuses_a_network_host_without_a_token(monkeypatch, capsys):
     monkeypatch.delenv("FREEFALL_BRAIN_TOKEN", raising=False)
-    assert main(["serve", "--host", "0.0.0.0", "--provider", "fake:demo"]) == 2  # noqa: S104
+    assert main(["serve", "--host", "0.0.0.0", "--provider", "fake:demo"]) == 2
     assert "FREEFALL_BRAIN_TOKEN" in capsys.readouterr().err
 
 
@@ -321,5 +321,5 @@ def test_serve_allows_a_network_host_with_a_token(monkeypatch):
 
     monkeypatch.setattr(server, "serve", fake_serve)
     monkeypatch.setenv("FREEFALL_BRAIN_TOKEN", "a-long-random-test-value")
-    assert main(["serve", "--host", "0.0.0.0", "--provider", "fake:demo"]) in (0, None)  # noqa: S104
-    assert seen == {"host": "0.0.0.0", "token": "a-long-random-test-value"}  # noqa: S104
+    assert main(["serve", "--host", "0.0.0.0", "--provider", "fake:demo"]) in (0, None)
+    assert seen == {"host": "0.0.0.0", "token": "a-long-random-test-value"}
