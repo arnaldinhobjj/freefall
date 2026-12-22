@@ -359,6 +359,17 @@ class LiveAgent:
         return Frame(buf.getvalue(), x1 - x0, y1 - y0, f.t, seq=f.seq, meta=dict(f.meta, crop=[x0, y0, x1 - x0, y1 - y0])), note
 
     async def _events(self) -> None:
+        try:
+            await self._pump_events()
+        except Exception as exc:
+            # The stream broke without a "closed": nothing would be heard any
+            # more, so turn Live off instead of leaving it on and deaf.
+            self.metrics.errors.append(f"events: {type(exc).__name__}: {exc}"[:200])
+            live_log.warning("live event stream failed: %s", type(exc).__name__)
+            if self.s.live is self:
+                await self.s.live_stop(disconnected=True)
+
+    async def _pump_events(self) -> None:
         async for ev in self.backend.events():
             try:
                 await self._on_event(ev)
