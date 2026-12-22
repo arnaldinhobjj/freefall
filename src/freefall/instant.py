@@ -4,6 +4,7 @@
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     next tab | previous tab    -> press control+tab | press control+shift+tab
     zoom in | zoom out         -> press cmd+= | press cmd+-  (control on Windows)
+    clear your notes           -> clear   (wipes what Freefall drew)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     click|press|tap <name> [button]      -> press #N, when exactly one element
@@ -48,6 +49,11 @@ _SCROLL = re.compile(
 )
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
+# "clear your notes": wipe what Freefall drew. Only "your": "remove the
+# highlights" may mean the user's own document, so it goes to the model.
+_CLEAR_INK = re.compile(
+    r"^(?:clear|remove|hide|erase)\s+(?:all\s+(?:of\s+)?)?your\s+"
+    r"(?:notes?|marks?|drawings?|annotations?|callouts?|arrows?|circles?|highlights?)$", re.I)
 _CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
 _NAMED = re.compile(r"^(?:click|press|tap|hit)\s+(?:on\s+)?(.+)$", re.I)
 # A role word after the name: "click the Save button".
@@ -73,7 +79,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | quit | scroll | press | click | type | repeat | named | element
+    kind: str  # open | quit | scroll | press | click | type | repeat | named | element | clear
     text: str = ""  # open: the name; type: the text; named: the element's name
     role: str = ""  # named: a role word the user said ("button"), or ""
     element: int = 0  # element: the table id it resolved to
@@ -184,6 +190,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
         return Intent("press", keys=keys)
 
+    if _CLEAR_INK.match(low):
+        return Intent("clear")
     m = _ZOOM.match(low)
     if m:
         # Win+= / Win+- would drive the Windows Magnifier, not the app.
@@ -294,6 +302,8 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
         return ["press " + "+".join(intent.keys)]
+    if k == "clear":
+        return ["clear"]
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":

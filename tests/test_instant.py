@@ -439,3 +439,15 @@ def test_named_resolves_to_exactly_one_element(text, element):
 def test_named_falls_back_to_the_model(text):
     assert instant.resolve(instant.match(text), TABLE) is None
     assert instant.resolve(instant.match("click Send"), None) is None  # no table
+
+
+def test_clear_your_notes_is_instant_and_a_bare_clear_is_not():
+    for text in ["clear your notes", "Freefall, clear your drawings", "remove all of your marks",
+                 "erase all your arrows", "please hide your notes"]:
+        i = instant.match(text)
+        assert i is not None and i.kind == "clear", text
+        assert instant.plan(i, 100, 100) == ["clear"]
+    for text in ["clear", "clear the field", "clear my notes", "remove the highlights", "clear the screen",
+                 "clear your notes in Bear"]:
+        i = instant.match(text)
+        assert i is None or i.kind != "clear", text

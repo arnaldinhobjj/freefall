@@ -181,6 +181,12 @@ class Config:
     # ends, as before. Esc twice always ends it.
     resume_after_takeover: bool = True
 
+    # Notes and marks Freefall draws (callouts, circles, arrows, highlights,
+    # labels) stay on screen until you clear them: ask ("clear"), press Esc,
+    # or click the X that shows when the pointer is over one (as Skydive
+    # does). False: they fade after a few seconds, as before.
+    notes_stay: bool = True
+
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
     # FREEFALL_DEXTER_URL set these from the environment.

@@ -174,6 +174,57 @@ final class FakeSink: PCMSink {
         #expect(b.ink.isEmpty && b.holdUntil == nil)
     }
 
+    @Test func aNoteThatStaysGetsAnXAndClosesWithItsLabel() throws {
+        let b = BuddyModel()
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let until = BuddyModel.now + BuddyModel.stayInkSeconds
+        let pair = UUID()
+        let box = CGRect(x: 400, y: 300, width: 16, height: 16)  // a small button
+        b.draw(.init(shape: "label", rect: box, color: .blue, until: until, text: "Save", closable: true, group: pair))
+        b.draw(.init(shape: "highlight", rect: box, color: .blue, until: until, closable: true, group: pair))
+        b.draw(.init(shape: "circle", rect: CGRect(x: 100, y: 100, width: 40, height: 40), color: .blue, until: until, closable: true))
+        b.draw(.init(shape: "rect", rect: CGRect(x: 600, y: 600, width: 40, height: 40), color: .blue, until: BuddyModel.now + 1))
+        b.advance(pointer: .zero, now: BuddyModel.now + 60)
+        #expect(b.ink.count == 3)  // only the short-lived one went
+
+        b.hoverInk(pointer: CGPoint(x: 700, y: 700), on: screen)
+        #expect(b.inkClose == nil)
+        b.hoverInk(pointer: CGPoint(x: 408, y: 308), on: screen)
+        let x = try #require(b.inkClose)
+        #expect(!x.rect.contains(CGPoint(x: 408, y: 308)))  // the button's centre still takes the click
+        b.hoverInk(pointer: CGPoint(x: x.rect.midX, y: x.rect.midY), on: screen)
+        #expect(b.inkClose == x)  // still there once the pointer reaches it
+        b.removeInk(x.id)
+        #expect(b.ink.map(\.shape) == ["circle"] && b.inkClose == nil)  // the label went with it
+    }
+
+    @Test func theXStaysOnScreenAndTextMarksUseTheirDrawnBox() throws {
+        let screen = CGRect(x: 1000, y: 0, width: 500, height: 400)
+        let r = BuddyModel.closeRect(for: CGRect(x: 1000, y: 0, width: 50, height: 50), on: screen)
+        #expect(screen.contains(r))
+        let b = BuddyModel()
+        b.draw(.init(shape: "callout", rect: CGRect(x: 1100, y: 100, width: 1, height: 1), color: .blue,
+                     until: BuddyModel.now + 3600, text: "Type here", closable: true))
+        b.hoverInk(pointer: CGPoint(x: 1150, y: 150), on: screen)
+        #expect(b.inkClose == nil)  // not drawn yet
+        b.inkBox[b.ink[0].id] = CGRect(x: 1080, y: 118, width: 140, height: 34)
+        b.hoverInk(pointer: CGPoint(x: 1150, y: 130), on: screen)
+        #expect(b.inkClose?.id == b.ink[0].id)
+        b.clearInk()
+        #expect(b.inkBox.isEmpty && b.inkClose == nil)
+    }
+
+    @MainActor @Test func theBrainSaysWhetherNotesStayAndCanClearThem() {
+        let o = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: o)
+        #expect(!s.notesStay)
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": .string("s"), "notes_stay": .bool(true)]))
+        #expect(s.notesStay)
+        o.model.draw(.init(shape: "circle", rect: .zero, color: .blue, until: BuddyModel.now + 60))
+        s.ink(InkDraw(shape: "clear", params: .object([:])))  // works before the first frame too
+        #expect(o.model.ink.isEmpty)
+    }
+
     @MainActor @Test func escapeClearsInkAndStopsSpeech() {
         let s = ClientSession(config: SessionConfig())
         let fake = FakeSpeech()

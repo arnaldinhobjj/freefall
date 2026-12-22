@@ -84,6 +84,10 @@ public final class BuddyModel: ObservableObject {
         /// anchor the box sits on (above, below, left, right).
         public var size: String? = nil
         public var side: String? = nil
+        /// Stays until cleared, with an X while the pointer is over it.
+        public var closable = false
+        /// Marks drawn together (an outline and its label) close together.
+        public var group: UUID? = nil
 
         public func opacity(at t: Double) -> Double {
             guard fade > 0 else { return t < until ? 1 : 0 }
@@ -93,6 +97,18 @@ public final class BuddyModel: ObservableObject {
 
     /// How long Guide ink and points stay up (seconds), fading at the end.
     public static let guideInkSeconds = 6.0
+    /// How long marks stay when they wait to be cleared: a backstop for a
+    /// forgotten one (the brain's CALLOUT_STAY_MS).
+    public static let stayInkSeconds = 3600.0
+    /// Marks with at least this long to live get an X.
+    public static let closableAfter = 60.0
+
+    /// The X shown beside the mark the pointer is over (global points).
+    public struct InkClose: Equatable {
+        public var id: UUID
+        public var rect: CGRect
+    }
+    public static let closeSide: CGFloat = 20
 
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
@@ -112,6 +128,10 @@ public final class BuddyModel: ObservableObject {
     public var followPointer = false
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
+    @Published public private(set) var inkClose: InkClose?
+    /// Where text marks were drawn (global points), set by the view: their
+    /// size depends on the text.
+    var inkBox: [UUID: CGRect] = [:]
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
 
@@ -193,11 +213,61 @@ public final class BuddyModel: ObservableObject {
     public func draw(_ i: Ink) {
         ink.append(i)
         if ink.count > 24 { ink.removeFirst(ink.count - 24) }
+        pruneInk()
+    }
+
+    /// Drop what belonged to marks that are gone.
+    private func pruneInk() {
+        let ids = Set(ink.map(\.id))
+        if inkBox.keys.contains(where: { !ids.contains($0) }) { inkBox = inkBox.filter { ids.contains($0.key) } }
+        if let c = inkClose, !ids.contains(c.id) { inkClose = nil }
+    }
+
+    /// The area a mark covers on screen, or nil while its text is not drawn yet.
+    func bounds(of i: Ink) -> CGRect? {
+        switch i.shape {
+        case "label", "callout": return inkBox[i.id]
+        case "arrow":
+            guard let e = i.end else { return nil }
+            return CGRect(x: min(i.rect.minX, e.x), y: min(i.rect.minY, e.y),
+                          width: abs(e.x - i.rect.minX), height: abs(e.y - i.rect.minY))
+        default: return i.rect.standardized
+        }
+    }
+
+    /// The X sits just outside the top-left corner, so it never covers a
+    /// small button that a mark points at. Kept on `screen`.
+    static func closeRect(for box: CGRect, on screen: CGRect) -> CGRect {
+        let s = closeSide
+        let x = min(max(box.minX - s + 2, screen.minX + 2), screen.maxX - s - 2)
+        let y = min(max(box.minY - s + 2, screen.minY + 2), screen.maxY - s - 2)
+        return CGRect(x: x, y: y, width: s, height: s)
+    }
+
+    /// Show the X for the topmost mark under the pointer. Moving from the
+    /// mark to its X keeps it up.
+    func hoverInk(pointer: CGPoint, on screen: CGRect) {
+        if let c = inkClose, c.rect.insetBy(dx: -4, dy: -4).contains(pointer) { return }
+        var next: InkClose?
+        for i in ink.reversed() where i.closable {
+            guard let b = bounds(of: i), b.insetBy(dx: -8, dy: -8).contains(pointer) else { continue }
+            next = InkClose(id: i.id, rect: Self.closeRect(for: b, on: screen))
+            break
+        }
+        if next != inkClose { inkClose = next }
+    }
+
+    /// The X: remove one mark, with whatever was drawn together with it.
+    public func removeInk(_ id: UUID) {
+        guard let hit = ink.first(where: { $0.id == id }) else { return }
+        ink.removeAll { $0.id == id || (hit.group != nil && $0.group == hit.group) }
+        pruneInk()
     }
 
     /// `clear`, and Esc: every drawing goes at once.
     public func clearInk() {
         if !ink.isEmpty { ink.removeAll() }
+        pruneInk()
         holdUntil = nil
     }
 
@@ -291,7 +361,10 @@ public final class BuddyModel: ObservableObject {
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
         if let b = bubble, b.expired(at: t) { bubble = nil }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
-        if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
+        if ink.contains(where: { $0.until < t }) {
+            ink.removeAll { $0.until < t }
+            pruneInk()
+        }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }

@@ -118,6 +118,7 @@ callout #N "text" [size] [side] [colour]   (a text box beside element #N)
 
 COACH_NOTE = (
     "Coaching: show only the NEXT step (say it, point at it, add a callout if it needs explaining), then stop. "
+    "Marks stay on screen until cleared: when the user has done a step, write clear before you show the next one. "
     "Do not write done after a step: Freefall waits for the user to do it and sends you the new screen. "
     'Write done "summary" only when the whole task is complete, or right away if the user only asked a question.'
 )

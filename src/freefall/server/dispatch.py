@@ -188,9 +188,16 @@ class WireGate(SafetyGate):
         return v
 
 
-# How long a callout stays up (the client fades it at the end): long enough
-# to read a sentence while doing the step.
+# How long a callout stays up (the client fades it at the end). With
+# `notes_stay` (the default) it stays until it is cleared: by asking, by Esc,
+# or by the X on the note. The hour is only a backstop for a forgotten note.
+# Otherwise: long enough to read a sentence while doing the step.
+CALLOUT_STAY_MS = 3_600_000
 CALLOUT_TTL_MS = 12_000
+
+
+def callout_ttl_ms(cfg) -> int:
+    return CALLOUT_STAY_MS if getattr(cfg, "notes_stay", True) else CALLOUT_TTL_MS
 
 
 class DryRunOnly(ValueError):
@@ -241,7 +248,7 @@ class WireSink(Executor):
             await s.emit("ink.draw", shape="callout",
                          params={"x": a["x"], "y": a["y"], "w": 1, "h": 1, "text": a["text"],
                                  "size": look["size"], "side": a["side"]},
-                         color=look["color"], ttl_ms=CALLOUT_TTL_MS)
+                         color=look["color"], ttl_ms=callout_ttl_ms(getattr(s, "cfg", None)))
             return ExecResult(cmd, posted_t=s.clock.now())
         if s.local:
             res = await super().execute(cmd, frame)

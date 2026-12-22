@@ -436,6 +436,7 @@ class Session:
             brain="freefall/0.2",
             provider=self.cfg.provider,
             decider=self.cfg.decider,
+            notes_stay=bool(getattr(self.cfg, "notes_stay", True)),
         )
         await self.emit("computer.label.updated", label=self.status)
 
@@ -1192,6 +1193,10 @@ class Session:
                 live_log.info("task %s: not confirmed", t.id)
                 return await self.not_confirmed(t)
             await self.label("Thinking")
+            if self.mode == "guide" and getattr(self.cfg, "notes_stay", True):
+                # Marks stay until cleared, so a new question starts clean:
+                # the last answer's marks would point at the wrong things.
+                await self.emit("ink.draw", shape="clear", params={})
             # Coaching waits for the user between steps; the brain keeps that
             # time off its own budget, so the deadline here allows for it too.
             limit = self.cfg.max_seconds

@@ -389,6 +389,8 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var brain: String?
     public var provider: String?
     public var decider: String?
+    /// Notes and marks stay until cleared. Missing (an older brain): they fade.
+    public var notes_stay: Bool?
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {

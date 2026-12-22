@@ -96,6 +96,8 @@ public final class ClientSession {
     public let connection: BrainConnection
     public let overlay: OverlayController?
     public private(set) var sessionID: String?
+    /// Marks wait to be cleared instead of fading (`notes_stay` in the brain's config).
+    var notesStay = false
     public private(set) var busy = false
     public private(set) var stopped = false
     var capturer: ScreenCapturer?
@@ -504,6 +506,7 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                notesStay = c.notes_stay ?? false
                 events.connected(c)
             }
         case EventType.labelUpdated:
@@ -588,15 +591,21 @@ public final class ClientSession {
     }
 
     func ink(_ i: InkDraw) {
+        if i.shape == "clear" {
+            overlay?.model.clearInk()
+            return
+        }
         guard let o = overlay, let m = latest else { return }
         let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
         let h = i.params["h"]?.double ?? w
         let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
         let color = Self.inkColor(i.color) ?? Theme.Palette.canopy
+        let life = Double(i.ttl_ms ?? 1200) / 1000
         o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), color: color,
-                           until: BuddyModel.now + Double(i.ttl_ms ?? 1200) / 1000, text: i.params["text"]?.string,
-                           clip: inkClip(m), size: i.params["size"]?.string, side: i.params["side"]?.string))
+                           until: BuddyModel.now + life, text: i.params["text"]?.string,
+                           clip: inkClip(m), size: i.params["size"]?.string, side: i.params["side"]?.string,
+                           closable: life >= BuddyModel.closableAfter))
     }
 
     /// `#rrggbb` from the brain (callout colours), else nil (the theme colour).
@@ -661,7 +670,8 @@ public final class ClientSession {
         guard let mark = Self.mark(for: c, mapping: mapping, area: out.area, at: out.cursor) else { return }
         events.guide(mark)
         guard let o = overlay else { return }
-        let until = BuddyModel.now + BuddyModel.guideInkSeconds
+        let until = BuddyModel.now + (notesStay ? BuddyModel.stayInkSeconds : BuddyModel.guideInkSeconds)
+        let stay = notesStay, group = UUID()
         let color = Theme.Palette.canopy
         let clip = inkClip(mapping)
         switch mark.kind {
@@ -670,17 +680,17 @@ public final class ClientSession {
         case "point":
             if let p = mark.point { o.model.point(to: p) }
             if let label = mark.label, !label.isEmpty, let r = mark.rect {
-                o.model.draw(.init(shape: "label", rect: r, color: color, until: until, text: label))
+                o.model.draw(.init(shape: "label", rect: r, color: color, until: until, text: label, closable: stay, group: group))
             }
             if let r = mark.rect, r.width > 2, r.height > 2 {  // an element: outline it too
-                o.model.draw(.init(shape: "highlight", rect: r, color: color, until: until, clip: clip))
+                o.model.draw(.init(shape: "highlight", rect: r, color: color, until: until, clip: clip, closable: stay, group: group))
             }
         case "arrow":
             if let r = mark.rect, let p = mark.point {
-                o.model.draw(.init(shape: "arrow", rect: CGRect(origin: r.origin, size: .zero), color: color, until: until, end: p, clip: clip))
+                o.model.draw(.init(shape: "arrow", rect: CGRect(origin: r.origin, size: .zero), color: color, until: until, end: p, clip: clip, closable: stay, group: group))
             }
         default:
-            if let r = mark.rect { o.model.draw(.init(shape: mark.kind, rect: r, color: color, until: until, clip: clip)) }
+            if let r = mark.rect { o.model.draw(.init(shape: mark.kind, rect: r, color: color, until: until, clip: clip, closable: stay, group: group)) }
         }
     }
 
