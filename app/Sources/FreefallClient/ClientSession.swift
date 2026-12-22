@@ -214,6 +214,7 @@ public final class ClientSession {
         connection.onOpen = nil
         connection.onClose = nil
         halt(nack: nil)
+        work.sync {}  // the app may quit next: nothing stays held down
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         if let o = screenObserver { NotificationCenter.default.removeObserver(o) }
@@ -843,8 +844,11 @@ public final class ClientSession {
         }
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
+            let since = backend.stops
             self.work.async {
-                let out = backend.run(eventsOnly: cmd.events_only == true) { backend.execute(command, mapping: mapping) }
+                guard let out = backend.run(since: since, {
+                    backend.run(eventsOnly: cmd.events_only == true) { backend.execute(command, mapping: mapping) }
+                }) else { return }  // stopped before it started
                 DispatchQueue.main.async {
                     if self.generation == ticket { self.finish(cmd, out) }
                 }
@@ -870,10 +874,13 @@ public final class ClientSession {
         let mapping = latest
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
+            let since = backend.stops
             self.work.async {
-                let out = backend.run(eventsOnly: cmd.events_only == true) {
-                    backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
-                }
+                guard let out = backend.run(since: since, {
+                    backend.run(eventsOnly: cmd.events_only == true) {
+                        backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
+                    }
+                }) else { return }
                 DispatchQueue.main.async {
                     guard self.generation == ticket else { return }
                     if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
@@ -932,7 +939,8 @@ public final class ClientSession {
         switch d {
         case .ignore: return
         case .interrupt:
-            let acting = busy || reviewing || !executor.held.isEmpty
+            // Keys already on their way up are no reason to stop again.
+            let acting = busy || reviewing || (releasing == 0 && !executor.held.isEmpty)
             tookOverAt = clock.now()
             if acting { halt(nack: .userInput) }
         case .killAll:
@@ -948,7 +956,12 @@ public final class ClientSession {
         halt(nack: .escape)
     }
 
-    /// Cancel pending work, release held input, tell the brain.
+    /// Stops whose release still waits for the running command to end.
+    private var releasing = 0
+
+    /// Cancel pending work, release held input, tell the brain. Never waits
+    /// for the running command: a slow app would otherwise block the main
+    /// thread, and with it the second Esc.
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
@@ -961,9 +974,14 @@ public final class ClientSession {
         inFlight = nil
         busy = false
         generation = UUID()
-        let released = work.sync {
+        simulation.stopRunning()
+        executor.stopRunning()
+        let released = releasing == 0 ? executor.held.names : []  // going up now
+        releasing += 1
+        work.async { [simulation, executor, weak self] in
             simulation.releaseAll()
-            return executor.releaseAll()
+            executor.releaseAll()
+            DispatchQueue.main.async { self?.releasing -= 1 }
         }
         guard let scope else { return }
         if !ids.isEmpty || scope == .escape || !released.isEmpty || wasReviewing {

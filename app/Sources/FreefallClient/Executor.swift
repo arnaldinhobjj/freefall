@@ -59,7 +59,19 @@ public final class Executor {
     public var targetApp: String?
     public let poster: EventPoster
     public let clock: SessionClock
-    public private(set) var held = HeldState()
+    /// Changed on the session's input queue, read from the main thread too.
+    public private(set) var held: HeldState {
+        get { lock.lock(); defer { lock.unlock() }; return _held }
+        set { lock.lock(); defer { lock.unlock() }; _held = newValue }
+    }
+    private var _held = HeldState()
+    private let lock = NSLock()
+    /// How often `stopRunning` was called. A command carries the count it was
+    /// queued at; once they differ it posts nothing more.
+    public var stops: Int { lock.lock(); defer { lock.unlock() }; return _stops }
+    private var _stops = 0
+    /// The count the running command was queued at (input queue only).
+    private var runningSince: Int?
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
@@ -256,6 +268,7 @@ public final class Executor {
     func postAll(_ evs: [OSEvent], to target: PostTarget) throws {
         do {
             for e in evs {
+                if let since = runningSince, since != stops { throw PostError.stopped }
                 try poster.post(e, to: target)
                 if e.kind != .sleep { postedCount += 1 }
                 // Track only events actually posted, including partial chords and drags.
@@ -268,6 +281,8 @@ public final class Executor {
                 default: break
                 }
             }
+        } catch PostError.stopped {
+            throw PostError.stopped  // whoever stopped it releases what is held
         } catch {
             releaseAll()
             throw error
@@ -745,6 +760,23 @@ public final class Executor {
         preferAX = false
         defer { preferAX = prev }
         return body()
+    }
+
+    /// Run a queued command unless a stop came after `since` (`stops` when it
+    /// was queued). Call on the executor's queue.
+    public func run<T>(since: Int, _ body: () -> T) -> T? {
+        guard since == stops else { return nil }
+        runningSince = since
+        defer { runningSince = nil }
+        return body()
+    }
+
+    /// Any thread: the running command ends before its next event, and queued
+    /// ones do not start. What it holds down is released by `releaseAll`.
+    public func stopRunning() {
+        lock.lock()
+        _stops += 1
+        lock.unlock()
     }
 
     /// The target comes forward a moment after a click in it or an `open`.

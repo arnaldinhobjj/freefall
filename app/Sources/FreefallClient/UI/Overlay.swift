@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Transparent panel covering one screen at screen-saver level. Click-through
@@ -241,12 +242,15 @@ struct PillContent: View {
     }
 }
 
-/// Owns the overlay windows and steps the model at 60 Hz.
+/// Owns the overlay windows and steps the model at 60 Hz, or 10 Hz while
+/// nothing moves.
 public final class OverlayController {
     public let model: BuddyModel
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
+    private var wake: AnyCancellable?
+    static let fast = 1.0 / 60, slow = 0.1
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
@@ -254,10 +258,14 @@ public final class OverlayController {
 
     public func show() {
         rebuild()
-        timer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        schedule(Self.fast)
+        // Any change of the model ends the slow steps at once.
+        wake = model.objectWillChange.sink { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, let t = self.timer, t.timeInterval > Self.fast * 2 else { return }
+                self.schedule(Self.fast)
+            }
+        }
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -265,7 +273,15 @@ public final class OverlayController {
         }
     }
 
+    private func schedule(_ interval: Double) {
+        timer?.invalidate()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
     public func hide() {
+        wake = nil
         timer?.invalidate()
         timer = nil
         panels.forEach { $0.orderOut(nil) }
@@ -315,5 +331,6 @@ public final class OverlayController {
         for p in panels where p.ignoresMouseEvents == overPill {
             p.ignoresMouseEvents = !overPill
         }
+        if let t = timer, model.resting, t.timeInterval < Self.slow { schedule(Self.slow) }
     }
 }

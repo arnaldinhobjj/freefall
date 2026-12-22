@@ -154,6 +154,7 @@ public final class BuddyModel: ObservableObject {
 
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state
+        pose.time = Self.now  // it stands still while nothing moves; effects start from here
         state = s
         labelText = text ?? s.word
         if changed {
@@ -232,6 +233,7 @@ public final class BuddyModel: ObservableObject {
     public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
         let t = Self.now
         holdUntil = nil
+        pose.time = t  // published, so a resting overlay wakes for the flight
         if Theme.Motion.reduce {
             pose.tip = target
             flight = nil
@@ -292,8 +294,11 @@ public final class BuddyModel: ObservableObject {
             landing.removeAll { $0.0 <= t }
             due.forEach { $0.1() }
         }
-        // idle breathing 2 s after the last state change
-        if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {
+        // Idle breathing from 2 s after the last state change. Waiting for the
+        // user (idle, paused) it comes to rest after a few breaths.
+        let breathing = t - lastStateChange - 2
+        let rests = (state == .idle || state == .paused) && breathing >= Self.restingBreaths * Theme.Buddy.breathPeriod
+        if !Theme.Motion.reduce, flight == nil, breathing > 0, !rests {
             p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
         } else {
             p.breath = 0
@@ -311,7 +316,27 @@ public final class BuddyModel: ObservableObject {
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
-        pose = p
+        // Publish only what changes the picture: every publish redraws the
+        // overlay on each display, 60 times a second.
+        var still = p
+        still.time = pose.time
+        if still != pose || animates(at: t) { pose = p }
+    }
+
+    /// Breaths an idle or paused companion takes before it rests.
+    static let restingBreaths = 3.0
+
+    /// Whether something on the overlay moves with the time alone.
+    func animates(at t: Double) -> Bool {
+        if flight != nil || ripple != nil || burstStart != nil || confirm != nil { return true }
+        if state == .listening || state == .thinking || bubble?.style == .say { return true }
+        return ink.contains { $0.until - t < $0.fade }
+    }
+
+    /// Nothing moves and nothing can be clicked: the overlay may look less often.
+    var resting: Bool {
+        state == .idle && !followPointer && landing.isEmpty && ink.isEmpty && holdUntil == nil && !animates(at: Self.now)
+            && Self.now - lastStateChange > 2 + Self.restingBreaths * Theme.Buddy.breathPeriod
     }
 }
 

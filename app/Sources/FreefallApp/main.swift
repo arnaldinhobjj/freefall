@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var taskObserver: AnyCancellable?
     private var activationObserver: NSObjectProtocol?
     private var resignObserver: NSObjectProtocol?
+    private var foldObserver: AnyCancellable?
     private var disclosureObserver: NSObjectProtocol?
     /// The app that was in front before Freefall's window, so a task asked for
     /// from the window can hand the keyboard back to it.
@@ -154,6 +155,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bar?.setAccessibilityHelp(state.status == .connected ? state.sendingText : "Not sending anything")
     }
 
+    /// Folded with Esc, × or Stop, the panel would stay the key window and
+    /// swallow what is typed next: give the keyboard back to the app in front.
+    func releaseKeyboard() {
+        guard let bar, barModel.collapsed, bar.isKeyWindow else { return }
+        bar.orderOut(nil)  // the only way to give up the key window without activating another app
+        bar.orderFrontRegardless()
+        // Freefall itself may be in front, after one of its windows was used.
+        if NSApp.isActive, !windows.values.contains(where: { $0.isVisible }), let other = lastOtherApp, !other.isTerminated {
+            other.activate()
+        }
+    }
+
     /// Show the cloud. `focus` opens the bar under it with the cursor in its
     /// field; otherwise it shows just the cloud without taking the keyboard
     /// from the app in front.
@@ -171,6 +184,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             resignObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
                 self?.barModel.collapsed = true
+            }
+            // Not deduplicated: Stop on the folded bar folds it again.
+            foldObserver = barModel.$collapsed.sink { [weak self] folded in
+                if folded { DispatchQueue.main.async { self?.releaseKeyboard() } }
             }
         }
         if focus {

@@ -33,6 +33,28 @@ import Testing
         #expect(ex.execute(.press(keys: ["return"]), mapping: mapping).ok)
     }
 
+    @Test func aStopEndsTheRunningCommand() throws {
+        final class StopsAtThird: EventPoster {
+            var log: [OSEvent] = []
+            var onThird: () -> Void = {}
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                log.append(e)
+                if log.count == 3 { onThird() }
+            }
+        }
+        let poster = StopsAtThird()
+        let ex = Executor(mode: .drive, poster: poster)
+        poster.onThird = { ex.stopRunning() }
+        let since = ex.stops
+        let out = try #require(ex.run(since: since) { ex.execute(.drag(x1: 10, y1: 10, x2: 500, y2: 500), mapping: mapping) })
+        #expect(!out.ok && poster.log.count == 3)
+        #expect(ex.held.names == ["mouse_left"])  // the stop releases it
+        #expect(ex.releaseAll() == ["mouse_left"] && poster.log.last?.kind == .mouseUp && ex.held.isEmpty)
+        // Queued before the stop: never starts. Queued after it: runs.
+        #expect(ex.run(since: since) { true } == nil)
+        #expect(ex.run(since: ex.stops) { true } == true)
+    }
+
     @Test func aPressThatTimesOutWasStillIssued() {
         #expect(AXNode.issued(.success) && AXNode.issued(.cannotComplete))
         #expect(!AXNode.issued(.actionUnsupported) && !AXNode.issued(.invalidUIElement))
@@ -74,6 +96,24 @@ import Testing
         #expect(m.state == .listening)
     }
 
+    @Test func anIdleOverlayStopsRedrawing() {
+        let m = BuddyModel()
+        let t0 = BuddyModel.now
+        m.set(state: .idle, text: "")
+        var redraws = 0
+        let sub = m.objectWillChange.sink { redraws += 1 }
+        defer { sub.cancel() }
+        m.advance(pointer: .zero, now: t0 + 60)
+        redraws = 0
+        for i in 1...60 { m.advance(pointer: CGPoint(x: i, y: i), now: t0 + 60 + Double(i) / 60) }
+        #expect(redraws == 0)
+        m.micOpen = true
+        m.setLabel("Listening")
+        redraws = 0
+        m.advance(pointer: .zero, now: t0 + 62)
+        #expect(redraws > 0)
+    }
+
     @Test func theReviewPauseKeepsThePill() {
         #expect(BuddyState(label: "Sending in 3 s") == .working)
         #expect(BuddyState(label: "Deleting in 3 s") == .working)
@@ -105,6 +145,18 @@ import Testing
         s.userInput(.interrupt)
         #expect(!s.reviewing)
         #expect(log.contains { $0.hasPrefix("nack user-input") })
+    }
+
+    @Test func stoppingDoesNotWaitForASlowCommand() {
+        let s = session()
+        let slow = DispatchSemaphore(value: 0)
+        s.work.async { slow.wait() }  // an app that does not answer
+        let t = s.clock.now()
+        s.userInput(.interrupt)
+        s.userInput(.killAll)
+        #expect(s.clock.now() - t < 0.5 && s.stopped)
+        slow.signal()
+        s.work.sync {}
     }
 
     @Test func commandsWaitWhileTheUserIsStillBusy() {
