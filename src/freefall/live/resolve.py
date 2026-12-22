@@ -110,6 +110,17 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     return min(s, 1.0)
 
 
+def names(phrase: set[str], c: dict) -> bool:
+    """Is `phrase` ("last name") what `c` is called? Every word is in its
+    name and, but for a text field, little else is: a row "Your last message
+    bounced" or a button "Delete last message" is not "the last message"."""
+    name = next((str(c[k]) for k in ("title", "label", "placeholder", "id", "value") if c.get(k)), "")
+    label = set(words(name))
+    if not phrase <= label:
+        return False
+    return role_of(c) in TEXT_ROLES or len(phrase) >= 0.75 * len(label - STOP)
+
+
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
     toks = words(target)
@@ -127,10 +138,9 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     if best < threshold:
         return None
     if ordinal is not None and content:
-        # "last name field", "First Avenue": the ordinal is part of the name
-        # when an element carries it next to all the other words.
-        named = [(s, c) for s, c in scored if s >= threshold
-                 and {t for t in toks if t in ORDINALS} | set(content) <= set(words(candidate_text(c)))]
+        # "last name field", "First Avenue": the ordinal is part of the name.
+        phrase = {t for t in toks if t in ORDINALS} | set(content)
+        named = [(s, c) for s, c in scored if s >= threshold and names(phrase, c)]
         if named:
             ordinal, scored = None, named
     if ordinal is None:
