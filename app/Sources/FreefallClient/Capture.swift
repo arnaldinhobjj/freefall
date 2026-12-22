@@ -23,9 +23,12 @@ public struct CapturedFrame: Sendable {
     public var windows: Int?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
+    /// `region` goes with every frame, whole display or not: the brain's own
+    /// list of displays is from the start of the session, and the resolution
+    /// or arrangement may have changed since.
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
-                  region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows)
+                  region: [display.x, display.y, display.widthPt, display.heightPt], windows: windows)
     }
 }
 
