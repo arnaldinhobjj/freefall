@@ -910,6 +910,8 @@ class Session:
                 if await self.pause_for_user(d):
                     return  # the task waits for the user to stop, then carries on
                 live_log.info("task %s: the app refused input (%s)", self.current, str(d.get("scope") or "")[:40])
+                if d.get("scope") == "escape" and self.live is not None:
+                    self.live.drop_speech()  # the Stop button or Esc twice
                 await self.stop()
                 # Esc twice stops the task, not Live: hands free keeps
                 # listening (Live goes off only with live.stop, the toggle).
@@ -1217,6 +1219,8 @@ class Session:
             return False  # still waiting for the end of its own sentence
         words = set(addressee_words(request))
         if always and len(words) <= 3 and self.STOP_WORDS & words:
+            if self.live is not None:
+                self.live.drop_speech()
             await self.stop()  # typed "stop": the same as saying it
             return True
         if b is None:
