@@ -1570,6 +1570,8 @@ class Session:
             async with asyncio.timeout(limit) as self.deadline:
                 await self.fresh()
                 result = await b.run(t.title)
+                if result.status in ("runaway", "max_turns"):
+                    result.summary = await b.why_unfinished(result.summary)
             if self.job_brain is b:
                 self.job_brain = None  # it takes no more words, and its costs are not the next task's
             if b.cfg.guide:
@@ -1591,7 +1593,7 @@ class Session:
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
                 message = "Task ended without verification"
-                if result.status == "runaway":
+                if result.status in ("runaway", "max_turns"):
                     message = result.summary = self.unfinished(t.title, result.summary)
                 if "openrouter_privacy" in (result.error or ""):
                     # A fixed sentence, not the provider's error text.
@@ -1644,9 +1646,9 @@ class Session:
         """Hands free there is no screen to glance at: say how a task ended,
         as Skydive does. Nothing when the planner already spoke this task,
         when it asked the user something, or when the user stopped it."""
-        if not self.hands_free() or (said and status != "runaway") or status in ("asked", "stopped"):
+        if not self.hands_free() or (said and status not in ("runaway", "max_turns")) or status in ("asked", "stopped"):
             return
-        if status == "runaway" and summary:
+        if status in ("runaway", "max_turns") and summary:
             await self.emit("say", text=summary)
             return
         if status == "done":

@@ -25,7 +25,7 @@ QUESTIONS = [
 def mock_http(handler):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     # All of them use the pooled client from providers._http.
-    with patch("freefall.providers.openai_responses.client", return_value=client), patch(
+    with patch("freefall.providers._http.client", return_value=client), patch(
         "freefall.decide.openai_decisions.client", return_value=client
     ), patch("freefall.decide.jev.client", return_value=client):
         yield client
