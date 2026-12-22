@@ -227,7 +227,11 @@ def stt_cases():
 
 
 YES = ["yes", "Yes, go ahead", "yeah no", "ok", "sure thing do it", "yes yes yes yes yes yes yes", "no", "nope yes",
-       "Sim", "não", "yes, don't", "Yes’ please", "", "right away wait", "confirm", "go"]
+       "Sim", "não", "yes, don't", "Yes’ please", "", "right away wait", "confirm", "go",
+       "okay, never mind", "ok nevermind", "yeah, forget it", "ok hold on", "yes, can’t do that", "yes but the other one",
+       "go back", "go for it", "do it", "do the other one", "do you mean Safari?", "OK Freefall, open Notes",
+       "Okay, Free fall. Scroll down.", "Freefall, yes", "Hey Freefall, go ahead", "Okay Freefall", "yes Freefall",
+       "sim, espera", "oui, arrête", "go Freefall"]
 
 
 class _Req:

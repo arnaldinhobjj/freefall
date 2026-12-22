@@ -5,7 +5,6 @@
 //! Not ported yet: the streamed (Realtime WebSocket) transcriber and live
 //! voice agents.
 
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -392,13 +391,63 @@ pub const NO_WORDS: &[&str] = &[
     "no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao", "non", "attends", "nein",
     "nicht", "warte",
 ];
+/// After a yes word: takes it back or changes the request.
+pub const TAKES_BACK: &[&str] = &[
+    "nevermind",
+    "forget",
+    "abort",
+    "halt",
+    "hold",
+    "enough",
+    "cannot",
+    "cant",
+    "wont",
+    "nothing",
+    "wrong",
+    "but",
+    "instead",
+    "actually",
+    "rather",
+    "later",
+    "pare",
+    "para",
+    "espera",
+    "cancela",
+    "mas",
+    "pero",
+    "arrête",
+    "arrete",
+    "arrêtez",
+    "attendez",
+    "mais",
+    "stopp",
+    "aber",
+];
+/// "go" and "do" are a yes alone or like this; "go back" is a request.
+pub const GO_DO: &[&str] = &["ahead", "for", "on", "it", "that", "this", "so", "do", "please", "now", "right"];
+/// `live/addressee.py` LEADING_WAKE: "Freefall, ..." or "OK Freefall, ...".
+static LEADING_WAKE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\W*(?:(?:hey|ok|okay|oi|olá|ola)\W+)?(?:free\s*-?\s*fall|freefall)\b[\s.,!?:;…-]*").unwrap()
+});
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w'’]+").unwrap());
 
 /// A short answer that starts with yes (or the like) and holds no "no",
 /// "don't", "cancel", "wait"...: "Yes, go ahead" approves, "yeah no" not.
+/// A leading "Freefall" or "OK Freefall" is the name, not the answer.
 pub fn is_yes(text: &str) -> bool {
-    let low = text.to_lowercase().replace('’', "'");
+    let text = crate::py::strip(text);
+    let rest = match LEADING_WAKE.find(text) {
+        Ok(Some(m)) => crate::py::strip(&text[m.end()..]),
+        _ => text,
+    };
+    let low = if rest.is_empty() { text } else { rest }.to_lowercase().replace('’', "'");
     let words: Vec<String> = WORDS.find_iter(&low).filter_map(Result::ok).map(|m| m.as_str().to_string()).collect();
-    let set: BTreeSet<&str> = words.iter().map(String::as_str).collect();
-    !words.is_empty() && words.len() <= 6 && YES_WORDS.contains(&words[0].as_str()) && !NO_WORDS.iter().any(|n| set.contains(n))
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    if words.is_empty() || words.len() > 6 || !YES_WORDS.contains(&words[0]) {
+        return false;
+    }
+    if matches!(words[0], "go" | "do") && words.len() > 1 && !GO_DO.contains(&words[1]) && words[1] != "freefall" {
+        return false;
+    }
+    !words.iter().any(|w| NO_WORDS.contains(w) || TAKES_BACK.contains(w) || w.ends_with("n't"))
 }

@@ -70,13 +70,25 @@ YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "righ
              "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí", "oui", "ouais", "d'accord", "ja", "jawohl"}
 NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao",
              "non", "attends", "nein", "nicht", "warte"}
+# After a yes word: takes it back ("okay, never mind") or changes the request
+# ("yes but the other one"). Only is_yes reads these.
+TAKES_BACK = {"nevermind", "forget", "abort", "halt", "hold", "enough", "cannot", "cant", "wont", "nothing", "wrong",
+              "but", "instead", "actually", "rather", "later", "pare", "para", "espera", "cancela", "mas", "pero",
+              "arrête", "arrete", "arrêtez", "attendez", "mais", "stopp", "aber"}
+# "go" and "do" are a yes alone or like this; "go back", "do the other one" are requests.
+GO_DO = {"ahead", "for", "on", "it", "that", "this", "so", "do", "please", "now", "right"}
 
 
 def is_yes(text):
     """A short answer that starts with yes (or the like) and holds no "no",
-    "don't", "cancel", "wait"...: "Yes, go ahead" approves, "yeah no" not."""
-    words = re.findall(r"[\w'’]+", text.lower().replace("’", "'"))
-    return bool(words) and len(words) <= 6 and words[0] in YES_WORDS and not NO_WORDS.intersection(words)
+    "don't", "cancel", "wait"...: "Yes, go ahead" approves, "yeah no" not.
+    A leading "Freefall" or "OK Freefall" is the name, not the answer."""
+    words = re.findall(r"[\w'’]+", (strip_wake(text) or text).lower().replace("’", "'"))
+    if not words or len(words) > 6 or words[0] not in YES_WORDS:
+        return False
+    if words[0] in ("go", "do") and len(words) > 1 and words[1] not in GO_DO and words[1] != "freefall":
+        return False
+    return not any(w in NO_WORDS or w in TAKES_BACK or w.endswith("n't") for w in words)
 
 
 def _loopback(ws):
