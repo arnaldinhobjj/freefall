@@ -42,7 +42,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ModelRefused, ProviderError, StreamTiming, ToolSpec
 from .chatgpt import _ENV_KEEP as _CODEX_ENV
 from .chatgpt import child_env as cli_env
 from .chatgpt import find_cli, ownership_issue
@@ -490,7 +490,7 @@ class ClaudeCodeProvider:
             stop = (ev.get("delta") or {}).get("stop_reason")
             self.timing.output_tokens = (ev.get("usage") or {}).get("output_tokens")
             if stop == "refusal":
-                raise ProviderError("Claude refused this request.")
+                raise ModelRefused("Claude refused this request.")
             if stop not in (None, "end_turn", "stop_sequence"):
                 self.timing.truncated = True
         return ""

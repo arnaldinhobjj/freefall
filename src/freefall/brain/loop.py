@@ -31,7 +31,7 @@ from ..decide import base as dq
 from ..decide import taxonomy
 from ..decide.base import Decider
 from .. import learn
-from ..providers.base import Message, Provider
+from ..providers.base import Message, ModelRefused, Provider, ProviderError
 from ..redact import redact
 from ..safety import injection
 from ..safety.gate import SafetyGate, Verdict
@@ -342,6 +342,7 @@ class Brain:
         self._failed_turns = 0  # turns in a row with a failed line
         self._last_key, self._key_repeats = "", 0  # the same key press in a row, this turn
         self._before: Frame | None = None  # the screen when the task started
+        self._turn_ran = False  # a line of this turn was handed on to run
         self._closing: asyncio.Future | None = None  # the text of `done` when an overlapped turn begins with it
         self._refused_in_a_row = 0  # repeats refused one after another, this turn
         self._acts: list[str] = []  # every acting line this task, elements by name and place (see cycled)
@@ -1030,8 +1031,20 @@ class Brain:
         )
         self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context,
                   elements=len(table) if table else 0)
-        n_cmds, stopped, text_parts, parser = await self._stream_turn(turn, frame, table, messages, images,
-                                                                       request_t, obs_t)
+        self._turn_ran = False
+        said = len(self.feedback)
+        try:
+            streamed = await self._stream_turn(turn, frame, table, messages, images, request_t, obs_t)
+        except ModelRefused:
+            # Once more, the same request word for word, and only while
+            # nothing of the refused reply has run: none of its text is used.
+            if self._turn_ran or self.killswitch.stopped or self.interrupted.is_set():
+                raise
+            self._log("refused_retry", turn=turn)
+            del self.feedback[said:]
+            self._turn_wrote, self._closing = set(), None
+            streamed = await self._stream_turn(turn, frame, table, messages, images, request_t, obs_t)
+        n_cmds, stopped, text_parts, parser = streamed
         self._turn_done(turn, n_cmds, text_parts, parser)
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
@@ -1143,6 +1156,7 @@ class Brain:
                 cmd, timing, assessment = item
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
+                self._turn_ran = True
                 await self._dispatch(cmd, timing, frame, assessment)
                 if cmd.verb in MUTATING and timing.extra.get("verdict") not in ("deny", "skip"):
                     self._turn_mutated = True
@@ -1623,7 +1637,8 @@ class Brain:
             self.tasks.add(task, activate=True)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            return RunResult("error", summary="Freefall cannot see the screen. Check the Screen Recording permission",
+                             error="no frames captured (Screen Recording permission?)")
         self._before = first
         if self.transcript:
             await self.ground_target(self.transcript[-1], first)
@@ -1708,7 +1723,7 @@ class Brain:
                     # and what is left for them. Its other steps never run.
                     await asyncio.wait({closing, turn_task}, timeout=self.cfg.closing_wait_s,
                                        return_when=asyncio.FIRST_COMPLETED)
-                    words = closing.result() if closing.done() else None
+                    words = closing.result() if closing.done() and self._closing is closing else None
                 if p is not None and p >= threshold and not self._steered():
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
@@ -1724,6 +1739,7 @@ class Brain:
                 n, stopped = await turn_task
             except Exception as exc:
                 result.status, result.error = "error", f"{type(exc).__name__}: {redact(str(exc))[:300]}"
+                result.summary = plain_error(exc)
                 break
             result.commands += n
             self._failed_turns = self._failed_turns + 1 if self._step_failed else 0
@@ -1875,6 +1891,22 @@ def commits(cmd: Command) -> bool:
     if cmd.verb == "press" and {"return", "enter"} & set(cmd.args["keys"]):
         return True
     return bool(taxonomy.kinds(describe_command(cmd)))
+
+
+def plain_error(exc: BaseException) -> str:
+    """Why a task ended in an error, in words for the user. Never the
+    provider's own text: it can quote the request."""
+    if isinstance(exc, ModelRefused):
+        return "The AI model refused to go on with it"
+    if not isinstance(exc, ProviderError):
+        return ("The AI model did not answer" if isinstance(exc, (TimeoutError, ConnectionError))
+                else "Something went wrong inside Freefall")
+    text = str(exc).lower()
+    if re.search(r"\b(?:401|403)\b|api key|sign(?:ed)? in|log ?in", text):
+        return "The AI model needs a valid key or sign-in"
+    if re.search(r"\b429\b|rate.?limit|usage limit|quota", text):
+        return "The AI model's usage limit was reached"
+    return "The AI model reported a problem"
 
 
 def cycled(acts: list[str]) -> bool:

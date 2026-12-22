@@ -45,7 +45,7 @@ def session():
     s.live = LiveAgent(s, Backend(), None, None)
     s.planned = []
 
-    async def plan(b, t, ask=False):
+    async def plan(b, t, ask=False, request=None):
         s.planned.append(t.title)
         await asyncio.sleep(30)
 
