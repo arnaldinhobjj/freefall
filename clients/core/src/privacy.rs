@@ -166,6 +166,9 @@ pub struct AxNode {
 }
 
 pub const MAX_ELEMENTS: usize = 150;
+/// Characters of an element's value that are sent, as in the Swift client: a
+/// text area's value is the whole document.
+const MAX_VALUE_CHARS: usize = 120;
 const CONTROLS: [&str; 11] =
     ["button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider"];
 const CONTENT: [&str; 2] = ["text", "image"];
@@ -212,7 +215,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             label: n.label.clone(),
             placeholder: n.placeholder.clone(),
             id: n.id.clone(),
-            value: n.value.clone(),
+            value: n.value.as_ref().map(|v| v.chars().take(MAX_VALUE_CHARS).collect()),
             enabled: (!n.enabled).then_some(false),
             x: n.rect[0],
             y: n.rect[1],
@@ -333,5 +336,13 @@ mod tests {
         assert_eq!(frontmost_for_wire(Some(APP), &private()), Some("FixtureApp".into()));
         assert_eq!(frontmost_for_wire(Some(OTHER), &private()), None);
         assert_eq!(frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }), None);
+    }
+
+    #[test]
+    fn a_document_sends_only_the_start_of_its_text() {
+        let mut doc = node("field", "Document", APP, [0, 0, 400, 300]);
+        doc.value = Some("é".repeat(9_000_000)); // the brain closes the socket on a frame over 8 MiB
+        let (table, _) = element_table(&[doc], APP, [400, 300]);
+        assert_eq!(table[0].value.as_ref().unwrap().chars().count(), 120);
     }
 }
