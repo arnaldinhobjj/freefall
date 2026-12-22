@@ -226,6 +226,8 @@ class Session:
         self.job_brain = None
         # Set during a review pause (WireGate.pause_for_review): False cancels the step.
         self.review_cancel = None
+        self.judging = 0  # sentences being judged right now (hear)
+        self.spoken_stops = 0  # "stop" heard: what was still being judged then never runs
         self.finals_heard = 0  # final transcripts heard hands free (hear_partial checks it)
         self.same_machine = ws is None or _loopback(ws)
         # Full access: paths the AI created (SafetyGate), kept across
@@ -1620,6 +1622,10 @@ class Session:
             return {"ok": True, "heard": "request", "early": True}
         words = set(addressee_words(text))
         short = len(words) <= 4
+        judging = self.judging > 0
+        if short and self.STOP_WORDS & words:
+            self.spoken_stops += 1
+        stops = self.spoken_stops
         # Before the echo check: "yes, go ahead" shares words with "Should I
         # go ahead?" and must not be taken for Freefall's own voice.
         if self.readback is not None and (is_yes(text) or (short and NO_WORDS & words)):
@@ -1640,6 +1646,11 @@ class Session:
             live_log.info("live heard a sentence: addressed=yes why=stop")
             await self.hush()
             await self.stop()
+            return {"ok": True, "heard": "stop"}
+        if judging and short and self.STOP_WORDS & words:
+            # The request before it had not started yet: now it never does.
+            live_log.info("live heard a sentence: addressed=yes why=stop-judging")
+            await self.hush()
             return {"ok": True, "heard": "stop"}
         if short and self.STOP_WORDS & words and self.said and self.clock.now() - self.said[-1][0] <= self.HUSH_S:
             # No task, but Freefall may still be talking (Mac test: a spoken
@@ -1668,13 +1679,20 @@ class Session:
             # is the answer, as in a conversation. No model call needed.
             verdict = Verdict(True, "reply")
         else:
-            verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent)
+            self.judging += 1
+            try:
+                verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent)
+            finally:
+                self.judging -= 1
         live_log.info("live heard a sentence: addressed=%s why=%s judge_ms=%.0f",
                  "yes" if verdict.addressed else "no", verdict.why, verdict.ms)
         if self.telemetry:
             self.telemetry.event("live_heard", addressed=verdict.addressed, why=verdict.why, ms=round(verdict.ms, 1))
         if not verdict.addressed:
             return {"ok": True, "heard": "not for Freefall", "why": verdict.why}
+        if self.spoken_stops != stops:
+            live_log.info("live request dropped: the user said stop while it was being judged")
+            return {"ok": True, "heard": "stopped"}
         await self.hush()
         # The client resumes frames and commands after a stop, as it does for
         # push to talk.

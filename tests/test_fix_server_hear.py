@@ -1,0 +1,75 @@
+"""Hands free: sentences that arrive while the one before is being judged,
+short answers to a question, and Live ending during a delegated task."""
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from freefall.config import Config
+from freefall.live.addressee import Verdict, rule
+from freefall.live.agent import LiveAgent
+from freefall.live.base import LiveEvent
+from freefall.server.session import Session
+from freefall.types import Frame
+
+from test_live import jpeg
+
+
+class SlowJudge:
+    """Decides on every sentence once `go` is set."""
+
+    def __init__(self):
+        self.go = asyncio.Event()
+
+    async def judge(self, text, **kw):
+        await self.go.wait()
+        return rule(text) or Verdict(True, "model")
+
+
+class Backend:
+    name = "local"
+    max_fps = 1.0
+
+    def __init__(self):
+        self.send_tool_result = AsyncMock()
+        self.send_text = AsyncMock()
+        self.close = AsyncMock()
+
+
+def session():
+    s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="local"))
+    s.ring.push(Frame(jpeg(), 1280, 831, s.clock.now()))
+    s.emit = AsyncMock()
+    s.addressee = SlowJudge()
+    s.live = LiveAgent(s, Backend(), None, None)
+    s.planned = []
+
+    async def plan(b, t, ask=False):
+        s.planned.append(t.title)
+        await asyncio.sleep(30)
+
+    s.plan = plan
+    return s
+
+
+async def said(s, text):
+    """The microphone heard `text`, as the live agent hands it over."""
+    await s.live._on_event(LiveEvent("tool_call", call_id="h", name="hear", args={"text": text}))
+    await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("stop", ["Stop.", "Freefall, stop"])
+def test_stop_drops_the_request_still_being_judged(stop):
+    async def run():
+        s = session()
+        await said(s, "open the invoice from March")
+        await said(s, stop)
+        s.addressee.go.set()
+        await asyncio.sleep(0.02)
+        assert s.planned == [] and s.job is None
+        await said(s, "find the letter from Ana")  # the next request runs as usual
+        assert s.planned == ["find the letter from Ana"]
+        await s.close()
+
+    asyncio.run(run())
