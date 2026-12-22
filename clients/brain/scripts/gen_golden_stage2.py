@@ -96,6 +96,8 @@ URLS = [
     ("x", "http://[::1]:8/v1"), ("x", "http://10.0.0.5:8/v1"), ("x", "https://user:pw@host/v1"), ("x", "ftp://host/"),
     ("x", "https://host:99999/"), ("x", "https://host:abc/"), ("x", "host/v1"), ("x", "https:///v1"),
     ("x", "http://LOCALHOST/v1"), ("x", "http://evil.localhost.com/v1"),
+    ("x", "http://[::1].evil.com/v1"), ("x", "http://evil[::1]/v1"), ("x", "http://[localhost]/v1"),
+    ("x", "http://[[::1]]/v1"), ("x", "https://host]/v1"), ("x", "http://localhost:+80/v1"), ("x", "https://[fe80::1%eth0]/v1"),
 ]
 
 STREAMS = {
@@ -108,6 +110,9 @@ STREAMS = {
         (200, 'data: {"choices":[{"delta":{"role":"assistant"}}]}\r\n\r\ndata: {"choices":[{"delta":{"content":"crlf"}}]}\r\n\r\n'),
         (401, '{"error":{"message":"bad key","code":"invalid_api_key"}}'),
         (200, 'data: not json\n\ndata: {"choices":[{"delta":{"content":"after"}}]}\n\n'),
+        # Cut inside a string or number: dropped alone, the next event still counts.
+        (200, 'data: {"choices":[{"delta":{"content":"cu\ndata: {"choices":[{"delta":{"content":"next"}}]}\n\n'),
+        (200, 'data: {"usage":{"prompt_tokens":1.\ndata: {"choices":[{"delta":{"content":"next"}}]}\n\n'),
     ],
     "anthropic": [
         (200, 'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":25}}}\n\n'
