@@ -153,7 +153,7 @@ async def one(case, args, out: Path) -> dict:
                     crashed = [f"{type(j.exception()).__name__}: {j.exception()}" for j in w.jobs if j.done() and not j.cancelled() and j.exception()]
                     broken += page_errors + crashed + (["the brain closed the connection: " + w.closed] if w.closed else [])
                     row["why"] = [k for k, ok in checks.items() if not ok] + ([ended] if ended != "finished" else []) + broken
-                    row["status"] = "bench" if broken else "pass" if all(checks.values()) else "fail"
+                    row["status"] = "bench" if broken else "pass" if all(checks.values()) else "known" if case.intended else "fail"
                 finally:
                     (here / "last.jpg").write_bytes(w.last_jpeg)
                     (here / "state.json").write_text(json.dumps(w.state, indent=1, ensure_ascii=False))
@@ -198,7 +198,7 @@ def table(rows) -> str:
         lines.append(f"{r['id']:18}{r['status']:8}{cell(r.get('first_action_s')):>10}{cell(r.get('total_s')):>8}{cell(r['skydive_s']):>9}"
                      f"{cell(r.get('planner_turns')):>7}{cell(r.get('commands')):>6}  {'; '.join(r['why'])[:150]}")
     n = Counter(r["status"] for r in rows)
-    return "\n".join([*lines, f"{n['pass']} passed, {n['fail']} failed, {n['bench']} bench problems, of {len(rows)}"])
+    return "\n".join([*lines, f"{n['pass']} passed, {n['fail']} failed, {n['known']} known and intended, {n['bench']} bench problems, of {len(rows)}"])
 
 
 async def main(args) -> int:
@@ -222,7 +222,7 @@ async def main(args) -> int:
     setup = {"commit": commit} | {k: getattr(args, k) for k in ("provider", "decider", "mode", "input", "no_tables", "jobs")}
     (out / "results.json").write_text(json.dumps({"setup": setup, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "cases": ordered}, indent=1, ensure_ascii=False))
     print("\n" + table(ordered) + f"\n{out}/results.json")
-    return 0 if all(r["status"] == "pass" for r in ordered) else 1
+    return 0 if all(r["status"] in ("pass", "known") for r in ordered) else 1
 
 
 if __name__ == "__main__":
