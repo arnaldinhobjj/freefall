@@ -90,6 +90,31 @@ import Testing
         #expect(ok.ok && ok.via == "ax-insert" && poster.log.map(\.0.kind) == [.keyDown, .keyUp])
     }
 
+    @Test func openSaysWhetherTheAppCameToTheFront() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.resolveOpen = { _ in .app(path: "/nowhere/Example.app") }
+        ex.openFrontWait = 0.05
+        var opens = 0, comesAt = 1
+        ex.performOpen = { _, _ in opens += 1; return nil }
+        ex.isInFront = { _ in opens >= comesAt }
+        var out = ex.execute(.open(target: "Example"), mapping: nil)
+        #expect(out.ok && out.observed["front"] == "yes" && opens == 1)
+        // macOS refused the first time: asked once more.
+        (opens, comesAt) = (0, 2)
+        out = ex.execute(.open(target: "Example"), mapping: nil)
+        #expect(out.ok && out.observed["front"] == "yes" && opens == 2)
+        // Refused again: it is open, and the brain is told it is not in front.
+        (opens, comesAt) = (0, 99)
+        out = ex.execute(.open(target: "Example"), mapping: nil)
+        #expect(out.ok && out.observed["front"] == "no" && opens == 2)
+        // With a target app Background opens it behind on purpose: nothing to report.
+        let behind = Executor(mode: .background, targetApp: "Example", poster: RecordingPoster())
+        behind.resolveOpen = { _ in .app(path: "/nowhere/Example.app") }
+        behind.performOpen = { _, _ in nil }
+        behind.isInFront = { _ in Issue.record("not asked"); return false }
+        #expect(behind.execute(.open(target: "Example"), mapping: nil).observed["front"] == nil)
+    }
+
     @Test func aPressThatTimesOutWasStillIssued() {
         #expect(AXNode.issued(.success) && AXNode.issued(.cannotComplete))
         #expect(!AXNode.issued(.actionUnsupported) && !AXNode.issued(.invalidUIElement))
@@ -224,6 +249,22 @@ import Testing
         let d = DisplayGeometry(id: 1, x: -1280, y: 0, widthPt: 1280, heightPt: 720, scale: 2)
         let f = CapturedFrame(jpeg: Data(), seq: 1, ts: 0, width: 1280, height: 720, display: d)
         #expect(f.meta.region == [-1280, 0, 1280, 720])  // a whole display, maybe resized since the session began
+    }
+
+    @Test func aStaleClickIsLoggedWithItsFrame() {
+        let s = session()
+        var log: [String] = [], errors: [String?] = []
+        s.events.log = { log.append($0) }
+        s.events.commandDone = { _, out in errors.append(out.error) }
+        func grid(_ v: UInt8) -> LumaGrid { LumaGrid(cells: Array(repeating: v, count: 256 * 160), cols: 256, rows: 160, width: 1280, height: 800) }
+        let t = s.clock.now()
+        s.history.record(seq: 4, ts: t - 5, changedRect: nil, grid: grid(10))
+        s.history.record(seq: 9, ts: t, changedRect: [0, 0, 1280, 800], grid: grid(200))
+        s.frames[4] = Mapping(shotW: 1280, shotH: 800, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1280, heightPt: 800, scale: 1))
+        s.queue = [WireCommand(cmdID: "c1", line: "click 640 400", frameSeq: 4, mode: "drive")]
+        s.pump()
+        #expect(errors == ["stale_target"])
+        #expect(log.contains { $0.hasPrefix("stale: cmd c1 at 640,400 from frame 4, 5.0 s old; frame 9 changed [") })
     }
 
     @Test func privateModeWithoutAnAppActsOnNothing() {
