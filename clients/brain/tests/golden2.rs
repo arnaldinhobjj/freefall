@@ -575,6 +575,15 @@ fn a_stalled_stream_times_out() {
     assert!(err.unwrap().contains("timeout"));
 }
 
+/// `_http.warm` gives up after 5 s.
+#[test]
+fn warm_gives_up_after_five_seconds() {
+    let (port, _rx) = serve_raw(vec![None]);
+    let start = std::time::Instant::now();
+    assert!(!Http::default().warm(&format!("http://127.0.0.1:{port}/v1")));
+    assert!(start.elapsed() < std::time::Duration::from_secs(9), "{:?}", start.elapsed());
+}
+
 /// The same for speech to text, whose Gemini key goes in `x-goog-api-key`.
 #[test]
 fn transcription_does_not_follow_redirects() {
@@ -591,4 +600,13 @@ fn transcription_does_not_follow_redirects() {
         assert!(other_rx.try_recv().is_err(), "{spec} followed the redirect");
         assert!(r.unwrap_err().0.contains("HTTP 302"), "{spec}");
     }
+}
+
+#[test]
+fn a_warmed_connection_serves_the_next_request() {
+    let (port, rx) = serve_raw(vec![ok_reply(""), ok_reply("data: [DONE]\n\n")]);
+    let http = Http::default();
+    assert!(http.warm(&format!("http://127.0.0.1:{port}/v1")));
+    run(&mut provider_at("ollama:m", "ollama", port, http));
+    assert_eq!((rx.recv().unwrap().0, rx.recv().unwrap().0), (0, 0));
 }

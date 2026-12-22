@@ -955,9 +955,10 @@ impl Http {
     }
 
     /// Open a pooled connection ahead of the first real request. Sends no
-    /// credentials and no content; the answer is ignored.
+    /// credentials and no content; the answer is ignored. Gives up after 5 s.
     pub fn warm(&self, base_url: &str) -> bool {
-        !base_url.is_empty() && self.agent_for(base_url).head(base_url).call().is_ok()
+        let head = self.agent_for(base_url).head(base_url).config().timeout_global(Some(Duration::from_secs(5))).build();
+        !base_url.is_empty() && head.call().is_ok()
     }
 }
 
