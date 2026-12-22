@@ -25,7 +25,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from ..commands import POINTER, Rejected, parse_line
+from ..commands import POINTER, STRING_VERBS, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
@@ -466,7 +466,8 @@ class LiveAgent:
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
-        m = REF.search(line)
+        verb = line.split(None, 1)[0].lower() if line.split() else ""
+        m = None if verb in STRING_VERBS and verb != "point" else REF.search(line)  # type "ping @t1" is text, not a target
         if m:
             desc = m.group(1) or m.group(2)
             if desc:
