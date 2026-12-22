@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any
 from collections.abc import AsyncIterator
 
@@ -94,9 +95,28 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     return redact(text)[:limit]
 
 
+_LINE_BREAK = re.compile(r"\r\n|\n|\r")
+
+
+async def sse_lines(resp: httpx.Response) -> AsyncIterator[str]:
+    """Lines of an event stream. Not `aiter_lines`: that also breaks at U+2028,
+    U+0085 and other characters that JSON text may hold unescaped."""
+    buf = ""
+    async for text in resp.aiter_text():
+        buf += text
+        held = buf.endswith("\r")  # its "\n" may come with the next chunk
+        *lines, buf = _LINE_BREAK.split(buf[:-1] if held else buf)
+        if held:
+            buf += "\r"
+        for line in lines:
+            yield line
+    if buf:
+        yield buf.removesuffix("\r")
+
+
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
-    async for line in resp.aiter_lines():
+    async for line in sse_lines(resp):
         if not line:
             yield None
         elif line.startswith("data:"):
