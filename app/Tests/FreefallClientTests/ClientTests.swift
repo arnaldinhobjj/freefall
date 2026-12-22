@@ -28,9 +28,11 @@ import Testing
     @Test func elementCommandsAreRefusedOutsideTheTargetApp() {
         let node = AXNode.application(pid: 1)  // launchd: never acted on, only its pid is read
         let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [0, 0, 10, 10], enabled: true, pid: 1)
-        // No target app: no element command runs, in any mode (Guide refuses it before looking).
+        // No target app and none in front: no element command runs, in any mode (Guide refuses it before looking).
         for mode in InputMode.allCases {
-            let out = Executor(mode: mode).executeElement(.pressElement(n: 1), node: node, expected: snap, mapping: nil)
+            let ex = Executor(mode: mode)
+            ex.frontmostPID = { nil }
+            let out = ex.executeElement(.pressElement(n: 1), node: node, expected: snap, mapping: nil)
             #expect(!out.ok && out.error == (mode == .guide ? Executor.guideRefusal : "no_target_app") && out.planned.isEmpty)
         }
         // The element belongs to another process than the target: refused before any AX read or action.
@@ -64,6 +66,7 @@ import Testing
         // Once the target is frontmost the key fallback runs (recorded here, not posted).
         e.frontmostPID = { 42 }
         e.targetIsFront = { true }
+        e.textFieldFocused = { _ in true }
         let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
                                       clickCenter: { Issue.record("no click needed"); return ExecOutcome(ok: true, via: "x") })
         #expect(typed.ok && poster.log.contains { $0.0.kind == .unicode && $0.0.text == "Jev" })
