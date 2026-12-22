@@ -185,6 +185,12 @@ import Testing
         #expect(results.count == 1 && results.first?.1 == "stale_target")
     }
 
+    @Test func everyFrameSaysWhichPartOfTheScreenItShows() {
+        let d = DisplayGeometry(id: 1, x: -1280, y: 0, widthPt: 1280, heightPt: 720, scale: 2)
+        let f = CapturedFrame(jpeg: Data(), seq: 1, ts: 0, width: 1280, height: 720, display: d)
+        #expect(f.meta.region == [-1280, 0, 1280, 720])  // a whole display, maybe resized since the session began
+    }
+
     @Test func privateModeWithoutAnAppActsOnNothing() {
         var cfg = SessionConfig()
         cfg.captureMode = .app
