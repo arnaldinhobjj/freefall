@@ -7,7 +7,8 @@ from dataclasses import asdict
 
 import httpx
 
-from ._http import _drain_later, client, sse_lines, unsendable
+from . import _http
+from ._http import _drain_later, sse_lines, unsendable
 from .base import Frame, Message, ProviderError, StreamTiming
 
 
@@ -60,7 +61,7 @@ class OpenAIResponses:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
         # Pooled per base URL, like the other adapters: a new client per call
         # paid a TCP and TLS handshake on every planner turn.
-        c = client(self.base_url)
+        c = _http.client(self.base_url)
         request = c.build_request("POST", f"{self.base_url}/responses", headers={"Authorization": f"Bearer {key}"},
                                   json=body, timeout=60)
         try:

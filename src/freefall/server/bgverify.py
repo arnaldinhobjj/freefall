@@ -50,6 +50,12 @@ def via_of(reply: Any) -> str:
     return v if isinstance(v, str) else ""
 
 
+def opened_behind(reply: Any) -> bool:
+    """The Mac client opened an app that was to come forward, and it did not."""
+    obs = reply.get("observed") if isinstance(reply, dict) else None
+    return isinstance(obs, dict) and obs.get("front") == "no"
+
+
 def observed_text(reply: Any) -> str:
     """The pressed element's role and names from the result, for the risk check."""
     obs = reply.get("observed") if isinstance(reply, dict) else None
