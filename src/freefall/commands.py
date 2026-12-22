@@ -31,10 +31,11 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-from .act.keys import MODIFIERS, normalize_key, parse_combo
+from .act.keys import MODIFIERS, normalize_key, parse_combo, wire_combo
 
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
 # A floating text box on the overlay. The brain draws it (ink.draw), so the
@@ -155,7 +156,9 @@ class Rejected:
 
 Parsed = Command | Rejected
 
-_PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
+_PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+)?(`*)")
+# `press cmd+`` names the backtick key: that backtick is not markdown.
+_BACKTICK_KEY = re.compile(r"^(?:press|key|hotkey|keypress)\s+(?:[^`]*\+\s*)?`$", re.I)
 _NUM = r"-?\d+(?:\.\d+)?"
 _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
 
@@ -200,8 +203,12 @@ def _unterminated_quote(text: str) -> bool:
 
 def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
-    s = _PREFIX.sub("", s, count=1)
-    s = s.rstrip("`").strip()
+    m = _PREFIX.match(s)
+    ticks = len(m.group(1)) if m else 0
+    s = s[m.end():] if m else s
+    if ticks:  # take off only the closing backticks that match the opening ones
+        s = s[: len(s) - min(ticks, len(s) - len(s.rstrip("`")))]
+    s = (s if _BACKTICK_KEY.match(s) else s.rstrip("`")).strip()
     # click(10, 20) / click 10,20 -> click 10 20
     s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
     return s
@@ -576,11 +583,15 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
     if verb == "press":
-        if not tokens:
+        if not tokens and rest != ",":
             return bad("press needs KEY[+KEY]")
-        combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
+        combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0] if tokens else rest)
         if combo is None:
             return bad(f"unknown key in {rest!r}")
+        if sys.platform != "win32" and (rest == "," or rest.endswith("`")):
+            # The Mac app's parser drops a trailing backtick and a lone comma:
+            # send the key by name.
+            return Command("press", {"keys": combo}, f"press {wire_combo(combo)}", index, source=raw)
         return Command("press", {"keys": combo}, raw, index)
 
     if verb in {"hold", "release"}:

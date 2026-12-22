@@ -28,7 +28,7 @@ import re
 import sys
 from dataclasses import dataclass
 
-from .act.keys import parse_combo
+from .act.keys import parse_combo, wire_combo
 from .commands import MAX_TYPE_CHARS, quote
 
 REPEAT_WINDOW_S = 15.0
@@ -293,7 +293,7 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
-        return ["press " + "+".join(intent.keys)]
+        return ["press " + wire_combo(intent.keys)]
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":

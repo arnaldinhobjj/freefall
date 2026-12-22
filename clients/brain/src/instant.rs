@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 use crate::Platform;
 use crate::commands::{MAX_TYPE_CHARS, element_name, quote};
 use crate::elements::{ACTIONABLE, ElementTable};
-use crate::keys::parse_combo;
+use crate::keys::{parse_combo, wire_combo};
 use crate::py::{clen, is_printable, py_round, split_ws, strip};
 
 pub const REPEAT_WINDOW_S: f64 = 15.0;
@@ -400,7 +400,7 @@ pub fn plan(intent: &Intent, width: i64, height: i64, pointer: Option<(i64, i64)
     Ok(match intent.kind.as_str() {
         "scroll" => vec![format!("scroll {x} {y} {} {}", intent.dx, intent.dy)],
         "repeat" => vec![format!("scroll {x} {y} {} {}", scaled(intent.dx, intent.scale), scaled(intent.dy, intent.scale))],
-        "press" => vec![format!("press {}", intent.keys.join("+"))],
+        "press" => vec![format!("press {}", wire_combo(&intent.keys, Platform::current()))],
         "type" => vec![format!("type {}", quote(&intent.text))],
         "open" => vec![format!("open {}", quote(&intent.text))],
         "quit" => {

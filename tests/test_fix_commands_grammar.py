@@ -1,0 +1,55 @@
+"""Command lines and instant phrases that were dropped or did the wrong thing."""
+import asyncio
+import sys
+
+import pytest
+
+from freefall import instant
+from freefall.act.events import HeldState, plan_events
+from freefall.act.executor import Executor
+from freefall.act.keys import parse_combo
+from freefall.act.quartz import DryRunBackend
+from freefall.clock import SessionClock
+from freefall.commands import Command, Rejected, parse_line
+from freefall.safety.killswitch import KillSwitch
+
+ELEMENTS = {3: {"role": "AXTextField", "title": "Name"}}
+LONE = chr(0xD83D)  # half an emoji
+
+
+@pytest.fixture(params=["darwin", "win32"])
+def platform(request, monkeypatch):
+    monkeypatch.setattr(sys, "platform", request.param)
+    return request.param
+
+
+@pytest.mark.parametrize("line, raw", [
+    ("- `click 10 20`", "click 10 20"),
+    ("1. `press cmd+l`", "press cmd+l"),
+    ("* ``move 3 4``", "move 3 4"),
+])
+def test_bullet_and_backticks_together_still_run(line, raw):
+    cmd = parse_line(line)
+    assert isinstance(cmd, Command) and cmd.raw == raw
+
+
+@pytest.mark.parametrize("line, keys", [
+    ("press cmd+`", ["cmd", "`"]), ("`press cmd+``", ["cmd", "`"]), ("press `", ["`"]), ("press ,", [","]),
+    ("- `press cmd + ``", ["cmd", "`"]),
+])
+def test_backtick_and_comma_keys(line, keys, platform):
+    cmd = parse_line(line)
+    assert isinstance(cmd, Command) and cmd.args["keys"] == keys
+    if platform == "darwin":  # the Mac app strips a trailing backtick, so the key goes by name
+        assert cmd.raw[-1] not in "`," and cmd.as_written[-1] in "`,"
+
+
+@pytest.mark.parametrize("text", [
+    "press command backtick", "press comma", "press plus", "press backspace", "press delete", "press command comma"])
+def test_instant_key_line_presses_the_key_that_was_said(text, platform):
+    intent = instant.match(text)
+    assert intent is not None and intent.kind == "press"
+    (line,) = instant.plan(intent, 100, 100)
+    cmd = parse_line(line)
+    assert isinstance(cmd, Command), line
+    assert tuple(cmd.args["keys"]) == intent.keys == tuple(parse_combo(text.removeprefix("press ").replace(" ", "+")))
