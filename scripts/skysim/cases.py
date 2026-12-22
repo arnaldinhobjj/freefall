@@ -47,8 +47,11 @@ def logs(w, kind, since=0.0):
 
 
 def quiet(w, s=1.0):
-    """The task that the last turn started has ended."""
-    return not w.busy and time.time() - w.label_t > s and time.time() - w.last_turn() > s + 1.5 and len(w.tasks) > 0
+    """Nothing runs, and the last turn was dealt with: its task ended, or it
+    never started one (a judge may still be thinking, so allow 12 s)."""
+    if w.busy or time.time() - w.label_t < s:
+        return False
+    return any(t["t"] > w.last_turn() for t in w.tasks.values()) or (len(w.tasks) > 0 and time.time() - w.last_turn() > 12)
 
 
 def lines(w, since=0.0):
