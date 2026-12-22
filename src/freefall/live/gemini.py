@@ -132,7 +132,7 @@ class GeminiLiveBackend:
                 yield LiveEvent("error", text=str(exc))
                 yield LiveEvent("closed")
                 return
-            if "error" in msg:
+            if msg.get("error") is not None:
                 err = msg["error"]
                 yield LiveEvent("error", text=str(err.get("status") or err.get("code") or "error"))
                 continue

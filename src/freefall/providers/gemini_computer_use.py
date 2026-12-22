@@ -478,7 +478,7 @@ class GeminiComputerUseProvider:
             return format_say(combined) + "\n"
 
         async for event in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
-            if "error" in event:
+            if event.get("error") is not None:
                 status = event["error"].get("status") or event["error"].get("code") or "unknown"
                 raise ProviderError(f"Gemini Computer Use error: {status}")
             check_blocked(event)

@@ -97,7 +97,7 @@ class GeminiProvider:
             yielded = False
             try:
                 async for ev in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
-                    if "error" in ev:
+                    if ev.get("error") is not None:
                         raise ProviderError(f"Gemini error: {ev['error'].get('status', 'unknown')}")
                     check_blocked(ev)
                     self.timing.truncated |= hit_limit(ev)
