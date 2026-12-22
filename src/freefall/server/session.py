@@ -29,7 +29,7 @@ from ..providers._http import warm as http_warm
 from ..decide import Question, get_decider
 from ..live.addressee import Verdict
 from ..live.addressee import rule as addressee_rule
-from ..live.addressee import name_only, strip_wake
+from ..live.addressee import LEADING_WAKE, name_only, strip_wake
 from ..live.addressee import words as addressee_words
 from ..providers import get_provider
 from ..redact import redact
@@ -70,6 +70,13 @@ YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "righ
              "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí", "oui", "ouais", "d'accord", "ja", "jawohl"}
 NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao",
              "non", "attends", "nein", "nicht", "warte"}
+# How an answer to Freefall's own question begins.
+ANSWER_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "no", "nope", "nah",
+                "sim", "si", "sí", "oui", "non", "não", "nao", "ja", "nein"}
+LIVE_OFF = re.compile(
+    r"^\W*(?:please\s+)?(?:(?:turn|switch)\s+(?:live|hands[- ]?free)(?:\s+mode)?\s+off"
+    r"|(?:turn|switch)\s+off\s+(?:live|hands[- ]?free)(?:\s+mode)?|stop\s+listening(?:\s+to\s+me)?)"
+    r"(?:[\s,]+(?:please|now))*\W*$", re.I)
 HOLD_ON = re.compile(r"\b(?:hold|hang) on\b|\bhold it\b", re.I)  # "wait", in two words
 
 
@@ -805,6 +812,8 @@ class Session:
                 return
             if self.answer_readback(text):
                 return
+            if await self.own_now(text):
+                return
             if text.strip() and await self.steer_job(text, always=True):
                 return  # said with push to talk while it works: a follow-up
             if text.strip() and not self.guard_tripped():
@@ -858,6 +867,8 @@ class Session:
                 self.audio.clear()
             case "input.text.append":
                 if self.answer_readback(d["text"]):
+                    return
+                if await self.own_now(d["text"]):
                     return
                 if await self.steer_job(d["text"], always=True):
                     return  # typed while it works: a follow-up for the running task
@@ -1014,8 +1025,7 @@ class Session:
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
         if planning:
-            self.reload_instructions()
-            if rules := instructions.hint(self.instructions):
+            if rules := self.standing_rules():
                 b.hints.append(rules)
         recent = self.recent_conversation() if planning and not guide else []
         if recent:
@@ -1361,7 +1371,7 @@ class Session:
         self.job_brain = None
         return self.describe(t)
 
-    async def run_restyle(self, t, change):
+    async def apply_restyle(self, change):
         style = change.apply(self.overlay_style)
         self.overlay_style = style
         try:
@@ -1371,7 +1381,10 @@ class Session:
         line = "Okay, back to normal." if change.reset and not (change.size or change.color) else \
             f"Okay, my notes will be {style.words()}."
         await self.emit("say", text=line)
-        self.tasks.note(line, t.id)
+        return line
+
+    async def run_restyle(self, t, change):
+        self.tasks.note(await self.apply_restyle(change), t.id)
         self.tasks.done(t.id)
         live_log.info("task %s ended: done", t.id)
         self.current = None
@@ -1396,7 +1409,12 @@ class Session:
         if instructions.path(self.cfg) is not None and not getattr(self.cfg, "zero_retention", False):
             self.instructions = instructions.load(self.cfg)
 
-    async def run_instruction(self, t, change):
+    def standing_rules(self):
+        """The user's custom instructions as the planner and Live see them, or None."""
+        self.reload_instructions()
+        return instructions.hint(self.instructions)
+
+    async def apply_instruction(self, change):
         self.reload_instructions()  # else a rule saved in Settings would be overwritten
         self.instructions, line = instructions.apply(self.instructions, change)
         if change.kind != "show":
@@ -1405,12 +1423,50 @@ class Session:
             except OSError as exc:
                 live_log.warning("could not save the instructions: %s", type(exc).__name__)
         await self.emit("say", text=line[:300])
-        self.tasks.note(line[:200], t.id)
+        return line
+
+    async def run_instruction(self, t, change):
+        self.tasks.note((await self.apply_instruction(change))[:200], t.id)
         self.tasks.done(t.id)
         live_log.info("task %s ended: done", t.id)
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    async def own_request(self, text):
+        """A request about Freefall itself: turn Live off, clear its marks,
+        restyle its notes, keep an instruction. Done at once, beside a running
+        task, which goes on. What was done, or None (a request like any other)."""
+        request = (strip_wake(text) or text).strip()
+        if LIVE_OFF.match(request):
+            was_on = self.live is not None
+            await self.live_stop()
+            line = "Okay, Live is off." if was_on else "Live is off already."
+            await self.emit("say", text=line)
+            return line
+        if (change := overlay_style.parse(request)) is not None:
+            return await self.apply_restyle(change)
+        if (rule := instructions.parse(request)) is not None and not (rule.kind == "remove" and not self.knows_rule(rule)):
+            line = await self.apply_instruction(rule)
+            if rule.kind == "add":
+                await self.steer_job(request, always=True)  # it holds for the task at hand too
+            return line
+        intent = instant.match(request, inked=self.inked)
+        if intent is not None and intent.kind == "clear":
+            await self.emit("ink.draw", shape="clear", params={})
+            return "Cleared."
+        return None
+
+    async def own_now(self, text):
+        """own_request for typed text and push to talk: only while a planner
+        task runs, which start() could not run beside, and Live off always."""
+        planning = bool(self.job and not self.job.done()) and self.job_brain is not None and self.readback is None
+        if not (planning or LIVE_OFF.match((strip_wake(text) or text).strip())):
+            return False
+        # "stop listening" typed at a task ends the task first, as "stop" does.
+        if planning and LIVE_OFF.match((strip_wake(text) or text).strip()) and self.STOP_WORDS & set(addressee_words(text)):
+            await self.stop()
+        return await self.own_request(text) is not None
 
     def start_instant(self, text, intent, mode=None, decider=None, ask=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
@@ -1552,9 +1608,10 @@ class Session:
 
     def echo_of_said(self, text):
         """True when `text` is mostly words Freefall itself said lately (its
-        read-back or announcement coming back through the microphone)."""
+        read-back or announcement coming back through the microphone). None of
+        its lines begin with its name: that is the user talking to it."""
         heard = set(addressee_words(text))
-        if not heard:
+        if not heard or LEADING_WAKE.match(text):
             return False
         now = self.clock.now()
         for t, said in self.said:
@@ -1577,6 +1634,17 @@ class Session:
         said = said.rstrip()
         return (said.endswith("?") and not said.endswith(self.READBACK_QUESTION)
                 and self.clock.now() - t <= self.REPLY_S)
+
+    def answers_question(self, text):
+        """Freefall just asked something and this begins like an answer
+        ("okay", "yes, use the saved address"): neither filler nor an echo,
+        though it repeats words of the question."""
+        ws = addressee_words(text)
+        if not ws or ws[0] not in ANSWER_WORDS or not self.awaiting_reply():
+            return False
+        asked = addressee_words(self.said[-1][1])
+        # "Okay, which one?" heard back begins with one of these words too.
+        return ws[0] not in asked or (len(ws) <= 2 < len(asked))
 
     HUSH_S = 30.0
 
@@ -1677,6 +1745,9 @@ class Session:
             cancel.set_result(False)
             live_log.info("live heard a sentence: addressed=yes why=review-cancel")
             return {"ok": True, "heard": "cancel"}
+        # "Turn Live off" needs no name: nobody says that to anyone else. The
+        # reminder's own words go on after it. "Stop listening" does.
+        off = bool(LIVE_OFF.match(strip_wake(text))) and ("stop" not in words or LEADING_WAKE.match(text) is not None)
         busy = bool(self.job and not self.job.done())
         # Before the echo check: a one-word "Stop." is all echo of any line
         # of Freefall's that said "stop".
@@ -1684,14 +1755,22 @@ class Session:
             live_log.info("live heard a sentence: addressed=yes why=stop")
             await self.hush()
             await self.stop()
+            if off:
+                await self.own_request(text)
             return {"ok": True, "heard": "stop"}
+        if off:
+            live_log.info("live heard a sentence: addressed=yes why=live-off")
+            await self.hush()
+            await self.own_request(text)
+            return {"ok": True, "heard": "live off"}
         if short and self.STOP_WORDS & words and self.said and self.clock.now() - self.said[-1][0] <= self.HUSH_S:
             # No task, but Freefall may still be talking (Mac test: a spoken
             # "Stop" during its own speech was dropped as an echo).
             live_log.info("live heard a sentence: addressed=yes why=stop-speech")
             await self.hush()
             return {"ok": True, "heard": "stop"}
-        if self.echo_of_said(text):
+        answer = self.answers_question(text)
+        if not answer and self.echo_of_said(text):
             live_log.info("live heard a sentence: addressed=no why=echo")
             return {"ok": True, "heard": "echo"}
         recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
@@ -1702,11 +1781,11 @@ class Session:
             # A task is running: "stop", a sentence that names Freefall or a
             # clear correction reaches it; talk around the Mac cannot.
             return await self.hear_correction(text, recent)
-        if self.repeat_of_last_request(words):
+        if not answer and self.repeat_of_last_request(words):
             live_log.info("live heard a sentence: addressed=no why=repeat")
             return {"ok": True, "heard": "repeat"}
         last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
-        if self.awaiting_reply() and addressee_rule(text) is None:
+        if self.awaiting_reply() and (answer or addressee_rule(text) is None):
             # Freefall just asked the user something: the next real sentence
             # is the answer, as in a conversation. No model call needed.
             verdict = Verdict(True, "reply")
@@ -1730,6 +1809,8 @@ class Session:
             # the request (the reply window). A running task keeps going.
             await self.emit("say", text="Yes?")
             return {"ok": True, "heard": "name"}
+        if await self.own_now(request):
+            return {"ok": True, "heard": "own"}
         if await self.steer_heard(request):
             return {"ok": True, "heard": "steer"}
         if self.job and not self.job.done():
@@ -1826,7 +1907,9 @@ class Session:
             return ["denied: " + DryRunOnly.MESSAGE]
         await self.fresh()
         try:
-            return await self.brain().raw(lines)
+            b = self.brain()
+            b.gate_extra = self.gate_extra("")  # Live follows the standing instructions too
+            return await b.raw(lines)
         finally:
             await self.label("Listening")
 
