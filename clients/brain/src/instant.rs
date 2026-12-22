@@ -522,6 +522,31 @@ mod tests {
     }
 
     #[test]
+    fn apps_with_a_dot_or_browser_in_the_name() {
+        let kind = |t: &str| match_text(t, None, None, Platform::Windows).map(|i| i.kind);
+        for name in ["Paint.NET", "notepad.exe", "Battle.net", "draw.io", "Tor Browser", "Control Panel"] {
+            assert_eq!(kind(&format!("open {name}")).as_deref(), Some("open"), "{name}");
+            assert_eq!(kind(&format!("quit {name}")).as_deref(), Some("quit"), "{name}");
+        }
+        for t in ["open google.com", "open report.pdf", "close the browser", "close all tabs", "close side panel"] {
+            assert_eq!(kind(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn press_line_with_a_word_about_the_key() {
+        let keys = |t: &str| {
+            let p = crate::commands::parse_line_for(t, None, None, 0, None, Platform::Windows);
+            p.map(|p| p.command().map(|c| c.raw.clone()))
+        };
+        assert_eq!(keys("Press Enter key"), Some(Some("press Enter".into())));
+        assert_eq!(keys("press down arrow"), Some(Some("press down".into())));
+        assert_eq!(keys("press enter (submit)"), Some(Some("press enter".into())));
+        assert_eq!(keys("press cmd c"), Some(None));
+        assert_eq!(keys("Press Enter to submit the form"), None);
+    }
+
+    #[test]
     fn a_name_with_no_text_presses_nothing() {
         assert_eq!(hit("click …", "AXButton"), None);
         assert_eq!(hit("click \":\"", "AXButton"), None);
