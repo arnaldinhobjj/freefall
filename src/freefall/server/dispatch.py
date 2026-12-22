@@ -392,6 +392,9 @@ class WireSink(Executor):
         # no_change is not a failure (it may have worked invisibly), but the
         # planner should look before relying on it.
         note = "acknowledged, but the screen did not change; check that it worked" if outcome == "no_change" else None
+        if cmd.verb == "open" and bgverify.opened_behind(reply):
+            note = ("opened, but macOS did not bring it to the front: another app still is. Do not type yet; "
+                    "click its window or open it again")
         return ExecResult(cmd, posted_t=s.clock.now(), note=note, exec=info)
 
     def verifies(self, via) -> bool:

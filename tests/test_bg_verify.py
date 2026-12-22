@@ -15,10 +15,12 @@ import pytest
 from PIL import Image
 
 from freefall.cli import main as cli_main
+from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.server import Hub
 from freefall.server import bgverify
 from freefall.server.bgverify import BackgroundStats, error_code, stats_path, success_rate, table
+from freefall.server.dispatch import WireSink
 
 from test_server import HEADER, send, until
 from ws_test_server import socket_dir, ws_connection
@@ -292,3 +294,23 @@ def test_each_step_logs_how_it_ran(tmp_path):
     e = ex[-1]
     assert e["tier"] == "ax-press" and e["outcome"] == "retried_ok" and e["verified"] is True
     assert "retried as events" in e["fallback"] and e["latency_ms"] >= 0
+
+
+@pytest.mark.parametrize("front,told", [("no", True), ("yes", False)])
+def test_open_that_stayed_behind_is_told_to_the_planner(tmp_path, front, told):
+    """macOS may refuse to bring an opened app forward; the next keys would
+    go to the app still in front."""
+
+    async def run():
+        async with client(tmp_path) as (ws, s):
+            sink = WireSink(s)
+            s.cmd_id = "c_000000000001"
+            cmd = parse_line('open "FixtureApp"')
+            work = asyncio.create_task(sink.execute(cmd, s.ring.newest()))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[ack(c, via="workspace", open="app", front=front)])
+            res = await work
+            assert res.error is None
+            assert ("did not bring it to the front" in (res.note or "")) is told
+
+    asyncio.run(run())
