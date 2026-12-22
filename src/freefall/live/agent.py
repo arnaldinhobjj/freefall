@@ -240,12 +240,14 @@ class LiveAgent:
         for t in list(self.tasks):
             if t is not me:  # a `hear` that stops the running task goes on to start the next
                 t.cancel()
-        if me not in self.tasks:
-            # The user's own Stop: what was said before it must not run after
-            # it. (A `hear` that stops keeps what was said after its sentence.)
-            drop = getattr(self.backend, "drop_pending", None)
-            if drop is not None:
-                drop()
+
+    def drop_speech(self) -> None:
+        """The user pressed or typed Stop: what was said before it must not
+        run after it. Not for other stops (the mouse moved, a permission is
+        missing, a new request): there the user may be saying what comes next."""
+        drop = getattr(self.backend, "drop_pending", None)
+        if drop is not None:
+            drop()
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
