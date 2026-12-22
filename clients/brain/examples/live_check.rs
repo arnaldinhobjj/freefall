@@ -7,7 +7,9 @@ use freefall_brain_core::providers::{self, Flow, Http, Message, Provider, Provid
 fn main() {
     let spec = std::env::args().nth(1).unwrap_or_else(|| "gemini:gemini-2.5-flash".into());
     let config = ProviderConfig::from_env();
-    let mut p = providers::get_provider(&spec, &config, Http::default()).expect("provider");
+    let http = Http::default();
+    let mut p = providers::get_provider(&spec, &config, http.clone()).expect("provider");
+    println!("connect: {}", if http.warm(&p.base_url) { "ok" } else { "failed" });
     let r = p.stream(&[Message::new("user", "Reply with the word ready.")], &[], 20, &mut |t| {
         print!("{t}");
         Flow::Continue

@@ -118,21 +118,26 @@ pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_ELEMENT_ID: i64 = 100_000;
 
 const NUM: &str = r"-?\d+(?:\.\d+)?";
+// Python's `\s` also matches U+001C to U+001F, which Rust's does not.
+const SP: &str = r"\s\x1C-\x1F";
 
 fn re(p: &str) -> Regex {
     Regex::new(p).expect("valid pattern")
 }
 
-static ELEMENT: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)^#(\d{1,6})\b(.*)$"));
-static PREFIX: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+)?(`*)"));
+// `[^\p{L}\p{N}_]` after a word stands for Python's `\b`. Rust's `\b` counts
+// combining marks as word characters but not numbers like U+00B2.
+static ELEMENT: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)^#(\d{1,6})((?:[^\p{L}\p{N}_].*)?)$"));
+static PREFIX: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"^[{SP}]*(?:[-*•>]+[{SP}]*|\d+[.)][{SP}]+)?(`*)")));
 /// "press cmd+`" names the backtick key: that backtick is not markdown.
-static BACKTICK_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:press|key|hotkey|keypress)\s+(?:[^`]*\+\s*)?`$"));
-static CALL: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)\((.*)\)\s*;?$"));
-static VERB_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)\b(.*)$"));
+static BACKTICK_KEY: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r"(?i)^(?:press|key|hotkey|keypress)[{SP}]+(?:[^`]*\+[{SP}]*)?`$")));
+static CALL: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"^([A-Za-z_]+)\((.*)\)[{SP}]*;?$")));
+static VERB_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)((?:[^\p{L}\p{N}_\n].*)?)$"));
 static NUM_PREFIX: LazyLock<Regex> = LazyLock::new(|| re(&format!("^{NUM}")));
 static NUM_FULL: LazyLock<Regex> = LazyLock::new(|| re(&format!("^{NUM}$")));
-static POINT_XY: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"(?s)^({NUM})[\s,]+({NUM})(.*)$")));
-static SPLIT: LazyLock<Regex> = LazyLock::new(|| re(r"[\s,]+"));
+static POINT_XY: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"(?s)^({NUM})[{SP},]+({NUM})(.*)$")));
+static SPLIT: LazyLock<Regex> = LazyLock::new(|| re(&format!("[{SP},]+")));
 static HEX_COLOR: LazyLock<Regex> = LazyLock::new(|| re(r"^#[0-9a-f]{6}$"));
 static CLICK_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"^x[1-3]$"));
 static TASK_ID: LazyLock<Regex> = LazyLock::new(|| re(r"^[0-9]{1,18}$"));

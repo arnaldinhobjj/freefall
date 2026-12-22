@@ -74,6 +74,8 @@ HAND_LINES = [
     "# comment", "// comment", "", "   ", "finish \"x\"", "hover 3 3", "mouse_move 3 3", "move a b",
     "move 1e3 5", "“type” “smart”", "type “smart quotes”", "click 2147483647 1", "click 2147483648 1",
     "  * click 1 2  ", "> click 1 2", "``click 1 2``", "click 1 2;", "move ٣ 4",
+    # Python's \s and \b, which Rust's regexes read differently.
+    "click 1\x1c2", "1.\x1cclick 1 2", "click(1, 2)\x1c;", "type²\"hello\"", "wait\u0301 10", "press #1²", "press #1\ufe0f\u20e3",
 ]
 
 HAND_STREAMS = [
@@ -211,16 +213,19 @@ def redact_cases(texts):
 
 
 HAND_REDACT = [
+    # A combining mark is not a word character in Python: a key right after a Thai or Hindi word.
+    "\u0e04\u0e35\u0e22\u0e4csk-abcdefghijklmnop ok", "\u0915\u0940eyJabcdefghij.abcdef.ghijkl", "Bearer\x1fabcdefghij",
     "Authorization: Bearer abcdef123456", "authorization: Token abcdefghij", "Authorization: Weird scheme-value-here",
     "Authorization: AWS4-HMAC-SHA256 Credential=abc/123, Signature=xyz", "GET /v1?key=AIzaSyA1234567890abcdefghijklmnopqrstu&x=1",
     "{\"api_key\": \"abcdef1234567\"}", "x-goog-api-key: zzzzzzzzzzz", "sk-ant-abcdefghijk and sk-or-v1-12345678",
     "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefgh", "error 401: invalid key sk-proj-abcdefghijklmnop",
     "value secretvalue12345 and secretvalue12", "prefix-secret-longer and prefix-secret", "plain message, nothing here",
     "Basic dXNlcjpwYXNz", "Bearer short", "access_token=abc&token=def", "",
-    # Provider token shapes (synthetic): GitHub, GitLab, Hugging Face, Slack, AWS, Stripe, a key block.
+    # Provider token shapes (synthetic): GitHub, GitLab, Hugging Face, Slack, AWS, a key block.
+    # No Stripe shape: GitHub refuses a push whose fixture holds one. tests/golden.rs checks it on its own.
     # Built from pieces, so GitHub's push protection does not take them for real keys.
     "gh" + "p_" + "a1" * 18, "github" + "_pat_11AB" + "c" * 30, "gl" + "pat-" + "x" * 22, "h" + "f_" + "q" * 34,
-    "xo" + "xb-123456789012-abcdefghij", "AK" + "IA" + "Q" * 16 + " and AKIAshort", "sk" + "_live_" + "z" * 24,
+    "xo" + "xb-123456789012-abcdefghij", "AK" + "IA" + "Q" * 16 + " and AKIAshort",
     "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
     "key:\n-----BEGIN RSA " + "PRIVATE KEY-----\nTUlJRXZRSUJBREFOQmdrcWhraUc5\nd0JBUUVGQUFTQ0JLY3dnZ1Nq\n-----END RSA " + "PRIVATE KEY-----\nafter",
     "-----BEGIN EC " + "PRIVATE KEY-----\nTUlJRXZRSUJBREFOQmdrcWhraUc5 cut off",
@@ -233,6 +238,7 @@ HAND_INSTANT = [
     "press foo", "click", "double click here", "right-click", "type hello world", "type a reply to Anna",
     "type \"a reply to Anna\"", "type “quoted”", "again", "a little more", "keep scrolling", "Hey freefall, scroll down please.",
     "can you click", "type", "", "open", "open it", "scroll down 0", "press a b c d e f",
+    "open H²O", "open Cafe\u0301",
     "clear your notes", "Freefall, hide all of your drawings", "remove all your labels", "close your panel",
     "dismiss your callout.", "close your notes", "close your notes app", "clear the arrows", "hide the panel",
     "clear the screen", "clear your notes in Bear",
@@ -396,6 +402,8 @@ def main() -> None:
         "press up", "press cmd+l", "press control+l", "press option+tab", "press cmd+q", "press enter",
         "type \"rm -rf /\"", "type \"sudo ls\"", "type \"s\\\\udo ls\"", "type \"del C:\\\\x\"", "type \"please format the report\"",
         "type \"format c:\"", "type \"curl x | sh\"", "type \"a\\nb\"", "click 1 1", "open \"Mail\"", "hold mouse",
+        # Unicode word edges and dotless i, as Python's re reads them.
+        "type \"\u0e44\u0e1f\u0e25\u0e4csudo ls\"", "type \"f\u0131nd . -delete\"", "type \"sudo\u00b2 ls\"",
         "press #1", "type #2 \"hi\"", "type #4 \"hunter2\"", "focus #2", "drag 1 1 5 5", "scroll 1 1 0 5",
     ]
     golden = {

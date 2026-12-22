@@ -44,6 +44,11 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
+    scripted("demo", "")
+}
+
+/// The real brain with a planner that answers with `script` (empty: `fake:demo`).
+fn scripted(name: &str, script: &str) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -51,8 +56,15 @@ fn brain() -> Option<FakeBrain> {
     let root = repo();
     let data = root.join(".scratch/fake-brain");
     std::fs::create_dir_all(&data).unwrap();
-    let mut child = Command::new(python)
+    let mut command = Command::new(python);
+    if !script.is_empty() {
+        let file = data.join(format!("{name}.txt"));
+        std::fs::write(&file, script).unwrap();
+        command.env("FREEFALL_FAKE_SCRIPT_FILE", file);
+    }
+    let mut child = command
         .arg(root.join("clients/scripts/fake_brain.py"))
+        .args(["--provider", if script.is_empty() { "fake:demo" } else { "fake:script" }])
         .arg("--data-dir")
         .arg(&data)
         .current_dir(&root)
@@ -145,4 +157,40 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     assert!(posted.iter().all(|(m, _)| *m == Mode::Background));
     assert!(h.ax_reads.borrow().iter().all(|r| *r == APP));
     assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
+}
+
+#[test]
+fn lines_as_a_model_writes_them_run_to_the_end() {
+    let script = "move 100, 100\nhold mouse\nmove 200.5 100\nrelease mouse\npress ctrl + c\nhold shift\n\
+                  type hello you\ndoubleclick 50 50\nwait 400\ncircle 100 100 20\nfinish \"ok\"\n";
+    let Some(b) = scripted("loose", script) else { return };
+    let (backends, h) = fakes::backends(Some(APP));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Background;
+    cfg.scope = CaptureScope::Private { display: 1, binding: APP, name: "FixtureApp".into() };
+    let mut c = Client::new(cfg, WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap(), backends);
+    c.start(Duration::from_secs(5)).unwrap();
+    run_demo(&mut c);
+    assert!(c.results.iter().all(|r| r.ok), "{:?}", c.results);
+    assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
+    let wait = c.results.windows(2).any(|w| w[1].at - w[0].at >= 0.4);
+    assert!(wait, "the wait took its time: {:?}", c.results);
+    // The model never released shift; the end of the task does.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !c.labels.iter().skip(1).any(|l| l == "Listening") && Instant::now() < deadline {
+        c.pump(Duration::from_millis(100)).unwrap();
+    }
+    let posted: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(posted[1..4], ["mouse_down left", posted[2].as_str(), "mouse_up left"]);
+    assert_eq!(posted[4..8], ["key_down ctrl", "key_down c", "key_up c", "key_up ctrl"]);
+    assert_eq!(posted.last().unwrap(), "key_up shift");
+}
+
+#[test]
+fn the_runner_reports_a_task_that_failed() {
+    let Some(b) = scripted("failed", "click 10 10\nopen \"Nowhere\"\n") else { return };
+    let args: Vec<String> = ["--fake", "--brain", &b.url, "--text", "go"].iter().map(|s| s.to_string()).collect();
+    let a = freefall_client_core::runner::parse_args(&args).unwrap();
+    let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
+    assert!(out.iter().any(|l| l.starts_with("brain error ")), "{out:?}");
 }

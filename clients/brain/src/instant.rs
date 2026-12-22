@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 use crate::Platform;
 use crate::commands::{MAX_TYPE_CHARS, element_name, quote};
 use crate::elements::{ACTIONABLE, ElementTable};
-use crate::keys::{parse_combo, wire_combo};
+use crate::keys::{parse_combo_for, wire_combo};
 use crate::py::{clen, is_printable, py_round, split_ws, strip};
 
 pub const REPEAT_WINDOW_S: f64 = 15.0;
@@ -45,7 +45,9 @@ static TASKY: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]")
 });
 static ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(a|an|the|my|some|this|that|new)\b"));
-static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\w .'&+~/-]+$"));
+/// Python's `\w` is letters, numbers and `_`; the regex crate's also takes
+/// combining marks and joiners, and lacks numbers like "²".
+static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\p{L}\p{N}_ .'&+~/-]+$"));
 /// "close all tabs", "exit full screen": a part of an app, not an app to
 /// quit ("no app or folder by that name").
 static PART_OF_APP: LazyLock<Regex> = LazyLock::new(|| {
@@ -330,7 +332,7 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
         if words.is_empty() || words.len() > 5 {
             return None;
         }
-        if let Some(k) = parse_combo(&words.join("+")) {
+        if let Some(k) = parse_combo_for(&words.join("+"), platform) {
             return Some(Intent { keys: keys(&k), ..Intent::new("press") });
         }
     }
@@ -391,8 +393,21 @@ fn named(rest: &str) -> Option<Intent> {
     Some(Intent { text: name, role, ..Intent::new("named") })
 }
 
+/// Python's `str.casefold()`, up to a consistent choice of case: equal for
+/// the same pairs of names ("Straße" and "STRASSE").
+fn casefold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'ı' => out.push(c), // uppercases to "I", but does not fold to "i"
+            _ => out.extend(c.to_uppercase().flat_map(char::to_lowercase)),
+        }
+    }
+    out
+}
+
 fn norm(s: &str) -> String {
-    let s = s.to_lowercase().replace('…', " ").replace("...", " ");
+    let s = casefold(s).replace('…', " ").replace("...", " ");
     split_ws(&s).join(" ").trim_matches([' ', '.', ':']).to_string()
 }
 

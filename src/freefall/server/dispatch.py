@@ -181,8 +181,11 @@ class WireGate(SafetyGate):
         finally:
             s.card = None
             s.extend_deadline(-60)
+            waited = s.clock.now() - t0
             if hasattr(s.job_brain, "pause_waited"):
-                s.job_brain.pause_waited(s.clock.now() - t0)
+                s.job_brain.pause_waited(waited)
+            else:
+                s.extend_deadline(waited)  # an instant command: no planner keeps its time
         await s.label("Working")
         return approved is True
 
@@ -205,19 +208,21 @@ class WireGate(SafetyGate):
         n = max(1, round(secs))
         cancel = asyncio.get_running_loop().create_future()
         s.review_cancel = cancel
+        s.review_t = s.clock.now()
         try:
             await s.label(f"{what} in {n} s")
             await s.emit("say", text=f"{what} in {n} second{'s' if n != 1 else ''}.")
-            wait = secs
+            wait, over = secs, None
             while True:
                 try:
                     go = await asyncio.wait_for(asyncio.shield(cancel), wait)
                     break
                 except TimeoutError:
-                    if cancel.done() or s.held_t is None:
+                    if cancel.done() or (s.held_t is None and not s.user_talking()):
                         go = cancel.result() if cancel.done() else True
                         break
-                    if s.clock.now() - s.held_t > self.HOLD_S:
+                    over = s.clock.now() if over is None else over
+                    if s.clock.now() - over > self.HOLD_S:
                         go = False  # the sentence never ended: when unsure, do not send
                         break
                     wait = 0.05
