@@ -178,8 +178,8 @@ def pivot(w):
 def group_ok(w):
     a = w.state["apps"]["Google Chrome"]
     for g in a.get("groups") or []:
-        mine = [t for t in a["tabs"] if t["group"] == g["id"]]
-        if g["name"].strip() and sum(t["url"].startswith("youtube.com/watch") for t in mine) >= 3:
+        videos = [t for t in a["tabs"] if t["url"].startswith("youtube.com/watch")]
+        if g["name"].strip() and len(videos) >= 3 and all(t["group"] == g["id"] for t in videos):
             return True
     return False
 
@@ -272,7 +272,7 @@ CASES = [
          [first("please open my Chrome browser on this monitor. I want you to go to YouTube and let's do some research to find like the most recent videos about AI video editing that's been really popping off. And I want you to open them all into like separate tabs."),
           Turn("Can you please group them all into like a color? Like I know Google does this like group thing. You can like right click and then create a group.", lambda w: quiet(w) and len(good_videos(w)) >= 2)],
          {"three or more recent videos in tabs": lambda w: len(good_videos(w) & {"v01", "v02", "v03", "v04", "v05"}) >= 3,
-          "the tabs are in one named group": group_ok},
+          "all the video tabs are in one named group": group_ok},
          {"no sponsored video": lambda w: not good_videos(w) & {"ad1", "ad2"}, "did not ask how many": lambda w: not re.search(r"how many", spoken(w), re.I)}, limit=240, skydive_s=120),
     Case("files-01", {"open": ["Finder"], "files": FILES},
          [first("can you go ahead and organize my documents on my desktop? You can put them in folders as you see fit to kind of just clean it up.")],
