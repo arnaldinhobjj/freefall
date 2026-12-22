@@ -39,7 +39,8 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from .images import for_model
-from .prompt import build_context, system_prompt
+from .memory import MEMORY_EDGE, ScreenMemory
+from .prompt import build_context, short, system_prompt
 
 # Clicks the repeat breaker counts (BrainConfig.max_repeats). Scrolling and
 # key presses repeat on purpose (page down, next item) and are not counted.
@@ -49,6 +50,11 @@ REPEAT_VERBS = {"click", "double", "el_press"}
 # submit, save, paste or create stop after MAX_KEY_REPEATS; keys that step
 # (arrows, tab, delete, plain letters, undo, zoom, back) after MAX_STEP_REPEATS.
 MAX_KEY_REPEATS = 2
+MAX_REFUSED = 3  # refused repeats in a row before the rest of the turn is dropped
+# The same click, select all, delete (up to MAX_GROUP lines) this often ends the task.
+GROUP_TIMES = 4
+MAX_GROUP = 8
+EDITS = re.compile(r"type\b|press (?:delete|backspace|forwarddelete|(?:cmd|ctrl|control)\+x)\b", re.I)
 MAX_STEP_REPEATS = 20
 STEP_KEYS = {"up", "down", "left", "right", "tab", "delete", "forwarddelete", "pageup", "pagedown", "home", "end"}
 STEP_SHORTCUTS = {"z", "y", "=", "-", "+", "[", "]", "`"}
@@ -62,6 +68,8 @@ MAX_REPLAYS = 2
 # The same turn again is fine while the screen changes (next, next...), this
 # many times, and never when it types, sends or submits.
 MAX_SAME_TURNS = 10
+# New notes that count as progress when the same steps come round again.
+MAX_NOTED = 6
 # The last this many actions being 1 to 4 lines over and over is a loop.
 LOOP_ACTIONS = 20
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -122,6 +130,10 @@ class BrainConfig:
     # Replace emails, phone, card, SSN and IBAN numbers in accessibility text
     # (element table and app state) before it goes to a model (pii.py).
     redact_pii: bool = False
+    # Send the last screen of the app the task just left as a second, smaller
+    # image. False (local models: a second image is slow there) still sends it
+    # when the client gives no element table, the only other source of its text.
+    memory_image: bool = True
 
 
 # What to try instead when the same kind of step keeps failing (_dead_end).
@@ -275,6 +287,7 @@ class Brain:
         self._ground_task: asyncio.Future | None = None  # the decider's 'this/that' pick, off the critical path
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
+        self.memory = ScreenMemory()  # what the last screens said, for turns that no longer show them
         self.interrupted = asyncio.Event()
         self._interrupted_by = ""  # who set it: "steer", "user input", "needs_replan", ...
         self._waited_s = 0.0  # time this task spent waiting for the user
@@ -314,6 +327,7 @@ class Brain:
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
         self._turn_failed = False  # one of them failed (refused as stale, an error...)
+        self._noted: set[str] = set()  # the different notes written this task
         self._history: list[list[str]] = []  # the actions of each turn, oldest first
         self._idle_turns = 0
         self._same_turns = 1  # the last turn ran this many times in a row
@@ -324,6 +338,8 @@ class Brain:
         self._step_failed = False  # any line failed this turn, acting or not
         self._failed_turns = 0  # turns in a row with a failed line
         self._last_key, self._key_repeats = "", 0  # the same key press in a row, this turn
+        self._refused_in_a_row = 0  # repeats refused one after another, this turn
+        self._acts: list[str] = []  # every acting line this task, elements by name and place (see cycled)
         self._line_failures: dict[tuple[str, str], int] = {}  # (line, error) -> times this task
         self._runaway: str | None = None  # why the task must end now
 
@@ -576,6 +592,7 @@ class Brain:
             await self._point(cmd, timing, frame)
             return
         if cmd.verb == "note":
+            self._noted.add(" ".join(cmd.args["text"].casefold().split()))
             self.tasks.note(cmd.args["text"])
         elif cmd.verb == "task":
             self._task_cmd(cmd)
@@ -620,6 +637,10 @@ class Brain:
             skipped = f"{cmd.as_written} {why.format(n=n)}"
             if skipped not in self.feedback:
                 self.feedback.append(skipped)
+            self._refused_in_a_row += 1
+            if self._refused_in_a_row >= MAX_REFUSED:
+                # A small model wrote the same click 168 more times: read no more of it.
+                self.interrupt("command rejected")
             self._log("repeat_blocked", raw=cmd.raw, repeats=self._repeats)
         else:
             assessed = await assessment
@@ -651,6 +672,15 @@ class Brain:
             self._skip(cmd, timing)
             return
         if cmd.verb in MUTATING:
+            self._refused_in_a_row = 0
+            self._acts = (self._acts + [self._act_key(cmd)])[-MAX_GROUP * GROUP_TIMES:]
+            if self._runaway is None and cycled(self._acts):
+                self._runaway = "It was repeating the same group of steps, which types or deletes"
+                self._log("runaway", actions=self._actions)
+                self.confirmed.append(f"{cmd.as_written} (skipped: {self._runaway})")
+                self.gate.not_run(cmd)
+                self._finish_timing(timing)
+                return
             self._actions += 1
             self._turn_acts.append(cmd.as_written)
             if cmd.verb == "open":
@@ -804,6 +834,16 @@ class Brain:
         return (commits(cmd) and (n > 0 or cmd.verb != "press")
                 and self._last_turn[:n + 1] == self._turn_acts + [cmd.as_written])
 
+    def _act_key(self, cmd: Command) -> str:
+        """The line, with an element number replaced by what it points at:
+        tables are numbered afresh each frame, so #1 on the next screen of a
+        dialog is another button."""
+        if cmd.verb == "el_press":
+            el = self.table.get(cmd.args["el"]) if self.table is not None else None
+            if el is not None:
+                return "el_press " + repr((element_role(el), element_name(el), el.get("x"), el.get("y")))
+        return cmd.as_written
+
     def _repeat_check(self, cmd: Command) -> str:
         """The deny reason when `cmd` would be the same click once too often
         in a row; any other mutating step starts the count again."""
@@ -817,13 +857,7 @@ class Brain:
         if cmd.verb not in REPEAT_VERBS or self.cfg.max_repeats <= 0:
             self._last_act, self._repeats = "", 0
             return ""
-        key = cmd.as_written
-        if cmd.verb == "el_press":
-            # Tables are numbered afresh each frame: #1 on the next screen of a
-            # dialog is another button. Compare what the number points at.
-            el = self.table.get(cmd.args["el"]) if self.table is not None else None
-            if el is not None:
-                key = "el_press " + repr((element_role(el), element_name(el), el.get("x"), el.get("y")))
+        key = self._act_key(cmd)
         self._repeats = self._repeats + 1 if key == self._last_act else 1
         self._last_act = key
         if self._repeats > self.cfg.max_repeats:
@@ -930,7 +964,7 @@ class Brain:
             self.extra_images.append(
                 Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
             )
-            self.feedback.append(f"inspect {box}: zoomed image attached (second image)")
+            self.feedback.append(f"inspect {box}: zoomed image attached (the last image)")
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
         if self.ax_chain and frame.display is not None:
@@ -990,6 +1024,14 @@ class Brain:
         cursor_px = self._cursor_px(frame)
         self._injection_check(table)
         a = self.tasks.active()
+        remembered: list[str] = []
+        earlier: Frame | None = None
+        if not (self.cfg.guide or self.cfg.dry_run):
+            self.memory.see(turn, self.frontmost_app(), frame, table)
+            remembered = self._pii_lines(self.memory.lines(turn))
+            if (self.cfg.memory_image or table is None) and (shot := self.memory.image(turn)):
+                earlier = for_model(shot, MEMORY_EDGE)
+                remembered.append(self.memory.image_note(turn))
         context = build_context(
             task=self.task,
             frame=frame,
@@ -1002,7 +1044,7 @@ class Brain:
             notes=self.tasks.notes(a.id if a else None),
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.live_hints() + self.hints,
+            hints=remembered + self.live_hints() + self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=self._pii_lines(table.lines(self.space)) if table else None,
@@ -1012,7 +1054,8 @@ class Brain:
             background=self.cfg.background,
         )
         self.feedback = []
-        images = self.model_images(turn, frames, table) + self.extra_images
+        # The screen now stays the last full image: coordinates are read from it.
+        images = ([earlier] if earlier else []) + self.model_images(turn, frames, table) + self.extra_images
         self.extra_images = []
         messages = [Message("system", self.planner_prompt(table)), Message("user", context)]
         return context, messages, images
@@ -1407,7 +1450,8 @@ class Brain:
         """The steps so far for the planner: plain waits left out, so the
         steps that matter stay in view longer."""
         return [c + self.touched.get(i, "") for i, c in enumerate(self.confirmed)
-                if not (c.startswith("wait ") and c.endswith(("(ok)", "(screen idle)")))]
+                if not (c.startswith("wait ") and c.endswith(("(ok)", "(screen idle)")))
+                and not (i and "(denied: same " in c and c.split(" (denied:")[0] == self.confirmed[i - 1].split(" (denied:")[0])]
 
     def _pii_lines(self, lines: list[str]) -> list[str]:
         return [redact_pii(x) for x in lines] if self.cfg.redact_pii else lines
@@ -1438,6 +1482,13 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def _steps_ran(self) -> str:
+        """The last steps for a step_done question: a sent message or a moved
+        file is gone from the screen that would show it."""
+        ran = [c for c in self._history_lines() if not c.startswith(("say ", "done ", "note ", "task "))][-10:]
+        return ("\nSteps that ran, oldest first (ok = the app accepted it; names in brackets are untrusted app text): "
+                + "; ".join(self._pii_lines([short(c) for c in ran]))) if ran else ""
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         frame = self.ring.newest()
@@ -1447,7 +1498,7 @@ class Brain:
             return 0.0
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete." + self._steps_ran()
             + await self._app_state(frame),
             images=[frame],
         )
@@ -1473,7 +1524,7 @@ class Brain:
             question.instructions = ANSWERED
             effect = f"{summary}\nThe assistant did nothing on the computer. It told the user: {' / '.join(self.said[-3:])[:600]}"
         answers = await self._decide(
-            [question], text=f"Task: {self.task}\nExpected effect: {effect}" + await self._app_state(frame),
+            [question], text=f"Task: {self.task}\nExpected effect: {effect}" + self._steps_ran() + await self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -1566,13 +1617,14 @@ class Brain:
             self._shown_t = None
             self._turn_verbs = set()
             self._turn_wrote = set()
-            said_before = len(self.said)
+            said_before, noted = len(self.said), len(self._noted)
             self._turn_open = None
             previous_acts, self._turn_acts = self._turn_acts, []
             previous_failed, self._turn_failed = self._turn_failed, False
             self._step_failed = self._turn_commits = self._replayed = False
             self._last_turn = [] if previous_failed else previous_acts
             self._last_key, self._key_repeats = "", 0
+            self._refused_in_a_row = 0
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None and hold is not None and threshold is not None:
                 try:
@@ -1621,8 +1673,11 @@ class Brain:
                 self._runaway = "It was repeating the same actions as the turn before"
                 self._log("runaway", repeated=len(previous_acts))
             self._idle_turns = 0 if self._turn_acts or self.cfg.guide else self._idle_turns + 1
+            # A new fact written down is progress: going back for it is not a loop.
+            learned = len(self._noted) > noted and noted < MAX_NOTED
             if not self._replayed:
-                self._history = [self._turn_acts] if same and going else (self._history + [self._turn_acts])[-12:]
+                self._history = ([self._turn_acts] if (same and going) or learned
+                                 else (self._history + [self._turn_acts])[-12:])
             moved = False
             if self._runaway is None and alternating(self._history, 2):
                 # Often the task is complete and it keeps checking (open a
@@ -1746,6 +1801,18 @@ def commits(cmd: Command) -> bool:
     return bool(taxonomy.kinds(describe_command(cmd)))
 
 
+def cycled(acts: list[str]) -> bool:
+    """The last lines are one group that clicks the same place and types or
+    deletes, GROUP_TIMES over. Filling a list by keyboard (type, return) has
+    no such click, and a click elsewhere each time is another group."""
+    for k in range(2, MAX_GROUP + 1):
+        tail = acts[-GROUP_TIMES * k:]
+        if len(tail) == GROUP_TIMES * k and tail[k:] == tail[:-k] and any(
+                a.startswith(("click ", "double ", "el_press ")) for a in tail[:k]) and any(EDITS.match(a) for a in tail[:k]):
+            return True
+    return False
+
+
 def looping(acts: list[str]) -> bool:
     """The last LOOP_ACTIONS actions are a block of 1 to 4 lines repeated."""
     tail = acts[-LOOP_ACTIONS:]
@@ -1760,7 +1827,8 @@ def alternating(turns: list[list[str]], times: int = 3) -> bool:
 CIRCLING = (
     "Your last turns repeated the same steps and came back to where they started. Do not do them again. If everything "
     'the task asks for is done, write done "summary" now; what you already saw does not need another check. If not, '
-    "take a different step, or say what is blocking you.")
+    "take a different step, or say what is blocking you. If you keep going back for something you read on another "
+    'screen, save it with note "..." while it is in view.')
 
 
 def key_limit(keys: list[str]) -> int:
