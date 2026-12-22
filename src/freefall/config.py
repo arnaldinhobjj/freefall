@@ -418,12 +418,12 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, 
 def _coerce(current: Any, raw: str) -> Any:
     if isinstance(current, bool):
         word = raw.strip().lower()
-        if word in {"1", "true", "yes", "on"}:
+        if word in {"1", "true", "yes", "y", "on"}:
             return True
-        if word in {"0", "false", "no", "off"}:
+        if word in {"0", "false", "no", "n", "off"}:
             return False
         # Never guess: "ture" read as off would turn the confirmations off.
-        raise ValueError("must be 1/true/yes/on or 0/false/no/off")
+        raise ValueError("must be 1/true/yes/y/on or 0/false/no/n/off")
     if isinstance(current, int):
         try:
             return int(raw)
@@ -478,9 +478,17 @@ def _only_tighten(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
         if name in CWD_CONFIG_KEEP and current is CWD_CONFIG_KEEP[name] and value is (not current):
             kept.append(key)
             continue
-        if name == "allowed_apps" and current and value != current:
-            kept.append(key)
-            continue
+        if name == "allowed_apps" and current and isinstance(value, list) and all(isinstance(v, str) for v in value):
+            if not value:  # an empty list means no limit
+                kept.append(key)
+                continue
+            from .safety.gate import app_name
+
+            wanted = {app_name(v) for v in value}
+            value = [a for a in current if app_name(a) in wanted]
+            if not value:
+                raise ValueError("allowed_apps shares no app with the allowed_apps in your own config, "
+                                 "so Freefall could act in none; change one of the two lists")
         if name in ("blocked_apps", "exclude_bundle_ids") and isinstance(value, list) and current:
             value = [*current, *(v for v in value if v not in current)]
         out[key] = value

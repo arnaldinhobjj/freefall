@@ -43,3 +43,30 @@ def test_a_checkout_may_still_add_limits(load):
                'offline = true\nredact_pii = true\nblocked_apps = ["Slack", "Mail"]\nallowed_apps = ["Safari"]\n')
     assert cfg.offline and cfg.redact_pii
     assert cfg.blocked_apps == ["Mail", "Slack"] and cfg.allowed_apps == ["Safari"]
+
+
+@pytest.mark.parametrize("checkout,expected", [
+    ('["Mail"]', ["Mail"]),
+    ('["mail.app", "Finder"]', ["Mail"]),  # narrower where it overlaps, never wider; names as the gate reads them
+    ("[]", ["Mail", "Notes", "Safari"]),  # an empty list means no limit: that would lift yours
+])
+def test_a_checkout_may_narrow_the_allowed_apps(load, checkout, expected):
+    cfg = load('allowed_apps = ["Mail", "Notes", "Safari"]\n', f"allowed_apps = {checkout}\n")
+    assert cfg.allowed_apps == expected
+
+
+def test_narrowing_does_not_warn_about_lifting(load, caplog):
+    load('allowed_apps = ["Mail", "Notes"]\n', 'allowed_apps = ["Mail"]\n')
+    assert "lift" not in caplog.text
+
+
+def test_allowed_apps_with_nothing_in_common_is_an_error_not_no_limit(load):
+    with pytest.raises(config.ConfigError, match="allowed_apps"):
+        load('allowed_apps = ["Mail"]\n', 'allowed_apps = ["Finder"]\n')
+
+
+def test_blocked_and_hidden_lists_add_up(load):
+    cfg = load('blocked_apps = ["Mail", "Notes"]\nexclude_bundle_ids = ["com.a", "com.b"]\n',
+               'blocked_apps = ["Mail"]\nexclude_bundle_ids = ["com.c"]\n')
+    assert cfg.blocked_apps == ["Mail", "Notes"]
+    assert cfg.exclude_bundle_ids == ["com.a", "com.b", "com.c"]
