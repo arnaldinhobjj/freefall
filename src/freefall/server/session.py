@@ -1706,6 +1706,8 @@ class Session:
                 outcome = result.summary or result.status
                 if result.status == "asked":
                     outcome = f"you asked the user: {outcome}"
+                elif result.status == "unverified":
+                    outcome = f"not confirmed, look at the screen before relying on it: {outcome}"
                 self.remember_turn(t.title, outcome + self.shown_by(b, outcome))
                 asks = result.status == "asked" or outcome.rstrip().endswith("?")
                 self.last_turn = (self.clock.now(), asks, "; ".join(

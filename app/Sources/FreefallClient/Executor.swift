@@ -656,6 +656,9 @@ public final class Executor {
         default: return nil
         }
         guard f.actions.contains(action) else { return nil }
+        // Finder's Go to Folder box takes the action and does nothing (Mac
+        // recording, Dec 22): a real Return key goes there.
+        if key == "return", NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier == "com.apple.finder" { return nil }
         let t = clock.now()
         guard f.perform(action) else { return nil }
         return ExecOutcome(ok: true, via: "ax-confirm", postedAt: t, observed: f.summary, planned: planned)

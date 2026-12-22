@@ -265,3 +265,50 @@ def test_a_local_mlx_server_gets_a_picture_it_can_aim_on(url, model, sized):
     from freefall.providers.openai_compatible import OpenAICompatibleProvider
 
     assert ("max_pixels" in OpenAICompatibleProvider(model, None, url).payload([], [], 10)) is sized
+
+
+KEYS = [{"n": i, "role": "AXButton", "title": t, "x": 10 * i, "y": 10, "w": 8, "h": 8} for i, t in enumerate(["7", "1", "2", "="], 1)]
+
+
+def table(*els):
+    from freefall.elements import parse_table
+
+    return parse_table({"table": "e1", "frame_seq": 1, "frame": [400, 300], "elements": list(els or KEYS)})
+
+
+@pytest.mark.parametrize("line, pressed", [('press #1 "1"', 2), ('press #2 "1"', 2), ('press #1 "9"', None), ("press #3", 3)])
+def test_a_button_named_after_its_number_is_found_by_name(line, pressed):
+    from freefall.commands import Command, parse_line
+
+    got = loop.press_by_name(parse_line(line, elements=table()), table())
+    assert (got.args["el"] if isinstance(got, Command) else None) == pressed
+
+
+def test_numbers_written_after_open_wait_for_the_new_list():
+    """Mac test: `open "Calculator"`, six rejected keys, then done "... = 408"."""
+    brain, provider, backend, _ = live('open "Calculator"\npress #1 "1"\npress #1 "2"\ndone "It is 408"\n',
+                                       'click 9 9\ndone "Now it is"\n', max_turns=9)
+    result = asyncio.run(brain.run("work out 12 times 34"))
+    assert result.summary == "Now it is" and len(provider.calls) == 2
+    assert "before the app was open" in provider.calls[1]["messages"][1].content
+
+
+def test_done_does_not_count_after_a_rejected_step():
+    brain, provider, _, _ = live('press #99\ndone "Pressed it"\n', 'click 9 9\ndone "ok"\n', max_turns=9)
+    result = asyncio.run(brain.run("press save"))
+    assert result.summary == "ok" and "so the task is not done" in provider.calls[1]["messages"][1].content
+
+
+def test_a_reply_that_never_ends_is_cut():
+    turn = "".join(f"click {i} 5\n" for i in range(1, 41))
+    brain, provider, _, _ = live(turn, 'done "ok"\n', max_turns=9)
+    asyncio.run(brain.run("tick the boxes"))
+    assert "one reply runs at most" in provider.calls[1]["messages"][1].content
+
+
+def test_a_judge_that_forgets_the_last_bracket_is_still_read():
+    from freefall.decide.structured import _rows
+
+    assert _rows('{"answers": [{"name": "a", "probability": 1.0}]')[0]["probability"] == 1.0
+    with pytest.raises(ValueError):
+        _rows('{"answers": [{"name": "a", "probab')

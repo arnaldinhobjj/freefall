@@ -577,7 +577,7 @@ def test_the_limits_leave_room_for_a_long_task():
     (["click 1 1\n", "click 2 2\n", "press escape\n"], 9),
     (["wait 1\n"], 6),
     (['note "thinking"\n'], 6),
-    (["press tab\nclick 1 1\n" * 15], 1),  # all in one reply
+    (["press tab\nclick 1 1\n" * 15], 2),  # all in one reply, which is cut first
 ])
 def test_a_loop_is_ended_early(scripts, turns):
     brain, provider, backend, _ = live(*(scripts * 30)[:30], max_turns=25)

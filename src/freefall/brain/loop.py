@@ -24,7 +24,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
     describe_command,
-    GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, SHOW_VERBS, Command, LineParser, Rejected, coordinate_space,
+    ELEMENT_VERBS, GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, SHOW_VERBS, Command, LineParser, Rejected, coordinate_space,
     element_name, element_role, parse_line, quote,
 )
 from ..decide import base as dq
@@ -55,6 +55,9 @@ KEY_WORDS = {"cmd", "command", "ctrl", "control", "shift", "option", "alt", "ent
 # The same spot, clicked again within one turn: the planner has not seen what
 # the first click did (Mac: three clicks on a heading in Finder).
 MAX_BLIND_CLICKS = 2
+# The prompt asks for 6 lines a turn. A small model wrote Cmd+Shift+G, a name
+# and Return over and over for 27 s: past this many acting lines, look again.
+MAX_TURN_ACTS = 12
 MAX_REFUSED = 3  # refused repeats in a row before the rest of the turn is dropped
 # The same click, select all, delete (up to MAX_GROUP lines) this often ends the task.
 GROUP_TIMES = 4
@@ -1198,9 +1201,12 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        acts = 0  # acting lines of this turn
+        opened = refused_act = False  # this turn wrote `open`; a line that would act was rejected
+        full = ""  # why the rest of this reply is not read
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, acts, opened, refused_act, full
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1209,12 +1215,35 @@ class Brain:
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
                     continue
+                if full:
+                    continue
+                p = press_by_name(p, table)
+                blind = opened and (("#" in p.raw.split('"')[0]) if isinstance(p, Rejected) else p.verb in ELEMENT_VERBS)
+                if blind or acts >= MAX_TURN_ACTS:
+                    # Numbers after `open` come from the list of the app before
+                    # it (Mac: #1 for every key of Calculator).
+                    full = ("numbers written before the app was open are not its elements. Use the new list"
+                            if blind else f"one reply runs at most {MAX_TURN_ACTS} steps. Look at the screen and go on")
+                    self.feedback.append(f"{p.raw} and the lines after it did not run: {full}.")
+                    self._log("turn_cut", raw=p.raw, reason=full)
+                    self._turn_wrote.add("(cut off)")
+                    continue
                 if isinstance(p, Rejected):
+                    refused_act = refused_act or p.raw.split()[0].lower() in MUTATING | {"rightclick", "right_click", "focus"}
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     self._turn_wrote.update(p.raw.split()[:1])
                     continue
+                if p.verb == "done" and refused_act:
+                    # Mac: every Calculator key was rejected, then `done "... = 408"`.
+                    full = "a step was rejected, so the task is not done"
+                    self.feedback.append(f"{p.raw} was not taken: {full}. Do that step another way.")
+                    self._log("done_after_rejected", raw=p.raw)
+                    self._turn_wrote.add("(cut off)")
+                    continue
+                acts += p.verb in MUTATING
+                opened = opened or (p.verb == "open" and not self._already_in_front(p.args.get("text") or ""))
                 n_cmds += 1
                 self._turn_wrote.add(p.verb)
                 t = ActionTiming(
@@ -1250,6 +1279,8 @@ class Brain:
                     parsed = parser.feed(chunk)
                     handle(parsed, now, line_start)
                     line_start = now if parser.buffer.strip() else None
+                    if full:
+                        break  # nothing more of this reply will run
                 else:
                     parser.feed(chunk)
             else:
@@ -1274,7 +1305,7 @@ class Brain:
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
-            if stopped and aclose:
+            if (stopped or full) and aclose:
                 try:
                     await aclose()
                 except Exception:
@@ -1919,6 +1950,21 @@ def asks_only(task: str) -> bool:
     """The whole task is a question to answer, not something to do."""
     task = task.strip()
     return "\n" not in task and task.endswith("?") and ASKS.match(task) is not None
+
+
+def press_by_name(p, table):
+    """`press #1 "7"`: a small model adds the name of the button it means.
+    The name counts, not the number: the element that has it, when only one does."""
+    m = re.fullmatch(r"""(?:press|click)\s+#(\d+)\s+["'](.+)["']""", p.raw.strip()) if isinstance(p, Rejected) and table else None
+    if m is None:
+        return p
+    want = m.group(2).strip().casefold()
+    named = [n for n, el in table.elements.items() if element_name(el).casefold() == want]
+    n = int(m.group(1)) if int(m.group(1)) in named else named[0] if len(named) == 1 else None
+    if n is None:
+        return Rejected(p.raw, f"#{m.group(1)} is not called {m.group(2)!r}: write press #N alone, with N from the list", p.index)
+    got = parse_line(f"press #{n}", index=p.index, elements=table)
+    return got if got is not None else p
 
 
 def commits(cmd: Command) -> bool:

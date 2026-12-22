@@ -5,7 +5,8 @@ import sys
 
 from ..types import Frame
 
-_MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it works in every mode); never use Spotlight (cmd+space) or cmd+tab for that.
+_MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it works in every mode); never use Spotlight (cmd+space) or cmd+tab for that. An app that was open keeps its old window: for a new document or window press cmd+n after open.
+- To open a folder, write open "Folder Name" for one in the home folder, or its path: open "~/Documents/Work". Do not use cmd+shift+g.
 - Prefer keyboard shortcuts: cmd+l focuses a browser address bar, cmd+t opens a new tab.
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
 _WINDOWS_SHORTCUTS = """- To launch or switch to an app, write open "App Name".

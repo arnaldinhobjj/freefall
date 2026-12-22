@@ -48,10 +48,25 @@ def _field(row, key):
         raise ValueError(f"Missing {key} in decision answer") from None
 
 
+def _loads(raw):
+    """json.loads, also when only the closing brackets are missing: a local
+    judge left out the last one, and its answer (1.0) was lost."""
+    try:
+        return json.loads(raw)
+    except ValueError:
+        if isinstance(raw, str):
+            for end in ("}", "]}", "}]}"):
+                try:
+                    return json.loads(raw.rstrip() + end)
+                except ValueError:
+                    continue
+        raise
+
+
 def _rows(raw):
     """The answers list of a model reply, as a ValueError when malformed."""
     try:
-        rows = json.loads(raw)["answers"]
+        rows = _loads(raw)["answers"]
     except (ValueError, TypeError, KeyError, RecursionError):
         raise ValueError("Decision reply is not a JSON answers object") from None
     if not isinstance(rows, list):
