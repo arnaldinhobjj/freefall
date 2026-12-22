@@ -124,6 +124,12 @@ public final class ClientSession {
     public private(set) var live: LiveState?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
+    /// The display capture moved to; nil until it follows the user to another one.
+    var captureDisplay: CGDirectDisplayID?
+    var follow = DisplayFollow()
+    /// The task the brain runs now, and its last label (both from its events).
+    var runningTask: String?
+    var brainState: BuddyState = .idle
     var stateTimer: Timer?
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
@@ -235,7 +241,10 @@ public final class ClientSession {
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
         events.log("connected to brain, mode \(config.mode.rawValue)")
         if config.captureEnabled { startCapture() }
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.followDisplay()
+            self?.publishState()
+        }
     }
 
     func startCapture() {
@@ -317,9 +326,47 @@ public final class ClientSession {
         var o = config.capture
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
-        // Screen mode: the display the user is working on (the pointer's).
-        if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
+        // Screen mode: the display the user is working on (followDisplay's
+        // choice while that display is there, else the pointer's).
+        if o.mode == .screen {
+            if let id = captureDisplay, Displays.all().contains(where: { $0.id == id }) {
+                o.displayID = id
+            } else if let d = Displays.containing(Displays.pointer) {
+                o.displayID = d.id
+            }
+        }
         return o
+    }
+
+    /// Nothing runs or is about to: capture may move to another display.
+    var canMoveCapture: Bool {
+        !busy && inFlight == nil && queue.isEmpty && executor.held.isEmpty && runningTask == nil
+            && ![BuddyState.thinking, .working, .waiting].contains(brainState)
+    }
+
+    /// Move capture to the display the user settled on (DisplayFollow). Every
+    /// frame keeps its own mapping (`frames`), so a line written against a
+    /// frame of the old display still lands there, or is refused as stale.
+    func followDisplay() {
+        // A frame from the current display has arrived: capture is up, and it
+        // has caught up with the last move.
+        guard config.captureMode == .screen, capturing, let c = capturer, let shown = latest?.display.id,
+              shown == c.options.displayID else { return }
+        let displays = Displays.all()
+        guard displays.count > 1 else { return }
+        func display(_ p: CGPoint) -> UInt32? { displays.first { $0.contains(p.x, p.y) }?.id }
+        let front = Apps.frontmost.flatMap { app -> UInt32? in
+            guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  let w = ScreenCapturer.windowBounds(pid: app.processIdentifier).first(where: { $0.w >= 100 && $0.h >= 100 })
+            else { return nil }
+            return display(CGPoint(x: w.x + w.w / 2, y: w.y + w.h / 2))
+        }
+        let pointer = OwnWindows.hasTheUser() ? nil : display(Displays.pointer)
+        guard let next = follow.next(current: shown, pointer: pointer, front: front, idle: canMoveCapture, now: clock.now()) else { return }
+        events.log("capture: moving to display \(next)")
+        captureDisplay = next
+        c.stop()
+        startCapture()
     }
 
     // MARK: - Outgoing
@@ -514,6 +561,7 @@ public final class ClientSession {
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 if l.label == "Paused" || l.label == "Listening" { halt(nack: nil) }
+                brainState = BuddyState(label: l.label)
                 overlay?.model.setLabel(l.label, detail: l.detail)
                 events.label(l)
             }
@@ -535,6 +583,7 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
+                if t.state == "active" { runningTask = t.task_id } else if t.task_id == runningTask { runningTask = nil }
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
