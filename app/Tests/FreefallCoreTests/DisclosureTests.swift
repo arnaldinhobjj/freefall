@@ -231,3 +231,11 @@ import Testing
     #expect(Keys.normalize("rightalt") == "rightoption" && Keys.normalize("rightctrl") == "rightcontrol")
     #expect(Keys.normalize("rightwin") == "rightcmd")
 }
+
+@Test func aShortcutKeepsAHeldModifierDown() throws {
+    var held = HeldState()
+    _ = try EventPlanner.plan(.hold(key: "shift"), mapping: nil, held: &held)
+    let evs = try EventPlanner.plan(.press(keys: ["shift", "down"]), mapping: nil, held: &held)
+    #expect(evs.map(\.kind) == [.keyDown, .keyUp] && evs.allSatisfy { $0.key == "down" && $0.flags == 0x0002_0000 })
+    #expect(held.keys == ["shift"])
+}

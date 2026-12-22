@@ -317,7 +317,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     private func startHeartbeat() {
         guard !stopped, heartbeat == nil else { return }
         let t = DispatchSource.makeTimerSource(queue: queue)
-        let every = max(0.25, options.heartbeat)
+        let every = max(0.1, options.heartbeat / 4)  // checked often, sent once per `heartbeat`
         t.schedule(deadline: .now() + every, repeating: every, leeway: .milliseconds(50))
         t.setEventHandler { [weak self] in
             guard let self, !self.stopped else { return }
@@ -347,17 +347,19 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sb.isValid, let pb = sb.imageBuffer else { return }
-        refreshRegionIfDue()
+        guard type == .screen, sb.isValid else { return }
         let info = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
+        // Blank, suspended or stopped (these carry no pixels): the picture is
+        // gone, so the heartbeat must not repeat it.
+        if let raw = info?[.status] as? Int, let status = SCFrameStatus(rawValue: raw),
+           status == .blank || status == .suspended || status == .stopped { lastFrame = nil }
+        guard let pb = sb.imageBuffer else { return }
+        refreshRegionIfDue()
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: (info?[.displayTime] as? NSNumber)?.uint64Value) else { return }
         // Only complete frames carry new pixels; idle/blank/suspended do not.
         if let raw = info?[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete {
-            if status != .idle {
-                lastFrame = nil  // blank or suspended: the picture is gone
-                return
-            }
+            if status != .idle { return }
             heartbeatIfDue(pb, area: area)
             return
         }

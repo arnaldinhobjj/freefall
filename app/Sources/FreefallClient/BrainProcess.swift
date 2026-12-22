@@ -35,8 +35,8 @@ public final class BrainProcess {
     /// Set by stop() so a start that is still waiting gives up at once
     /// (quitting would otherwise hang for up to `startTimeout`).
     private let cancelLock = NSLock()
-    private var cancelled = false
-    private var isCancelled: Bool { cancelLock.withLock { cancelled } }
+    private var stopsPending = 0
+    private var isCancelled: Bool { cancelLock.withLock { stopsPending > 0 } }
 
     public static var defaultLogURL: URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
@@ -213,10 +213,10 @@ public final class BrainProcess {
     /// Stop the brain we started (no-op for a brain someone else runs).
     /// A start still in progress is given up, not waited for.
     public func stop() {
-        cancelLock.withLock { cancelled = true }
+        cancelLock.withLock { stopsPending += 1 }
         queue.sync {
             stopNow()
-            cancelLock.withLock { cancelled = false }
+            cancelLock.withLock { stopsPending -= 1 }
         }
     }
 

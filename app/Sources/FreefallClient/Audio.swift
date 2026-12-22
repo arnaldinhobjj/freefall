@@ -137,6 +137,7 @@ public final class MicStreamer {
     var engine = AVAudioEngine()
     private var configObserver: NSObjectProtocol?
     private var restarts = 0
+    private var lastRestart = Date.distantPast
     /// The mic was open and could not be reopened after a device change (main queue).
     public var onLost: (() -> Void)?
     var converter: PCMConverter?
@@ -184,8 +185,11 @@ public final class MicStreamer {
     private func deviceChanged() {
         guard running, !engine.isRunning else { return }
         shut()
-        restarts += 1
-        reopen(triesLeft: 5)
+        // Only changes in quick succession count: a device that keeps
+        // resetting must not restart the mic forever.
+        restarts = Date().timeIntervalSince(lastRestart) > 10 ? 1 : restarts + 1
+        lastRestart = Date()
+        reopen(triesLeft: 10)
     }
 
     /// The new device can take a moment to be ready.

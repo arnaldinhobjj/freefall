@@ -198,6 +198,7 @@ public final class ClientSession {
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onConfirm = { [weak self] id, ok in
+            self?.tookOverAt = nil  // moving to the button and clicking it is an answer, not a takeover
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
         }
         installCrashRelease()
@@ -242,8 +243,13 @@ public final class ClientSession {
     }
 
     func startCapture() {
+        captureRun = UUID()
+        let run = captureRun
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
-            DispatchQueue.main.async { self?.sendFrame(f) }
+            DispatchQueue.main.async {
+                guard let self, self.captureRun == run else { return }  // from a capture since replaced
+                self.sendFrame(f)
+            }
         }
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onError = { [weak self, weak c] e in
@@ -258,11 +264,13 @@ public final class ClientSession {
                 guard let self, self.capturer === c, !self.closed else { return }
                 if byUser {  // the user ended screen sharing: do not start it again
                     self.sharingEnded = true
+                    self.userStop()  // nothing may act on a screen it cannot see
                     self.overlay?.model.showError("Screen sharing was stopped")
                     return
                 }
                 // Without frames the brain would keep acting on the last picture.
                 self.capturing = false
+                self.forgetLayout()
                 self.retryCaptureLater()
             }
         }
@@ -285,6 +293,8 @@ public final class ClientSession {
     /// The user ended screen sharing from macOS: capture stays off for this session.
     var sharingEnded = false
     var screenObserver: NSObjectProtocol?
+    /// The running capture: frames of an earlier one that are still on their way are dropped.
+    var captureRun = UUID()
     /// Frames up to this number were taken with a display layout that is gone.
     var staleLayoutSeq: UInt32 = 0
 
@@ -297,11 +307,16 @@ public final class ClientSession {
             guard let self, !self.closed, self.capturing, !self.sharingEnded, let c = self.capturer,
                   !Displays.all().contains(c.fullDisplay) else { return }
             self.events.log("capture: the display changed, starting again")
-            self.staleLayoutSeq = self.frameSeq
-            self.latest = nil
+            self.forgetLayout()
             c.stop()
             self.startCapture()
         }
+    }
+
+    /// Nothing may be clicked from the frames so far: their mapping is gone.
+    func forgetLayout() {
+        staleLayoutSeq = frameSeq
+        latest = nil
     }
 
     /// False when target-app capture refused (app not on screen yet) or the

@@ -13,6 +13,7 @@ import Testing
         let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
         var front = false
         ex.targetIsFront = { front }
+        ex.frontmostWait = 0.05
         for c in [Command.type(text: "secret"), .press(keys: ["return"])] {
             let out = ex.execute(c, mapping: mapping)
             #expect(!out.ok && out.error?.hasPrefix("off_target_window: ") == true)
@@ -20,6 +21,12 @@ import Testing
         #expect(poster.log.isEmpty && ex.held.isEmpty)
         front = true
         #expect(ex.execute(.press(keys: ["return"]), mapping: mapping).ok)
+        // It comes forward a moment after a click in it.
+        var asked = 0
+        ex.targetIsFront = { asked += 1; return asked > 2 }
+        ex.frontmostWait = 1
+        #expect(ex.execute(.type(text: "hi"), mapping: mapping).ok)
+        ex.targetIsFront = { front }
         // The whole screen is shared: any app may take the keys.
         front = false
         ex.restrictClicksToTarget = false
@@ -108,6 +115,17 @@ import Testing
         #expect(s.inFlight == nil && s.queue.isEmpty)  // refused, not run
         s.resumeInput()  // a new request is not a takeover
         #expect(s.tookOverAt == nil)
+    }
+
+    @Test func framesFromAGoneLayoutAreRefused() {
+        let s = session()
+        s.frameSeq = 7
+        s.forgetLayout()
+        var results: [(String, String?)] = []
+        s.events.commandDone = { c, out in results.append((c.cmd_id, out.error)) }
+        s.queue = [WireCommand(cmdID: "c1", line: "click 10 10", frameSeq: 7, mode: "drive")]
+        s.pump()
+        #expect(results.count == 1 && results.first?.1 == "stale_target")
     }
 
     @Test func privateModeWithoutAnAppActsOnNothing() {

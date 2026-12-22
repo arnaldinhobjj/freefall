@@ -145,7 +145,7 @@ final class AppState: ObservableObject {
                 session = nil
                 status = .off
                 endOrphans()
-                if live { connect() }  // the mic is open: Live carries on in the new mode
+                if live || listening { connect() }  // the mic is open: carry on in the new mode
             }
         }
     }
@@ -470,6 +470,7 @@ final class AppState: ObservableObject {
         guard disclosureAccepted else {
             status = .off
             dropSpeech()
+            if listening { stopListening() }
             if live {  // no open mic while we wait; accepting turns Live back on
                 endLive(notify: false)
                 wantsLive = true
@@ -528,6 +529,11 @@ final class AppState: ObservableObject {
         guard brain.running else {
             if session != nil { connect() }  // re-apply the effective mode (Demo = dry run)
             return
+        }
+        if demo == .running {  // its request went to the session that closes now
+            demo = .failed("The model changed. Run the dry run again.")
+            forcedMode = nil
+            pendingText.removeAll()
         }
         // Close the session first, or the brain going away reads as a lost
         // connection and turns Live off.
@@ -699,6 +705,7 @@ final class AppState: ObservableObject {
         if demoTaskID == nil { cancelDemo() }
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         dropSpeech()
+        if listening { stopListening() }  // the bar's mic button would leave it open, unheard
         session?.userStop()
     }
 
@@ -771,8 +778,16 @@ final class AppState: ObservableObject {
         overlay.model.micOpen = true
         if byUser { defaults.set(true, forKey: Self.liveOptInKey) }
         liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
+        if let session, status == .connected {
+            // After the end of a push to talk that is on its way (stopListening).
+            DispatchQueue.main.async { [weak self, weak session] in
+                guard let self, let session, self.live, self.session === session else { return }
+                session.startLive(provider: LiveProviders.forApp(self.liveProvider))
+            }
+        } else if status != .connecting {
+            connect()  // may end Live again when there is no brain
+        }
     }
 
     /// Once per launch: Live by default for streaming models, only when its
@@ -780,7 +795,7 @@ final class AppState: ObservableObject {
     /// disclosure prompt out of nowhere) and the user has turned Live on
     /// themselves before (the consent alone does not say "always-on mic").
     func startLiveByDefault() {
-        guard liveByDefault, !liveAutoTried, !live, demo != .running else { return }
+        guard liveByDefault, !liveAutoTried, !live, !listening, demo != .running else { return }
         liveAutoTried = true
         let spec = LiveProviders.forApp(liveProvider)
         // Local Live needs no key; a cloud one needs its key saved.

@@ -237,7 +237,7 @@ public final class Executor {
                 }
             }
             // Releases always go through; a new key or text must reach the target.
-            if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), !targetIsFront() {
+            if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), !waitTargetFront() {
                 return ExecOutcome(ok: false, error: "off_target_window: \(targetApp ?? "the target app") is not in front, so keys would reach another app; "
                     + "open it or click in it first", via: "none", planned: planned, cursor: cursor)
             }
@@ -452,6 +452,10 @@ public final class Executor {
     func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
         let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
         guard let node = candidates.first else { return nil }
+        return axType(text, into: node, planned: planned)
+    }
+
+    func axType(_ text: String, into node: AXNode, planned: [OSEvent]) -> ExecOutcome? {
         let replace = replaceOnType.map { CFEqual($0.element, node.element) } ?? false
         replaceOnType = nil
         return axType(text, field: AXTextField(node), planned: planned, replace: replace)
@@ -690,7 +694,7 @@ public final class Executor {
         case .typeElement(_, let text):
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus,
                                       // The named field itself: the app may still report another one as focused.
-                                      axInsert: { node.isText ? self.axType(text, field: AXTextField(node), planned: []) : self.axType(text, app: app, planned: []) },
+                                      axInsert: { node.isText ? self.axType(text, into: node, planned: []) : self.axType(text, app: app, planned: []) },
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
             if out.ok { out.cursor = center }
             return out
@@ -741,6 +745,16 @@ public final class Executor {
         preferAX = false
         defer { preferAX = prev }
         return body()
+    }
+
+    /// The target comes forward a moment after a click in it or an `open`.
+    func waitTargetFront() -> Bool {
+        let deadline = Date().addingTimeInterval(frontmostWait)
+        while true {
+            if targetIsFront() { return true }
+            if Date() >= deadline { return false }
+            usleep(20_000)
+        }
     }
 
     func waitFrontmost(_ pid: pid_t) -> Bool {

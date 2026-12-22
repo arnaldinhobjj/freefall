@@ -227,7 +227,7 @@ struct OnboardingView: View {
         HStack(spacing: 10) {
             Button("Continue") {
                 // A key pasted but not saved is meant to be used.
-                if keyDraft.canSave {
+                if chosen.keyAccount != nil, keyDraft.canSave {
                     saveKey()
                     if keyDraft.saveFailed { return }
                 }

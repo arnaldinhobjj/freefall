@@ -62,10 +62,12 @@ private func step(_ id: String, _ line: String) -> Step {
         ["active", "queued", "done"].map { TaskRecord(id: $0, title: $0, state: $0, started: started, mode: "background") }
     }
     var closed = records()
-    #expect(TaskBook.endOrphans(in: &closed, at: now))
+    let changed = TaskBook.endOrphans(in: &closed, at: now)
+    #expect(changed)
     #expect(closed.map(\.state) == ["stopped", "stopped", "done"])
     #expect(closed[0].ended == now && closed[2].ended == nil)
-    #expect(!TaskBook.endOrphans(in: &closed, at: now))
+    let again = TaskBook.endOrphans(in: &closed, at: now)
+    #expect(!again)
 
     var loaded = records()  // nobody knows when it really ended
     TaskBook.endOrphans(in: &loaded, at: nil)
