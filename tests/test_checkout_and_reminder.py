@@ -94,5 +94,21 @@ def test_the_reminder_waits_for_a_task_and_ends_with_live():
     assert reminders(0, 0.05) == ([], True)  # 0 = never
 
 
+def test_the_reminder_waits_for_the_answer_to_a_question():
+    async def run():
+        s = session(live_reminder_min=0.05 / 60)
+        s.live = object()
+        s.said = [(s.clock.now(), "Which Ana, Costa or Lima?")]
+        t = asyncio.create_task(s.remind_live())
+        await asyncio.sleep(0.2)
+        assert s.awaiting_reply() and not s.emit.await_args_list
+        s.said = [(s.clock.now() - s.REPLY_S - 1, "Which Ana, Costa or Lima?")]  # nobody answered
+        await asyncio.sleep(0.2)
+        t.cancel()
+        assert any("Still listening" in c.kwargs.get("text", "") for c in s.emit.await_args_list)
+
+    asyncio.run(run())
+
+
 def test_the_default_is_once_an_hour():
     assert Config().live_reminder_min == 60

@@ -1570,14 +1570,16 @@ class Session:
 
     async def remind_live(self):
         """Every `live_reminder_min` minutes: the microphone is still on. A
-        running task is not interrupted; the line waits for it."""
+        running task or an open question is not interrupted; the line waits."""
         every = float(getattr(self.cfg, "live_reminder_min", 0) or 0) * 60
         if not (math.isfinite(every) and every > 0):
             return
         began = self.clock.now()
         while True:
             await asyncio.sleep(every)
-            while self.job is not None and not self.job.done():
+            # Nor said over a question of Freefall's: the reminder would become
+            # the last line, and the answer would need the name.
+            while (self.job is not None and not self.job.done()) or self.awaiting_reply():
                 await asyncio.sleep(min(5.0, every))
             if self.live is None:
                 return
