@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var taskObserver: AnyCancellable?
     private var activationObserver: NSObjectProtocol?
     private var resignObserver: NSObjectProtocol?
+    private var foldObserver: AnyCancellable?
     private var disclosureObserver: NSObjectProtocol?
     /// The app that was in front before Freefall's window, so a task asked for
     /// from the window can hand the keyboard back to it.
@@ -172,12 +173,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
                 self?.barModel.collapsed = true
             }
+            // Not deduplicated: Stop on the folded bar folds it again.
+            foldObserver = barModel.$collapsed.sink { [weak self] folded in
+                if folded { DispatchQueue.main.async { self?.releaseKeyboard() } }
+            }
         }
         if focus {
             barModel.collapsed = false
             bar?.makeKeyAndOrderFront(nil)
         } else {
             bar?.orderFrontRegardless()
+        }
+    }
+
+    /// Folded with Esc, × or Stop, the panel would stay the key window and
+    /// swallow what is typed next: give the keyboard back to the app in front.
+    func releaseKeyboard() {
+        guard let bar, barModel.collapsed, bar.isKeyWindow else { return }
+        bar.orderOut(nil)  // the only way to give up the key window without activating another app
+        bar.orderFrontRegardless()
+        // Freefall itself may be in front, after one of its windows was used.
+        if NSApp.isActive, !windows.values.contains(where: { $0.isVisible }), let other = lastOtherApp, !other.isTerminated {
+            other.activate()
         }
     }
 
