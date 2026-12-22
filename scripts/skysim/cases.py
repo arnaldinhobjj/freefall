@@ -54,7 +54,8 @@ def lines(w, since=0.0):
 
 
 def replied(w):
-    return bool(lines(w, w.last_turn()) or
+    # "Doing it: ..." only repeats the request.
+    return bool([x for x in lines(w, w.last_turn()) if not x[1].startswith("Doing it")] or
                 [m for m in w.ink_log if m["t"] > w.last_turn()]) or quiet(w)
 
 
