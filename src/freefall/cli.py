@@ -472,7 +472,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .capture.ring import FrameRing
     from .clock import SessionClock
     from .decide import get_decider
-    from .providers import get_provider
+    from .providers import ProviderError, get_provider
     from .providers._http import aclose_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
@@ -485,13 +485,18 @@ async def _run_async(args, cfg: Config) -> int:
                      zero_retention=cfg.zero_retention)
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
-    provider = get_provider(cfg.provider, cfg)
-    decider_spec = cfg.decider
-    if not _vendor_has_key(cfg, decider_spec):
-        out(f"decider {decider_spec}: key missing, using offline 'local' decider")
-        decider_spec = "local"
-    decider = get_decider(decider_spec, cfg)
-    stt_note = local_stt_note(cfg)
+    try:
+        provider = get_provider(cfg.provider, cfg)
+        decider_spec = cfg.decider
+        if not _vendor_has_key(cfg, decider_spec):
+            out(f"decider {decider_spec}: key missing, using offline 'local' decider")
+            decider_spec = "local"
+        decider = get_decider(decider_spec, cfg)
+        stt_note = local_stt_note(cfg)
+    except (ValueError, ProviderError) as exc:  # unknown vendor, no model, refused base URL
+        out(f"error: {exc}")
+        tele.close()
+        return 2
     if stt_note:
         out(stt_note)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
@@ -1218,7 +1223,12 @@ def cmd_serve(args):
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
-    for note in serve_notes(cfg):
+    try:
+        notes = serve_notes(cfg)
+    except ValueError as exc:  # a refused base URL
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for note in notes:
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
         exit_with_app()
