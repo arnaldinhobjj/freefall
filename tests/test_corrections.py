@@ -187,3 +187,42 @@ def test_end_to_end_a_correction_in_the_review_pause_replans_instead_of_ending(m
             await s.stop()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("reply, heard, started", [("question", "request", 1), ("change", "request", 1), ("no", "busy", 0), ("stop", "busy", 0)])
+def test_a_sentence_judged_while_the_task_ended_is_the_next_request(reply, heard, started):
+    """Bench: a question right after the last step was dropped."""
+    async def run():
+        s = busy_session()
+
+        class Slow(SaysProvider):
+            async def stream(self, *a, **k):
+                s.job.cancel()  # the task ends while the judge thinks
+                s.job_brain = None
+                async for chunk in super().stream(*a, **k):
+                    yield chunk
+
+        s.addressee = Addressee(Slow(reply))
+        r = await s.hear("is that under our budget?")
+        assert r["heard"] == heard and s.start.await_count == started
+
+    asyncio.run(run())
+
+
+def test_a_sentence_over_the_last_steps_of_a_task_is_judged_after_it():
+    async def run():
+        s = busy_session()
+        s.job.cancel()
+        s.job, s.job_brain = asyncio.create_task(asyncio.sleep(0.05)), None
+        s.addressee = Addressee(SaysProvider("yes"))
+        assert (await s.hear("can you write that in red"))["heard"] == "request"
+        s.start.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_a_long_answer_is_shown_from_its_start_not_as_done():
+    short = Session.short_result
+    assert short("No, it is over budget. " + "word " * 40 + ".") == "No, it is over budget."
+    assert short("word " * 40) == "" == short("verified complete by step_done") == short("")
+    assert short("Booked for 3 p.m. on Monday.") == "Booked for 3 p.m. on Monday."
