@@ -24,66 +24,96 @@ pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
 pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 pub const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 pub const WHEEL_DELTA: i64 = 120;
+const VK_RETURN: u16 = 0x0D;
 
 /// Shift, Ctrl, Alt, left and right Windows keys: input must not start while
 /// the user holds one, or plain input would become a different shortcut.
 pub const MODIFIER_VKS: [u16; 5] = [0x10, 0x11, 0x12, 0x5B, 0x5C];
 
+/// Key names as they arrive on the wire: the brain sends the line as the model
+/// wrote it, so this holds the shared names and their aliases (`act/keys.py`).
+/// As there, on Windows the literal "delete" is the Delete key (it removes the
+/// next character); "backspace" is Backspace.
 const NAMED: &[(&str, u16)] = &[
-    ("delete", 0x08),
     ("backspace", 0x08),
+    ("bksp", 0x08),
     ("tab", 0x09),
     ("return", 0x0D),
     ("enter", 0x0D),
+    ("ret", 0x0D),
+    ("↩", 0x0D),
     ("capslock", 0x14),
     ("escape", 0x1B),
     ("esc", 0x1B),
     ("space", 0x20),
+    ("spacebar", 0x20),
     ("pageup", 0x21),
+    ("page_up", 0x21),
+    ("pgup", 0x21),
     ("pagedown", 0x22),
+    ("page_down", 0x22),
+    ("pgdn", 0x22),
     ("end", 0x23),
     ("home", 0x24),
     ("left", 0x25),
+    ("arrowleft", 0x25),
     ("up", 0x26),
+    ("arrowup", 0x26),
     ("right", 0x27),
+    ("arrowright", 0x27),
     ("down", 0x28),
+    ("arrowdown", 0x28),
+    ("delete", 0x2E),
+    ("del", 0x2E),
     ("forwarddelete", 0x2E),
     ("help", 0x2F),
     ("cmd", 0x5B),
     ("win", 0x5B),
+    ("command", 0x5B),
+    ("meta", 0x5B),
+    ("super", 0x5B),
+    ("⌘", 0x5B),
     ("rightcmd", 0x5C),
+    ("rightwin", 0x5C),
     ("shift", 0xA0),
+    ("⇧", 0xA0),
     ("rightshift", 0xA1),
     ("control", 0xA2),
     ("ctrl", 0xA2),
+    ("ctl", 0xA2),
+    ("⌃", 0xA2),
     ("rightcontrol", 0xA3),
+    ("rightctrl", 0xA3),
     ("option", 0xA4),
     ("alt", 0xA4),
+    ("opt", 0xA4),
+    ("⌥", 0xA4),
     ("rightoption", 0xA5),
+    ("rightalt", 0xA5),
     ("mute", 0xAD),
     ("volumedown", 0xAE),
     ("volumeup", 0xAF),
 ];
 
-const EXTENDED: &[&str] = &[
-    "pageup",
-    "pagedown",
-    "end",
-    "home",
-    "left",
-    "up",
-    "right",
-    "down",
-    "forwarddelete",
-    "cmd",
-    "win",
-    "rightcmd",
-    "rightcontrol",
-    "rightoption",
-    "mute",
-    "volumedown",
-    "volumeup",
+/// Names of punctuation keys, resolved through the target's layout.
+const PUNCTUATION: &[(&str, char)] = &[
+    ("minus", '-'),
+    ("equal", '='),
+    ("equals", '='),
+    ("plus", '+'),
+    ("comma", ','),
+    ("period", '.'),
+    ("slash", '/'),
+    ("backslash", '\\'),
+    ("semicolon", ';'),
+    ("quote", '\''),
+    ("backtick", '`'),
+    ("grave", '`'),
 ];
+
+/// Page keys, End, Home, arrows, Delete, the Windows keys, right Ctrl and
+/// Alt, and the volume keys.
+const EXTENDED: &[u16] = &[0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x5B, 0x5C, 0xA3, 0xA5, 0xAD, 0xAE, 0xAF];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Vk {
@@ -99,9 +129,10 @@ pub fn virtual_key(key: &str) -> Result<Vk, String> {
     if let Some((_, vk)) = NAMED.iter().find(|(n, _)| *n == k) {
         return Ok(Vk::Code(*vk));
     }
-    if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u16>().ok())
-        && (1..=12).contains(&n)
-    {
+    if let Some((_, c)) = PUNCTUATION.iter().find(|(n, _)| *n == k) {
+        return Ok(Vk::NeedsLayout(*c));
+    }
+    if let Some(n) = (1..=12).find(|n| k == format!("f{n}")) {
         return Ok(Vk::Code(0x70 + n - 1));
     }
     let mut chars = k.chars();
@@ -113,7 +144,7 @@ pub fn virtual_key(key: &str) -> Result<Vk, String> {
 }
 
 pub fn is_extended(key: &str) -> bool {
-    EXTENDED.contains(&key.to_ascii_lowercase().as_str())
+    matches!(virtual_key(key), Ok(Vk::Code(vk)) if EXTENDED.contains(&vk))
 }
 
 /// A global pixel to SendInput's 0..65535 absolute space over the virtual
@@ -191,9 +222,13 @@ pub fn records(events: &[PlannedEvent], screen: VirtualScreen) -> Result<Vec<Rec
             PlannedEvent::Unicode { text } => {
                 // UTF-16 units straight to the window: the clipboard and the
                 // user's layout stay untouched; surrogate pairs included.
-                for unit in utf16_units(text) {
-                    out.push(Record::Key { vk: 0, scan: unit, flags: KEYEVENTF_UNICODE });
-                    out.push(Record::Key { vk: 0, scan: unit, flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP });
+                // A line break presses Return (SAFETY.md): many apps ignore a
+                // bare line feed character.
+                for unit in utf16_units(&text.replace("\r\n", "\n")) {
+                    let (vk, scan, flags) =
+                        if matches!(unit, 0x0A | 0x0D) { (VK_RETURN, 0, 0) } else { (0, unit, KEYEVENTF_UNICODE) };
+                    out.push(Record::Key { vk, scan, flags });
+                    out.push(Record::Key { vk, scan, flags: flags | KEYEVENTF_KEYUP });
                 }
             }
             PlannedEvent::Sleep { ms } => out.push(Record::Sleep { ms: *ms }),
@@ -215,8 +250,36 @@ mod tests {
         assert_eq!(virtual_key("F12").unwrap(), Vk::Code(0x7B));
         assert_eq!(virtual_key(";").unwrap(), Vk::NeedsLayout(';'));
         assert!(virtual_key("f13").is_err());
+        // Only f1 to f12 are key names; Python refuses these too.
+        for bad in ["f0", "f05", "f012", "f+5"] {
+            assert!(virtual_key(bad).is_err(), "{bad}");
+        }
         assert!(virtual_key("hyper").is_err());
         assert!(is_extended("left") && !is_extended("a"));
+    }
+
+    /// The brain sends "press Delete" and "press ctrl+pgup" as written, and has
+    /// checked them as the Delete key and Ctrl+Page Up.
+    #[test]
+    fn names_as_the_model_writes_them() {
+        for (name, vk, extended) in [
+            ("Delete", 0x2E, true),
+            ("del", 0x2E, true),
+            ("forwarddelete", 0x2E, true),
+            ("backspace", 0x08, false),
+            ("bksp", 0x08, false),
+            ("command", 0x5B, true),
+            ("opt", 0xA4, false),
+            ("rightalt", 0xA5, true),
+            ("pgdn", 0x22, true),
+            ("ArrowLeft", 0x25, true),
+            ("spacebar", 0x20, false),
+        ] {
+            assert_eq!(virtual_key(name), Ok(Vk::Code(vk)), "{name}");
+            assert_eq!(is_extended(name), extended, "{name}");
+        }
+        assert_eq!(virtual_key("minus"), Ok(Vk::NeedsLayout('-')));
+        assert_eq!(virtual_key("plus"), Ok(Vk::NeedsLayout('+')));
     }
 
     #[test]
@@ -240,6 +303,12 @@ mod tests {
         assert_eq!(r, vec![Record::Key { vk: 0xA2, scan: 0, flags: 0 }, Record::Key { vk: 0x27, scan: 0, flags: 3 }]);
         let r = records(&ev(PlannedEvent::Unicode { text: "é😀".into() }), screen).unwrap();
         assert_eq!(r.len(), 6, "one BMP unit plus a surrogate pair, down and up each");
+        let typed = |t: &str| records(&ev(PlannedEvent::Unicode { text: t.into() }), screen).unwrap();
+        let (down, up) = (Record::Key { vk: 0x0D, scan: 0, flags: 0 }, Record::Key { vk: 0x0D, scan: 0, flags: KEYEVENTF_KEYUP });
+        for line_break in ["\n", "\r", "\r\n"] {
+            assert_eq!(typed(line_break), [down.clone(), up.clone()], "a line break presses Return once");
+        }
+        assert_eq!(typed("a\nb").len(), 6);
         let r = records(&ev(PlannedEvent::Scroll { dx: 1, dy: -2 }), screen).unwrap();
         assert_eq!(
             r,

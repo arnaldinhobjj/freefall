@@ -20,6 +20,7 @@ import http
 import json
 import logging
 import os
+import re
 import secrets
 import struct
 import sys
@@ -215,10 +216,20 @@ class _ProbeFilter(logging.Filter):
         return not probe
 
 
+class _TokenFilter(logging.Filter):
+    """At debug level websockets logs every handshake header, the token too."""
+    def filter(self, record):
+        text = record.getMessage()
+        if "bearer " in text.lower():
+            record.msg, record.args = re.sub(r"(?i)(bearer\s+)\S+", r"\1[hidden]", text), None
+        return True
+
+
 def ws_logger() -> logging.Logger:
     log = logging.getLogger("freefall.server.ws")
     if not any(isinstance(f, _ProbeFilter) for f in log.filters):
         log.addFilter(_ProbeFilter())
+        log.addFilter(_TokenFilter())
     return log
 
 

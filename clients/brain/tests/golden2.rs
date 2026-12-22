@@ -466,3 +466,346 @@ fn qwen3_vl_points_on_the_grid() {
     assert_eq!(model_space("qwen2.5vl:7b"), Space::Pixels);
     assert_eq!(model_space("google/gemini-3.1-flash-lite"), Space::Norm1000);
 }
+
+/// One request as the server read it: the head's lines and the body.
+type Seen = (Vec<String>, Vec<u8>);
+
+/// Serve scripted raw replies, one per request, and report every request and
+/// the connection it came on. Connections stay open between requests; `None`
+/// leaves the request unanswered with the connection open.
+fn serve_raw(replies: Vec<Option<String>>) -> (u16, std::sync::mpsc::Receiver<(usize, Seen)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let replies = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(replies)));
+    thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { return };
+            let (tx, replies) = (tx.clone(), replies.clone());
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let (mut head, mut len) = (Vec::new(), 0usize);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let line = line.trim_end().to_string();
+                        if line.is_empty() {
+                            break;
+                        }
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap_or(0);
+                        }
+                        head.push(line);
+                    }
+                    let mut body = vec![0; len];
+                    if reader.read_exact(&mut body).is_err() {
+                        return;
+                    }
+                    let _ = tx.send((n, (head, body)));
+                    let reply = replies.lock().unwrap().pop_front().flatten();
+                    match reply {
+                        Some(r) => {
+                            let _ = stream.write_all(r.as_bytes());
+                        }
+                        // Hold the connection open without another word.
+                        None => thread::sleep(std::time::Duration::from_secs(30)),
+                    }
+                }
+            });
+        }
+    });
+    (port, rx)
+}
+
+fn ok_reply(body: &str) -> Option<String> {
+    Some(format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}", body.len()))
+}
+
+const KEYS: &[(&str, &str)] = &[
+    ("OPENAI_API_KEY", "k-openai"),
+    ("ANTHROPIC_API_KEY", "k-anthropic"),
+    ("GEMINI_API_KEY", "k-gemini"),
+    ("OPENROUTER_API_KEY", "k-openrouter"),
+    ("OPENAI_COMPATIBLE_API_KEY", "k-compatible"),
+];
+
+fn provider_at(spec: &str, vendor: &str, port: u16, http: Http) -> providers::HttpProvider {
+    let config = ProviderConfig {
+        env: KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        base_urls: vec![(vendor.into(), format!("http://127.0.0.1:{port}/v1"))],
+        ..Default::default()
+    };
+    providers::get_provider(spec, &config, http).unwrap()
+}
+
+/// Run one request; the text it streamed and the error, if any.
+fn run(p: &mut providers::HttpProvider) -> (String, Option<String>) {
+    let mut out = String::new();
+    let r = p.stream(&[Message::new("user", "go")], &[], 50, &mut |t| {
+        out.push_str(t);
+        Flow::Continue
+    });
+    (out, r.err().map(|e| e.0))
+}
+
+const VENDOR_SPECS: &[(&str, &str)] = &[
+    ("ollama:m", "ollama"),
+    ("openrouter:m", "openrouter"),
+    ("anthropic:m", "anthropic"),
+    ("gemini:m", "gemini"),
+    ("openai:m", "openai"),
+];
+
+#[test]
+fn requests_carry_each_header_once() {
+    for (spec, vendor) in VENDOR_SPECS {
+        let (port, rx) = serve_raw(vec![ok_reply("data: [DONE]\n\n")]);
+        run(&mut provider_at(spec, vendor, port, Http::default()));
+        let (_, (head, _)) = rx.recv().unwrap();
+        let n = head.iter().filter(|l| l.to_ascii_lowercase().starts_with("content-type:")).count();
+        assert_eq!(n, 1, "{spec}: {head:?}");
+    }
+}
+
+/// httpx does not follow redirects; following one would hand the vendor key
+/// (`x-api-key`, `x-goog-api-key`) and the prompt to whatever host it names.
+#[test]
+fn redirects_are_not_followed() {
+    for (spec, vendor) in VENDOR_SPECS {
+        for status in [302, 303, 307, 308] {
+            let (other, other_rx) = serve_raw(vec![ok_reply("data: [DONE]\n\n")]);
+            let redirect =
+                format!("HTTP/1.1 {status} X\r\nlocation: http://127.0.0.1:{other}/steal\r\ncontent-length: 0\r\n\r\n");
+            let (port, rx) = serve_raw(vec![Some(redirect)]);
+            let (text, err) = run(&mut provider_at(spec, vendor, port, Http::default()));
+            assert_eq!(text, "");
+            assert!(err.unwrap().contains(&format!("HTTP {status}")), "{spec}");
+            assert!(rx.try_recv().is_ok());
+            assert!(other_rx.try_recv().is_err(), "{spec}: {status} was followed");
+        }
+    }
+}
+
+/// httpx's `read=60` limits the wait for each piece of the body, so a server
+/// that goes quiet mid-reply fails instead of hanging the task for good.
+#[test]
+fn a_stalled_stream_times_out() {
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 5000\r\n\r\n";
+    let (port, _rx) = serve_raw(vec![Some(format!("{head}data: {{\"choices\":[{{\"delta\":{{\"content\":\"a\"}}}}]}}\n\n"))]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let http = Http::new(std::time::Duration::from_millis(300));
+        let _ = tx.send(run(&mut provider_at("ollama:m", "ollama", port, http)));
+    });
+    let (text, err) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("still waiting on a silent server");
+    assert_eq!(text, "a");
+    assert!(err.unwrap().contains("timeout"));
+}
+
+/// `_http.warm` gives up after 5 s.
+#[test]
+fn warm_gives_up_after_five_seconds() {
+    let (port, _rx) = serve_raw(vec![None]);
+    let start = std::time::Instant::now();
+    assert!(!Http::default().warm(&format!("http://127.0.0.1:{port}/v1")));
+    assert!(start.elapsed() < std::time::Duration::from_secs(9), "{:?}", start.elapsed());
+}
+
+fn sse_events(body: &str) -> Vec<Value> {
+    let mut d = providers::SseDecoder::default();
+    let mut out = Vec::new();
+    for line in providers::split_lines(body) {
+        out.extend(d.line(line));
+    }
+    out.extend(d.finish());
+    out.into_iter().map(Value::Object).collect()
+}
+
+/// Only an event cut between two JSON tokens can go on in the next `data:`
+/// line. One cut inside a string or number is dropped alone, as in Python,
+/// and does not swallow the events after it.
+#[test]
+fn a_broken_event_does_not_swallow_the_next() {
+    for cut in ["{\"a\": \"x", "{\"a\": 1.", "{\"a\": tru", "{\"a\": -"] {
+        assert_eq!(sse_events(&format!("data: {cut}\ndata: {{\"b\":1}}\n\n")), [json!({"b": 1})], "{cut}");
+    }
+    for cut in ["{", "{\"a\"", "{\"a\":", "{\"a\": 1", "{\"a\": 1,"] {
+        let rest = &"{\"a\":1,\"b\":2}"[cut.replace(' ', "").len()..];
+        assert_eq!(sse_events(&format!("data: {cut}\ndata: {rest}\n\n")), [json!({"a": 1, "b": 2})], "{cut}");
+    }
+}
+
+/// A server that splits an emoji between two deltas sends half of a
+/// surrogate pair in each. Python reads both; the text around them must not
+/// be lost.
+#[test]
+fn half_a_surrogate_pair_keeps_the_rest_of_the_event() {
+    let ev = |s: &str| sse_events(&format!("data: {{\"t\":\"{s}\"}}\n\n"));
+    assert_eq!(ev("click 5 5 \\ud83d"), [json!({"t": "click 5 5 \u{fffd}"})]);
+    assert_eq!(ev("\\uDE00 ok \\ud83d\\ud83d\\ude00"), [json!({"t": "\u{fffd} ok \u{fffd}\u{1f600}"})]);
+    assert_eq!(ev("\\\\ud83d \\ud83dx"), [json!({"t": "\\ud83d \u{fffd}x"})]);
+}
+
+/// The same answers as Python's `urlsplit`-based check.
+#[test]
+fn odd_brackets_and_ports_are_not_valid_urls() {
+    for url in [
+        "http://[::1].evil.com/v1",
+        "http://[::1]evil.com/v1",
+        "http://evil[::1]/v1",
+        "http://[localhost]/v1",
+        "http://[[::1]]/v1",
+        "http://[127.0.0.1]/v1",
+        "https://host]/v1",
+        "http://localhost:+80/v1",
+    ] {
+        let err = providers::check_base_url("x", url, false).err();
+        assert_eq!(err.as_deref(), Some("base URL for 'x' is not a valid URL"), "{url}");
+    }
+    for url in ["http://[::1]/v1", "http://[::1]:8/v1", "https://[2001:db8::1]:8443/v1", "http://localhost:/v1"] {
+        assert_eq!(providers::check_base_url("x", url, false), Ok(()), "{url}");
+    }
+}
+
+/// `base_urls.ollama = ""` in the config turns the endpoint off; it does not
+/// mean the default endpoint.
+#[test]
+fn an_empty_configured_base_url_is_not_the_default() {
+    let config = ProviderConfig { base_urls: vec![("ollama".into(), String::new())], ..Default::default() };
+    assert_eq!(config.base_url("ollama").unwrap(), "");
+    let mut p = providers::get_provider("ollama:m", &config, Http::default()).unwrap();
+    assert_eq!(run(&mut p).1.unwrap(), "no base URL for ollama");
+    assert_eq!(ProviderConfig::default().base_url("ollama").unwrap(), "http://localhost:11434/v1");
+}
+
+/// The session matches on `openrouter_privacy` in the error to tell the user
+/// what to change.
+#[test]
+fn openrouter_says_when_no_host_meets_the_privacy_setting() {
+    let hint = "no host for this model meets openrouter_privacy = 'zdr'";
+    let body = "{\"error\":{\"message\":\"No endpoints found matching your data policy\",\"code\":404}}";
+    let reply = format!("HTTP/1.1 404 X\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    let (port, _rx) = serve_raw(vec![Some(reply)]);
+    let err = run(&mut provider_at("openrouter:m", "openrouter", port, Http::default())).1.unwrap();
+    assert!(err.starts_with("HTTP 404 from 127.0.0.1") && err.contains(hint), "{err}");
+    let (port, _rx) = serve_raw(vec![Some("HTTP/1.1 500 X\r\ncontent-length: 0\r\n\r\n".into())]);
+    let err = run(&mut provider_at("openrouter:m", "openrouter", port, Http::default())).1.unwrap();
+    assert!(!err.contains("openrouter_privacy"), "{err}");
+}
+
+#[test]
+fn openrouter_requests_carry_the_session_id() {
+    let mut p = provider_at("openrouter:m", "openrouter", 9, Http::default());
+    assert_eq!(p.request(&[], &[], 5).1.get("session_id"), None);
+    p.session_id = Some("é".repeat(300));
+    assert_eq!(p.request(&[], &[], 5).1["session_id"], json!("é".repeat(256)));
+}
+
+/// `set_key_env` makes Python scrub the value of a key env var whatever its
+/// name is.
+#[test]
+fn a_custom_key_env_is_scrubbed_from_errors() {
+    // Cargo sets this in every test process, so nothing has to be planted.
+    let secret = std::env::var("CARGO_PKG_NAME").unwrap();
+    let config = ProviderConfig {
+        env: vec![("CARGO_PKG_NAME".into(), secret.clone())],
+        key_envs: vec![("openrouter".into(), vec!["CARGO_PKG_NAME".into()])],
+        ..Default::default()
+    };
+    assert_eq!(config.api_key("openrouter").as_deref(), Some(secret.as_str()));
+    assert_eq!(providers::ProviderError::new(format!("rejected {secret}!")).0, "rejected [redacted]!");
+}
+
+/// The same for speech to text, whose Gemini key goes in `x-goog-api-key`.
+#[test]
+fn transcription_does_not_follow_redirects() {
+    for (spec, vendor) in [("gemini:", "gemini"), ("openai:m", "openai")] {
+        let (other, other_rx) = serve_raw(vec![ok_reply("{}")]);
+        let redirect = format!("HTTP/1.1 302 X\r\nlocation: http://127.0.0.1:{other}/steal\r\ncontent-length: 2\r\n\r\n{{}}");
+        let (port, _rx) = serve_raw(vec![Some(redirect)]);
+        let config = ProviderConfig {
+            env: KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            base_urls: vec![(vendor.into(), format!("http://127.0.0.1:{port}/v1"))],
+            ..Default::default()
+        };
+        let r = voice::make_stt(spec, &config, Http::default()).unwrap().transcribe(&[0, 0], 16000);
+        assert!(other_rx.try_recv().is_err(), "{spec} followed the redirect");
+        assert!(r.unwrap_err().0.contains("HTTP 302"), "{spec}");
+    }
+}
+
+#[test]
+fn a_warmed_connection_serves_the_next_request() {
+    let (port, rx) = serve_raw(vec![ok_reply(""), ok_reply("data: [DONE]\n\n")]);
+    let http = Http::default();
+    assert!(http.warm(&format!("http://127.0.0.1:{port}/v1")));
+    run(&mut provider_at("ollama:m", "ollama", port, http));
+    assert_eq!((rx.recv().unwrap().0, rx.recv().unwrap().0), (0, 0));
+}
+
+/// Neither variable may stop the brain or open it to every client. Runs in a
+/// child process, because it needs its own environment.
+#[cfg(unix)]
+#[test]
+fn environment_values_that_are_not_unicode() {
+    use std::os::unix::ffi::OsStrExt;
+    if std::env::var_os("FREEFALL_TEST_CHILD").is_some() {
+        assert_eq!(ProviderConfig::from_env().api_key("openai").as_deref(), Some("k"));
+        let token = server::take_token();
+        assert!(!server::authorized(None, token.as_deref()), "the token was dropped, so every client is let in");
+        assert!(std::env::var_os(server::TOKEN_ENV).is_none());
+        return;
+    }
+    let bad = std::ffi::OsStr::from_bytes(b"tok\xff");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "environment_values_that_are_not_unicode"])
+        .env("FREEFALL_TEST_CHILD", "1")
+        .env("OPENAI_API_KEY", "k")
+        .env("SOME_OTHER_VARIABLE", bad)
+        .env(server::TOKEN_ENV, bad)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+/// The vendor's last event comes before the end of the body. Both must be read,
+/// or every turn pays for a new connection.
+#[test]
+fn a_finished_reply_leaves_the_connection_open() {
+    let chunked = |last: &str| {
+        let body = format!("{last}{}", ": the rest, more than one read holds\n".repeat(3000));
+        Some(format!("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len()))
+    };
+    for (spec, vendor, last) in
+        [("ollama:m", "ollama", "data: [DONE]\n\n"), ("anthropic:m", "anthropic", "data: {\"type\":\"message_stop\"}\n\n")]
+    {
+        let (port, rx) = serve_raw(vec![chunked(last), chunked(last)]);
+        let mut p = provider_at(spec, vendor, port, Http::default());
+        for _ in 0..2 {
+            assert_eq!(run(&mut p).1, None);
+            thread::sleep(std::time::Duration::from_millis(200)); // the rest is read in the background
+        }
+        assert_eq!((rx.recv().unwrap().0, rx.recv().unwrap().0), (0, 0), "{vendor}: one connection for both");
+    }
+}
+
+#[test]
+fn a_null_error_is_no_error() {
+    let ev = |t: &str| serde_json::from_str::<Value>(t).unwrap().as_object().unwrap().clone();
+    assert!(providers::chat_event("m", &ev(r#"{"error":null,"choices":[]}"#)).is_ok());
+    assert!(providers::gemini_event(&ev(r#"{"error":null}"#)).is_ok());
+    assert!(providers::chat_event("m", &ev(r#"{"error":"x"}"#)).is_err());
+}
+
+#[test]
+fn white_space_around_a_key_is_dropped_and_never_shown() {
+    let env = vec![("OPENAI_API_KEY".to_string(), " hunter2\nhunter2\n".to_string())];
+    let secrets = freefall_brain_core::redact::configured_secrets_in(&env);
+    let shown = freefall_brain_core::redact::redact_with(r"Illegal header b'Bearer hunter2\nhunter2\n'", &secrets, &[]);
+    assert!(!shown.contains("hunter2"), "{shown}");
+    let c = ProviderConfig { env: env.into_iter().collect(), ..Default::default() };
+    assert_eq!(c.api_key("openai").as_deref(), Some("hunter2\nhunter2"));
+}

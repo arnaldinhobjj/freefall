@@ -36,7 +36,9 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// Read the client token once and drop it from the environment, so
 /// processes the brain starts never inherit it.
 pub fn take_token() -> Option<String> {
-    let token = std::env::var(TOKEN_ENV).ok();
+    // Not `env::var`: it reads a value that is not valid Unicode as unset,
+    // and no token means every client is accepted.
+    let token = std::env::var_os(TOKEN_ENV).map(|t| t.to_string_lossy().into_owned());
     // SAFETY: called once at start-up, before the brain starts any thread.
     unsafe { std::env::remove_var(TOKEN_ENV) };
     token.filter(|t| !t.is_empty())
