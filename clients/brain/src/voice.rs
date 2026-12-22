@@ -12,6 +12,7 @@ use fancy_regex::Regex;
 use serde_json::{Value, json};
 
 use crate::providers::{Http, ProviderConfig, ProviderError, b64, safe_error_text, split_spec};
+use crate::redact::redact;
 
 /// Loudness of 16-bit little-endian PCM in dBFS (-120 for silence).
 pub fn rms_dbfs(pcm: &[u8]) -> f64 {
@@ -281,6 +282,8 @@ impl Stt for OpenAiStt {
         let (status, bytes) = resp;
         if status >= 400 {
             let text = String::from_utf8_lossy(&bytes);
+            // Scrub before cutting, so a key is never left half-visible at the limit.
+            let text = redact(&text, &[]);
             return Err(ProviderError::new(format!("STT HTTP {status}: {}", crate::py::take(&text, 200))));
         }
         let v: Value = serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
