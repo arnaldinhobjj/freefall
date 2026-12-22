@@ -532,7 +532,7 @@ def test_a_step_that_keeps_failing_ends_the_task(monkeypatch, scripts):
             await ended(s)
             # Four planner turns, then one question: what is left undone, and why.
             assert len(planner.calls) == 5 and app.codes == ["runaway"]
-            assert "stopped before it finished" in planner.calls[4]["messages"][0].content
+            assert "was stopped while it worked" in planner.calls[4]["messages"][0].content
 
     asyncio.run(run())
 

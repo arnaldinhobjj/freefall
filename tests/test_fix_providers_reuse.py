@@ -71,7 +71,7 @@ def test_back_to_back_requests_reuse_the_connection_when_the_body_ended():
 
 
 def test_a_server_that_never_ends_the_body_delays_nothing(monkeypatch):
-    monkeypatch.setattr(_http, "DRAIN_S", 0.1)
-    opened, slowest, left = ask(CHAT, None, gap=0.3)
+    monkeypatch.setattr(_http, "DRAIN_S", 0.5)
+    opened, slowest, left = ask(CHAT, None, gap=0.9)
     assert (opened, left) == (3, 0)  # given up on, closed, and nothing left running
-    assert slowest < 0.09
+    assert slowest < 0.45  # waiting for the body would take DRAIN_S; a busy machine takes far less

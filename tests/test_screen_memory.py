@@ -103,3 +103,38 @@ def test_the_judge_reads_the_steps_that_ran():
     brain.decider = Judge()
     asyncio.run(brain.run("send it"))
     assert "Steps that ran" in texts[-1] and "click 5 5 (ok)" in texts[-1]
+
+
+def test_the_done_check_sees_the_screen_before_the_task():
+    brain, _, _, decider = live('click 5 5\ndone "set"\n', max_turns=5, early_done_threshold=None)
+    seen = []
+
+    def push(colour):
+        brain.ring.push(Frame(encode_jpeg(Image.new("RGB", (1280, 800), colour), 80), 1280, 800, brain.clock.now(),
+                              changed=True, display=DISPLAY))
+
+    class Judge:
+        name = "judge"
+
+        async def decide(self, questions, *, text="", images=(), **kw):
+            seen.append(([i.width for i in images], text))
+            return await decider.decide(questions, text=text, images=images, **kw)
+
+    async def run():
+        real = brain.executor.execute
+
+        async def execute(cmd, frame):
+            if cmd.verb == "click":
+                push("blue")
+            return await real(cmd, frame)
+
+        brain.executor.execute = execute
+        brain.decider = Judge()
+        return await brain.run("set the wallpaper")
+
+    while brain.ring.newest() is not None and brain.ring.newest().jpeg.endswith(b"jpeg"):
+        brain.ring._frames.clear()
+    push("red")
+    assert asyncio.run(run()).status == "done"
+    widths, text = seen[-1]
+    assert widths == [640, 1280] and "BEFORE the task" in text
