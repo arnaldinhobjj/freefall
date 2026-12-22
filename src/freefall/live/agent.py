@@ -248,6 +248,12 @@ class LiveAgent:
             if t is not me:  # a `hear` that stops the running task goes on to start the next
                 t.cancel()
 
+    def hearing(self) -> bool:
+        """The user is mid-sentence, or what they said is still being
+        transcribed or read (local Live only; a cloud model hears by itself)."""
+        return bool(getattr(self.backend, "hearing", False)) or any(
+            t.get_name() == "hear" and not t.done() for t in self.tasks)
+
     def drop_speech(self) -> None:
         """The user pressed or typed Stop: what was said before it must not
         run after it. Not for other stops (the mouse moved, a permission is
@@ -420,7 +426,7 @@ class LiveAgent:
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
         if ev.kind == "tool_call":
-            t = asyncio.create_task(self._tool(ev))
+            t = asyncio.create_task(self._tool(ev), name=ev.name)
             self.tasks.add(t)
             t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_in":

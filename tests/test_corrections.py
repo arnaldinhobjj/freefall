@@ -98,7 +98,7 @@ def test_a_pending_send_is_dropped_by_hold_on_or_a_correction(said, heard):
     asyncio.run(run())
 
 
-def test_room_talk_does_not_touch_a_pending_send():
+def test_room_talk_holds_a_pending_send_but_never_reaches_the_planner():
     def pending(s):
         s.review_cancel = asyncio.get_running_loop().create_future()
         s.check = s.review_cancel
@@ -106,7 +106,12 @@ def test_room_talk_does_not_touch_a_pending_send():
     async def run():
         s = busy_session()
         pending(s)
-        assert (await s.hear("she left an hour ago"))["heard"] == "busy"
+        # It may have been "that is the wrong Ana": when unsure, do not send.
+        assert (await s.hear("she left an hour ago"))["heard"] == "cancel"
+        assert s.check.result() is False and not s.job_brain.steered
+        pending(s)
+        for filler in ("um", "thank you"):  # speech-to-text hears these in noise
+            await s.hear(filler)
         assert not s.check.done()
         s.job.cancel()
 
