@@ -24,6 +24,7 @@ pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
 pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 pub const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 pub const WHEEL_DELTA: i64 = 120;
+const VK_RETURN: u16 = 0x0D;
 
 /// Shift, Ctrl, Alt, left and right Windows keys: input must not start while
 /// the user holds one, or plain input would become a different shortcut.
@@ -221,9 +222,13 @@ pub fn records(events: &[PlannedEvent], screen: VirtualScreen) -> Result<Vec<Rec
             PlannedEvent::Unicode { text } => {
                 // UTF-16 units straight to the window: the clipboard and the
                 // user's layout stay untouched; surrogate pairs included.
-                for unit in utf16_units(text) {
-                    out.push(Record::Key { vk: 0, scan: unit, flags: KEYEVENTF_UNICODE });
-                    out.push(Record::Key { vk: 0, scan: unit, flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP });
+                // A line break presses Return (SAFETY.md): many apps ignore a
+                // bare line feed character.
+                for unit in utf16_units(&text.replace("\r\n", "\n")) {
+                    let (vk, scan, flags) =
+                        if matches!(unit, 0x0A | 0x0D) { (VK_RETURN, 0, 0) } else { (0, unit, KEYEVENTF_UNICODE) };
+                    out.push(Record::Key { vk, scan, flags });
+                    out.push(Record::Key { vk, scan, flags: flags | KEYEVENTF_KEYUP });
                 }
             }
             PlannedEvent::Sleep { ms } => out.push(Record::Sleep { ms: *ms }),
@@ -298,6 +303,12 @@ mod tests {
         assert_eq!(r, vec![Record::Key { vk: 0xA2, scan: 0, flags: 0 }, Record::Key { vk: 0x27, scan: 0, flags: 3 }]);
         let r = records(&ev(PlannedEvent::Unicode { text: "é😀".into() }), screen).unwrap();
         assert_eq!(r.len(), 6, "one BMP unit plus a surrogate pair, down and up each");
+        let typed = |t: &str| records(&ev(PlannedEvent::Unicode { text: t.into() }), screen).unwrap();
+        let (down, up) = (Record::Key { vk: 0x0D, scan: 0, flags: 0 }, Record::Key { vk: 0x0D, scan: 0, flags: KEYEVENTF_KEYUP });
+        for line_break in ["\n", "\r", "\r\n"] {
+            assert_eq!(typed(line_break), [down.clone(), up.clone()], "a line break presses Return once");
+        }
+        assert_eq!(typed("a\nb").len(), 6);
         let r = records(&ev(PlannedEvent::Scroll { dx: 1, dy: -2 }), screen).unwrap();
         assert_eq!(
             r,
