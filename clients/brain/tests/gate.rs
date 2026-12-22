@@ -218,6 +218,49 @@ fn text_rules_read_unicode_like_python() {
     assert!(mac.flagged(&click, "ไฟล์card"));
 }
 
+#[test]
+fn redaction_reads_unicode_like_python() {
+    use freefall_brain_core::redact::redact_with;
+    let scrub = |t: &str| redact_with(t, &[], &[]);
+    assert_eq!(scrub("คีย์sk-abcdefghijklmnop ok"), "คีย์[redacted] ok");
+    assert_eq!(scrub("कीeyJabcdefghij.abcdef.ghijkl"), "की[redacted]");
+    assert_eq!(scrub("ใช้Bearer\u{1f}abcdefghij"), "ใช้Bearer [redacted]");
+}
+
+/// The regex engine gives up after a million steps by default, and
+/// `replace_all` panics then.
+#[test]
+fn redaction_survives_very_long_text() {
+    use freefall_brain_core::redact::redact_with;
+    let long = "a".repeat(1_500_000);
+    assert_eq!(redact_with(&format!("{long} sk-abcdefghijkl"), &[], &[]), format!("{long} [redacted]"));
+    // Even where it still gives up, nothing leaks.
+    let gap = format!("authorization:{}hunter2hunter2", " ".repeat(2_000_000));
+    assert!(!redact_with(&gap, &[], &[]).contains("hunter2"));
+}
+
+/// Runs this test again in a process with a variable that is not Unicode.
+#[test]
+#[cfg(unix)]
+fn redaction_survives_an_environment_that_is_not_unicode() {
+    use std::os::unix::ffi::OsStrExt;
+    if std::env::var_os("FREEFALL_TEST_ODD_ENV").is_some() {
+        let scrub = |t: &str| freefall_brain_core::redact::redact(t, &[]);
+        assert_eq!(scrub("key hunter2hunter2"), "key [redacted]");
+        // A key that is not Unicode itself, as an error text would show it.
+        assert_eq!(scrub(&String::from_utf8_lossy(b"key correct\xffhorse.")), "key [redacted].");
+        return;
+    }
+    let ok = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "redaction_survives_an_environment_that_is_not_unicode"])
+        .env("FREEFALL_TEST_ODD_ENV", std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .env("ODD_API_KEY", "hunter2hunter2")
+        .env("ODDER_API_KEY", std::ffi::OsStr::from_bytes(b"correct\xffhorse"))
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stdout));
+}
+
 /// A link the AI made inside its own folder can point at the user's files.
 #[test]
 #[cfg(unix)]

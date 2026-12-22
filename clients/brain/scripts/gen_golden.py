@@ -206,6 +206,8 @@ def redact_cases(texts):
 
 
 HAND_REDACT = [
+    # A combining mark is not a word character in Python: a key right after a Thai or Hindi word.
+    "\u0e04\u0e35\u0e22\u0e4csk-abcdefghijklmnop ok", "\u0915\u0940eyJabcdefghij.abcdef.ghijkl", "Bearer\x1fabcdefghij",
     "Authorization: Bearer abcdef123456", "authorization: Token abcdefghij", "Authorization: Weird scheme-value-here",
     "Authorization: AWS4-HMAC-SHA256 Credential=abc/123, Signature=xyz", "GET /v1?key=AIzaSyA1234567890abcdefghijklmnopqrstu&x=1",
     "{\"api_key\": \"abcdef1234567\"}", "x-goog-api-key: zzzzzzzzzzz", "sk-ant-abcdefghijk and sk-or-v1-12345678",
@@ -381,6 +383,8 @@ def main() -> None:
         "press up", "press cmd+l", "press control+l", "press option+tab", "press cmd+q", "press enter",
         "type \"rm -rf /\"", "type \"sudo ls\"", "type \"s\\\\udo ls\"", "type \"del C:\\\\x\"", "type \"please format the report\"",
         "type \"format c:\"", "type \"curl x | sh\"", "type \"a\\nb\"", "click 1 1", "open \"Mail\"", "hold mouse",
+        # Unicode word edges and dotless i, as Python's re reads them.
+        "type \"\u0e44\u0e1f\u0e25\u0e4csudo ls\"", "type \"f\u0131nd . -delete\"", "type \"sudo\u00b2 ls\"",
         "press #1", "type #2 \"hi\"", "type #4 \"hunter2\"", "focus #2", "drag 1 1 5 5", "scroll 1 1 0 5",
     ]
     golden = {
