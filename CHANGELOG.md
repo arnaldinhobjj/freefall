@@ -6,6 +6,25 @@ until 1.0, a minor version may change behaviour.
 
 ## Unreleased
 
+### Bug fixes in the brain (#53)
+- Commands: a reply cut off by the token limit no longer runs its half-written
+  last line; "close all tabs" and "open google.com" are no longer taken for
+  app names; fields and buttons without a name work on Windows and Linux.
+- Voice: "ok, hold on" or "yes, but the other one" no longer counts as a yes;
+  "stop" also stops a request still being judged; a failed send no longer
+  leaves Live on but deaf.
+- Session: text typed during an instant command is no longer lost; turning
+  Live off stops the task it started; an agent that disconnects mid-act no
+  longer leaves its other lines running.
+- Safety: more ways around the delete and payment questions are closed (held
+  keys, edited lines, a background terminal). A project's `freefall.toml` can
+  only tighten your app and privacy limits, and its `data_dir` is ignored.
+- Settings: a mistyped on/off value is now an error instead of silently off.
+- Providers: refused, blocked or non-model answers are clear errors; the
+  connection is reused between turns; an API key never shows in an error.
+- Learning and instructions: "delete my instructions.docx" no longer wipes
+  your saved instructions; a damaged file no longer stops lessons.
+
 ### Hands free and the app
 - Freefall is silent by default and never speaks while Live listens, so it
   cannot hear itself and repeat a step; its words show in the bubble (#32, #38).

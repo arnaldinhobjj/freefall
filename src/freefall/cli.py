@@ -1267,28 +1267,32 @@ def cmd_serve(args):
         return 0
 
 
-def mcp_command() -> str:
-    """The absolute path of this `freefall` command, for MCP client configs
-    (agents often start servers without your shell's PATH)."""
+def mcp_command() -> list[str]:
+    """How to start this `freefall` by absolute path, for MCP client configs
+    (agents often start servers without your shell's PATH). The Mac app's
+    bundled brain has no `freefall` script, only its own Python."""
     found = shutil.which("freefall")
     if found:
-        return str(Path(found).resolve())
+        return [str(Path(found).resolve())]
     argv0 = Path(sys.argv[0])
-    return str(argv0.resolve()) if argv0.name.startswith("freefall") and argv0.exists() else "freefall"
+    if argv0.name.startswith("freefall") and argv0.exists():
+        return [str(argv0.resolve())]
+    return [sys.executable, "-m", "freefall.cli"] if sys.executable else ["freefall"]
 
 
-def mcp_configs(command: str) -> dict[str, str]:
+def mcp_configs(command: str, *before: str) -> dict[str, str]:
     q = json.dumps(command)
+    args = [*before, "mcp"]
     return {
-        "claude": f"claude mcp add freefall -- {shlex.quote(command)} mcp",
-        "codex": f"# ~/.codex/config.toml\n[mcp_servers.freefall]\ncommand = {q}\nargs = [\"mcp\"]",
+        "claude": f"claude mcp add freefall -- {shlex.join([command, *args])}",
+        "codex": f"# ~/.codex/config.toml\n[mcp_servers.freefall]\ncommand = {q}\nargs = {json.dumps(args)}",
         "cursor": "// .cursor/mcp.json\n" + json.dumps(
-            {"mcpServers": {"freefall": {"command": command, "args": ["mcp"]}}}, indent=2),
+            {"mcpServers": {"freefall": {"command": command, "args": args}}}, indent=2),
     }
 
 
 def cmd_mcp_config(args) -> int:
-    configs = mcp_configs(mcp_command())
+    configs = mcp_configs(*mcp_command())
     names = list(configs) if args.client == "all" else [args.client]
     for i, name in enumerate(names):
         if len(names) > 1:

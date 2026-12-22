@@ -42,7 +42,7 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     vec![
         // Authorization: Bearer <token>, Basic <token>
         (p(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=\-]{6,}"), format!("${{1}} {m}")),
-        (p(r#"(?i)(authorization"?\s*[:=]\s*"?Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#), format!("${{1}} {m}")),
+        (p(r#"(?i)(authorization["']?\s*[:=]\s*["']?Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#), format!("${{1}} {m}")),
         // Elsewhere "basic settings" is plain words: only what is not made of
         // ordinary words counts as a credential.
         (
@@ -50,10 +50,10 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             format!("${{1}} {m}"),
         ),
         // Authorization: <scheme> <token>: scrub the token, keep the scheme word.
-        (p(&format!(r#"(?i)(authorization"?\s*[:=]\s*"?{AUTH_SCHEMES}\s+)[^\s"',;&}}]{{6,}}"#)), format!("${{1}}{m}")),
+        (p(&format!(r#"(?i)(authorization["']?\s*[:=]\s*["']?{AUTH_SCHEMES}\s+)[^\s"',;&}}]{{6,}}"#)), format!("${{1}}{m}")),
         // Authorization: a scheme not listed above: nothing of the value survives.
         (
-            p(&format!(r#"(?i)(authorization"?\s*[:=]\s*"?)(?!\s*(?:(?:Bearer|Basic)|{AUTH_SCHEMES})\b)[^\r\n"']+"#)),
+            p(&format!(r#"(?i)(authorization["']?\s*[:=]\s*["']?)(?![\s"']*(?:(?:Bearer|Basic)|{AUTH_SCHEMES})\b)[^\r\n"']+"#)),
             format!("${{1}}{m}"),
         ),
         // ?key=... &api_key=... &access_token=...
@@ -61,7 +61,7 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         // api-key: ..., x-api-key=..., "api_key": "...", Authorization: <raw token>
         (
             p(&format!(
-                r#"(?i)((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)"?\s*[:=]\s*"?)(?!Bearer\b|Basic\b|{AUTH_SCHEMES}\b)[^\s"',;&}}]{{6,}}"#
+                r#"(?i)((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)["']?\s*[:=]\s*["']?)(?!Bearer\b|Basic\b|{AUTH_SCHEMES}\b)[^\s"',;&}}]{{6,}}"#
             )),
             format!("${{1}}{m}"),
         ),

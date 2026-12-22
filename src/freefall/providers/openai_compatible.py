@@ -74,8 +74,8 @@ class OpenAICompatibleProvider:
             timing=self.timing,
             base_url=self.base_url,
         ):
-            if "error" in ev:
-                err = ev["error"]
+            err = ev.get("error")
+            if err is not None:  # some servers send "error": null in every chunk
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact(msg)[:200]}")
             for choice in ev.get("choices") or []:

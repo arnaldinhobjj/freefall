@@ -279,7 +279,7 @@ class GeminiLiveSession:
             raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
-            if "error" in msg:
+            if msg.get("error") is not None:
                 status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
                 raise ProviderError(f"Gemini Live setup error: {status}")
             if "setupComplete" in msg or "setup_complete" in msg:
@@ -530,7 +530,7 @@ class GeminiLiveSession:
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
 
-            if "error" in msg:
+            if msg.get("error") is not None:
                 status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
                 raise ProviderError(f"Gemini Live error: {status}")
 

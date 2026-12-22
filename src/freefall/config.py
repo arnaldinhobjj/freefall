@@ -162,7 +162,7 @@ class Config:
     guide_coach_wait_s: float = 90.0
     # OpenRouter data retention: "zdr" = only hosts with zero data retention,
     # "deny" = only hosts that neither store prompts nor train on them,
-    # "" = any host. docs/PROVIDERS-DATA.md lists what each provider keeps.
+    # "" = any host. DATA-RETENTION.md lists what each provider keeps.
     openrouter_privacy: str = "zdr"
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
@@ -298,7 +298,9 @@ class Config:
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
         for name in self.key_envs.get(vendor, []):
-            value = os.environ.get(name)
+            # A line break or space pasted with the key is not part of it, and
+            # an HTTP header cannot carry it.
+            value = os.environ.get(name, "").strip()
             if value:
                 return value
         return None
@@ -306,7 +308,7 @@ class Config:
     def api_key_source(self, vendor: str) -> str | None:
         """Name of the env var that supplies the key (never the value)."""
         for name in self.key_envs.get(vendor, []):
-            if os.environ.get(name):
+            if os.environ.get(name, "").strip():
                 return name
         return None
 

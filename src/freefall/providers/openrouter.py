@@ -11,7 +11,7 @@ from .openai_compatible import OpenAICompatibleProvider
 SORTS = {"latency", "throughput", "price"}
 # Data retention (openrouter_privacy): "zdr" routes only to hosts with zero
 # data retention, "deny" only to hosts that do not store or train on
-# prompts, "" = any host. See docs/PROVIDERS-DATA.md.
+# prompts, "" = any host. See DATA-RETENTION.md.
 PRIVACY = {"zdr", "deny"}
 _NO_HOST_HINT = (" (no host for this model meets openrouter_privacy = {!r}: pick another model, or set "
                  "openrouter_privacy = \"deny\" or \"\" in ~/.config/freefall/config.toml)")

@@ -676,8 +676,16 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         if combo is None:
             return bad(f"unknown key in {rest!r}")
         if "+" not in rest and len(tokens) > 1:
-            # "press cmd c" would press only cmd; "Press Enter to submit" is prose.
-            return None if m.group(1)[0].isupper() else bad("press takes one key or combination: press KEY+KEY")
+            # "press enter key", "press down arrow", "press enter (submit)" name
+            # one key; "press cmd c" does not. "Press Enter to submit" is prose.
+            extra = [t.lower() for t in tokens[1:]]
+            names_key = all(t in {"key", "arrow", "bar"} for t in extra) or extra[0].startswith(("(", "#", "//"))
+            prose = m.group(1)[0].isupper() and not names_key
+            if normalize_key(extra[0]) is not None or (combo[0] in MODIFIERS and extra != ["key"] and not prose):
+                return bad("press takes one key or combination: press KEY+KEY")
+            if prose:
+                return None
+            return Command("press", {"keys": combo}, f"press {tokens[0]}", index, source=raw)
         if sys.platform != "win32" and (rest == "," or rest.endswith("`")):
             # The Mac app's parser drops a trailing backtick and a lone comma:
             # send the key by name.

@@ -922,6 +922,8 @@ class Session:
                 if await self.pause_for_user(d):
                     return  # the task waits for the user to stop, then carries on
                 live_log.info("task %s: the app refused input (%s)", self.current, str(d.get("scope") or "")[:40])
+                if d.get("scope") == "escape" and self.live is not None:
+                    self.live.drop_speech()  # the Stop button or Esc twice
                 await self.stop()
                 # Esc twice stops the task, not Live: hands free keeps
                 # listening (Live goes off only with live.stop, the toggle).
@@ -1254,6 +1256,8 @@ class Session:
             return False  # still waiting for the end of its own sentence
         words = set(addressee_words(request))
         if always and len(words) <= 3 and self.STOP_WORDS & words:
+            if self.live is not None:
+                self.live.drop_speech()
             await self.stop()  # typed "stop": the same as saying it
             return True
         if b is None:
@@ -1620,6 +1624,15 @@ class Session:
         return (said.endswith("?") and not said.endswith(self.READBACK_QUESTION)
                 and self.clock.now() - t <= self.REPLY_S)
 
+    # "Do you want the March one?", not "Yes?", "Which one?" or "Anything else?".
+    YES_NO = re.compile(r"(?:do|does|did|is|are|was|were|should|shall|can|could|may|would|will|have|has)\b"
+                        r"(?!.*\b(?:anything|something else|help)\b)", re.I)
+
+    def asked_yes_no(self):
+        """Freefall's last line ends with a question that yes or no answers."""
+        last = re.split(r"[.!?:;]\s+", self.said[-1][1].strip())[-1] if self.said else ""
+        return last.endswith("?") and self.YES_NO.match(last) is not None
+
     HUSH_S = 30.0
 
     async def hush(self):
@@ -1756,10 +1769,10 @@ class Session:
             live_log.info("live heard a sentence: addressed=no why=repeat")
             return {"ok": True, "heard": "repeat"}
         last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
-        if self.awaiting_reply() and (addressee_rule(text) is None or is_yes(text)):
+        if self.awaiting_reply() and (addressee_rule(text) is None or (self.asked_yes_no() and is_yes(text))):
             # Freefall just asked the user something: the next real sentence
             # is the answer, as in a conversation. No model call needed.
-            # "Yeah" and "okay" are fillers otherwise, but here they mean yes.
+            # "Yeah" and "okay" are fillers, except after a yes or no question.
             verdict = Verdict(True, "reply")
         else:
             self.judging += 1

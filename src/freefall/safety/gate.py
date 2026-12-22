@@ -48,19 +48,19 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shlex
 import sys
 import time
 from dataclasses import dataclass
 from collections.abc import Awaitable, Callable, Iterable
 
-from ..act.keys import MODIFIERS
 from ..commands import Command, describe_command, element_text
 from ..decide import base as q
 from ..decide import taxonomy
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider, risk_level
 from ..types import Frame
-from .plan import default_guard, typed_char
+from .plan import default_guard, pressed_keys, typed_char
 
 DENY_TEXT = re.compile(
     # rm -rf / -fr, also after other flags (rm -v -rf); found by the property tests
@@ -347,6 +347,27 @@ def own_delete_targets(text: str, created: set[str]) -> list[str]:
     return out
 
 
+def removed_paths(text: str) -> list[str]:
+    """The absolute paths typed shell text deletes (rm, rmdir, ...) or moves
+    away (the sources of mv), normalized. Other paths it names stay."""
+    home, out = _home(), []
+    for part in re.split(r"[;&|\n\r]+", text):
+        try:
+            words = shlex.split(part)
+        except ValueError:  # an open quote: the line is not finished
+            words = part.split()
+        while words and words[0] in ("sudo", "exec", "env", "nohup", "command", "time", "then", "do"):
+            words = words[1:]
+        if not words or (verb := os.path.basename(words[0])) not in (
+                "rm", "rmdir", "unlink", "shred", "srm", "trash", "mv"):
+            continue
+        paths = [w for w in words[1:] if not w.startswith("-")]
+        if verb == "mv" and "-t" not in words:
+            paths = paths[:-1]  # the last one is where they go
+        out += [os.path.normpath(home + p[1:] if p == "~" or p.startswith("~/") else p) for p in paths]
+    return [p for p in out if os.path.isabs(p)]
+
+
 def _links_below(root: str, p: str) -> bool:
     """Is `root` or any part of `p` below it a symlink now? A link the AI
     made inside its own folder can point anywhere (`rm -rf mine/docs/`
@@ -395,6 +416,7 @@ def normalized_score(a: Answer, levels: int) -> float | None:
     return max(0.0, min(1.0, s))
 
 
+SUSPICIOUS = "screen text tried to instruct the AI"
 # A whole typed line that removes files, at the Return that runs it.
 LINE_REMOVES = "deletes: runs a typed line that removes or moves files"
 
@@ -458,7 +480,8 @@ class SafetyGate:
         self.suspicious = False
         # Second tier: each action checked against the plan so far (plan.py).
         self.plan = default_guard(self)
-        self._observed: tuple[Command, tuple[str, bool, bool, int]] | None = None
+        self._observed: tuple[Command, tuple] | None = None
+        self._apps_at_open: list[str] = []  # input_apps() when `open "..."` last ran
         # shell_line, shell_ok and `created` before the last observed command.
         self._before: tuple[list[str], str | None, set[str] | None] = ([], None, None)
         # Text typed into a terminal or editor since the last Return.
@@ -476,17 +499,14 @@ class SafetyGate:
     def types_into_shell(self) -> bool:
         """Typed text may run as a command: a terminal, an editor with one, or
         a terminal this plan opened that the client does not report yet."""
-        return self.in_terminal() or self.in_shell_host() or self.plan.opened_terminal
+        return self.in_terminal() or self.in_shell_host() or (
+            # Until the client reports another app than it did at that `open`.
+            self.plan.opened_terminal and self.input_apps() == self._apps_at_open)
 
-    @staticmethod
-    def pressed_key(cmd: Command) -> list[str]:
-        """The keys a `press`, or a `hold` of a key that is not a modifier,
-        sends (holding Return presses it too). Empty for anything else."""
-        if cmd.verb == "press":
-            return list(cmd.args["keys"])
-        if cmd.verb == "hold" and cmd.args["key"] != "mouse" and cmd.args["key"] not in MODIFIERS:
-            return [cmd.args["key"]]
-        return []
+    def pressed_key(self, cmd: Command) -> list[str]:
+        """The keys `cmd` sends, with the modifiers an earlier `hold` keeps
+        down: `hold cmd`, `press delete` is cmd+delete."""
+        return pressed_keys(cmd, self.held)
 
     def own(self, text: str) -> bool:
         """Full access on a POSIX system and `text` deletes only the AI's own files."""
@@ -496,6 +516,11 @@ class SafetyGate:
         """Return pressed (or a line break typed) in a terminal or editor, and the whole line typed
         there since the last Return removes files, was not the AI's own
         delete, and is not exactly what the user already confirmed."""
+        # The line with the caret followed inside it: `type "xrm -r ~/D"`,
+        # `press home`, `press forwarddelete` runs `rm -r ~/D`.
+        edited = self.plan.runs_edited(cmd)
+        if edited and self.types_into_shell() and shell_removes(edited) and not self.own(edited):
+            return True
         line = "".join(self.shell_line)
         if cmd.verb in TEXT_VERBS:
             # A line break in the text presses Return on what stands before it.
@@ -559,7 +584,7 @@ class SafetyGate:
         if any(a in SETTINGS_APPS for a in apps):
             return Verdict("confirm", "changes system settings")
         if self.suspicious:
-            return Verdict("confirm", "screen text tried to instruct the AI")
+            return Verdict("confirm", SUSPICIOUS)
         return None
 
     def rule_check(self, cmd: Command) -> Verdict | None:
@@ -597,9 +622,6 @@ class SafetyGate:
                 # text typed into a terminal is shown to the user first.
                 return Verdict("confirm", "types a command into a terminal")
         if pressed := self.pressed_key(cmd):
-            # Keys an earlier `hold` keeps down count: `hold cmd`, `press delete`.
-            held = [k for k in sorted(self.held) if k in MODIFIERS and k not in pressed]
-            pressed = held + pressed
             keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in pressed}
             if self.in_terminal() and presses_return(keys):
                 return Verdict("confirm", "runs a command in a terminal")
@@ -628,14 +650,10 @@ class SafetyGate:
         if not self.local_files or not apps or not all(is_terminal(a) for a in apps):
             return
         line = "".join([*self.shell_line, text])
-        if self.created and (shell_removes(line) or own_delete_targets(text, self.created)):
-            # Deleted or moved, whatever the command (rmdir, mv, rm in Default
-            # mode): forget the paths it names, so a file someone makes later
-            # under the same name is not counted as the AI's.
-            home = _home()
-            words = [w.strip("\"'") for w in re.split(r"[\s;&|]+", line)]
-            self.forget_created(os.path.normpath(home + w[1:] if w == "~" or w.startswith("~/") else w)
-                                for w in words if w)
+        if self.created and (gone := removed_paths(line) + removed_paths(text)):
+            # Deleted or moved away, in either permission mode: forget them, so
+            # a file someone makes later under the same name is not the AI's.
+            self.forget_created(gone)
             return
         for p in created_paths(text):
             if not os.path.lexists(p):
@@ -733,10 +751,15 @@ class SafetyGate:
             return v
         # Full access does not ask what this rule asks (line break, settings,
         # suspected injection): the risk check still has to look for money and
-        # deleting. Lines typed into a terminal have their own rules.
+        # deleting. Lines typed into a terminal have their own rules. For a
+        # line break or a settings app only the action itself counts (its text
+        # and target), not the task's words. After suspected injection the
+        # usual check runs, so such a step is never judged more lightly.
         lifted = (v is not None and self.full_access and not self.full_access_asks(cmd, v)
                   and not (self.in_terminal() and (cmd.verb in TEXT_VERBS or presses_return(self.pressed_key(cmd)))))
         if (v is None or lifted) and self.needs_risk_check(cmd):
+            if v is not None and v.reason != SUSPICIOUS:
+                context = ""
             score, ms, backend = await self.risk(cmd, frame, context)
             if score is not None and score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend,
@@ -815,6 +838,8 @@ class SafetyGate:
             self._before = (list(self.shell_line), self.shell_ok,
                             set(self.created) if cmd.verb in TEXT_VERBS else None)
             self.plan.observe(cmd)
+            if cmd.verb == "open":
+                self._apps_at_open = self.input_apps()
             if cmd.verb in TEXT_VERBS:
                 # Before record_created forgets the paths this line deletes:
                 # a line that removes only the AI's own files needs no question
@@ -851,7 +876,7 @@ class SafetyGate:
             self.shell_line, self.shell_ok = [], None
         elif not keys or not self.types_into_shell():
             return
-        elif ch := typed_char(cmd):
+        elif ch := typed_char(keys):
             self.shell_line = ["".join(self.shell_line), ch]
         elif keys == ["delete"] and self.shell_line:  # backspace
             self.shell_line = ["".join(self.shell_line)[:-1]]

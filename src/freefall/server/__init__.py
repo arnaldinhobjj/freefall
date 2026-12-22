@@ -100,11 +100,26 @@ class Hub:
             self.sessions.discard(s)
             await s.close()
 
-    async def while_connected(self, reader, call):
+    @staticmethod
+    async def hung_up(reader, writer):
+        """Return once the caller has closed its connection. End of file alone
+        may only mean that it has nothing more to send and still reads; after
+        a full close, writing fails too (on the first write or the next one).
+        Spaces in front of the JSON answer change nothing for a reader."""
+        await reader.read()
+        try:
+            while not writer.is_closing():
+                writer.write(b" ")
+                await writer.drain()
+                await asyncio.sleep(0.1)
+        except OSError:
+            pass
+
+    async def while_connected(self, reader, writer, call):
         """Run `call` until it ends or its caller hangs up: an agent whose act
         was cancelled, or that quit, must not go on clicking."""
         work = asyncio.create_task(call)
-        gone = asyncio.create_task(reader.read())  # returns at end of file
+        gone = asyncio.create_task(self.hung_up(reader, writer))
         try:
             await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
             if not work.done():
@@ -131,7 +146,7 @@ class Hub:
                 s = next(iter(self.sessions))
                 await s.agent_notice(req)
                 call = s.call(**req)
-                result = {"value": await (self.while_connected(reader, call) if req.get("op") == "act" else call)}
+                result = {"value": await (self.while_connected(reader, writer, call) if req.get("op") == "act" else call)}
         except ValueError as exc:
             result = {"error": str(exc)}
         except Exception:
@@ -139,6 +154,8 @@ class Hub:
         try:
             writer.write(json.dumps(result).encode() + b"\n")
             await writer.drain()
+        except OSError:
+            pass  # the caller is gone: nobody to answer
         finally:
             writer.close()
 

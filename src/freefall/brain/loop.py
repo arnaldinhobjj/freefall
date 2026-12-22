@@ -29,6 +29,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from .. import learn
 from ..providers.base import Message, Provider
+from ..redact import redact
 from ..safety import injection
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
@@ -41,6 +42,7 @@ from .prompt import build_context, system_prompt
 # Clicks the repeat breaker counts (BrainConfig.max_repeats). Scrolling and
 # key presses repeat on purpose (page down, next item) and are not counted.
 REPEAT_VERBS = {"click", "double", "el_press"}
+TALK_VERBS = {"say", "note", "task"}  # a turn of only these does nothing on screen
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
 
@@ -999,8 +1001,8 @@ class Brain:
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
             if isinstance(exc, Exception):
-                self.print(f"provider error: {type(exc).__name__}: {str(exc)[:300]}")
-                self._log("provider_error", error=str(exc)[:500])
+                self.print(f"provider error: {type(exc).__name__}: {redact(str(exc))[:300]}")
+                self._log("provider_error", error=redact(str(exc))[:500])
             children = [disp_task, *assessments, *watchers]
             for child in children:
                 child.cancel()
@@ -1055,7 +1057,7 @@ class Brain:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done. Lines it wrote that did not run
         (malformed, or dropped when the screen changed) count too: it meant to act."""
-        return "say" in self._turn_verbs and self._turn_verbs | self._turn_wrote <= {"say", "note", "task"}
+        return "say" in self._turn_verbs and self._turn_verbs | self._turn_wrote <= TALK_VERBS
 
     async def _replan_watch(self, request_t: float) -> None:
         """Mid-stream stale-plan detection: an unexpected screen change (not
@@ -1185,7 +1187,7 @@ class Brain:
         front = self.frontmost_app()
         a = name.strip().lower().removesuffix(".app").strip()
         b = (front or "").strip().lower().removesuffix(".app").strip()
-        return bool(a and b) and (a == b or (len(a) >= 3 and re.search(rf"(?<!\w){re.escape(a)}(?!\w)", b) is not None))
+        return bool(a and b) and (a == b or (len(a) >= 3 and re.search(rf"(?<!\w){re.escape(a)}\d*(?!\w)", b) is not None))
 
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.
@@ -1269,6 +1271,7 @@ class Brain:
         self._lessons(task)
         result = RunResult("max_turns")
         turn = 0
+        last_talk: tuple[str, ...] = ()  # what the turn before said, when it did nothing else
         rejected = 0  # done claims the verifier turned down
         coaching = self.cfg.guide and self.cfg.coach
         max_turns = max(self.cfg.max_turns, self.cfg.coach_max_steps) if coaching else self.cfg.max_turns
@@ -1308,6 +1311,7 @@ class Brain:
             self._shown_t = None
             self._turn_verbs = set()
             self._turn_wrote = set()
+            said_before = len(self.said)
             self._turn_open = None
             previous_acts, self._turn_acts = self._turn_acts, []
             previous_failed, self._turn_failed = self._turn_failed, False
@@ -1333,7 +1337,7 @@ class Brain:
             try:
                 n, stopped = await turn_task
             except Exception as exc:
-                result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
+                result.status, result.error = "error", f"{type(exc).__name__}: {redact(str(exc))[:300]}"
                 break
             result.commands += n
             if (self._runaway is None and previous_acts and self._turn_acts == previous_acts
@@ -1371,7 +1375,11 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
-            if self._done_summary is None and not stopped and self._asked():
+            # Only said something: a malformed line next to it gets one more
+            # try. The same words again mean another turn would not help.
+            talk = tuple(self.said[said_before:]) if not stopped and self._turn_verbs <= TALK_VERBS else ()
+            repeated, last_talk = bool(talk) and talk == last_talk, talk
+            if self._done_summary is None and not stopped and (repeated or self._asked()):
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.

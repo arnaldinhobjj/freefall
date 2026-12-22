@@ -45,12 +45,15 @@ _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 # "close all tabs", "exit full screen": a part of an app, not an app to
 # quit ("no app or folder by that name").
 _PART_OF_APP = re.compile(
-    r"^(?:all|every|other|current)\b|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar|panel|menu|document|file|page"
-    r"|browser|full\s*screen)$", re.I)
+    r"^(?:all|every|other|current)\b|^browser$|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar"
+    r"|(?<!control )panel|menu|document|file|page|full\s*screen)$", re.I)
 # "open up Safari", "open the file": not the name of an app or folder.
 _NOT_APP = re.compile(r"^up\s|^(?:browser|file|document|page|link|menu)$", re.I)
-# "open google.com", "open report.pdf": not an app or a folder (paths may have dots).
-_ADDRESS = re.compile(r"^[^~/].*\w\.(?!app$)[a-z]{2,}$", re.I)
+# "open google.com", "open report.pdf": a site or a file, not an app or a folder.
+# Only common endings: apps have dots too (Paint.NET, Battle.net, notepad.exe).
+_ADDRESS = re.compile(
+    r"^(?!(?:paint|battle)\.net$)[^~/].*\w\.(?:com|org|net|edu|gov|html?|pdf|docx?|xlsx?|pptx?|csv|txt|png|jpe?g|gif"
+    r"|mp[34]|mov|zip)$", re.I)
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",

@@ -50,13 +50,18 @@ static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\w .'&+~/-]+$"));
 /// quit ("no app or folder by that name").
 static PART_OF_APP: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"(?i)^(?:all|every|other|current)\b|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar|panel|menu|document|file|page|browser|full\s*screen)$",
+        r"(?i)^(?:all|every|other|current)\b|^browser$|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar|(?<!control )panel|menu|document|file|page|full\s*screen)$",
     )
 });
 /// "open up Safari", "open the file": not the name of an app or folder.
 static NOT_APP: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^up\s|^(?:browser|file|document|page|link|menu)$"));
-/// "open google.com", "open report.pdf": not an app or a folder (paths may have dots).
-static ADDRESS: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[^~/].*\w\.(?!app$)[a-z]{2,}$"));
+/// "open google.com", "open report.pdf": a site or a file, not an app or a folder.
+/// Only common endings: apps have dots too (Paint.NET, Battle.net, notepad.exe).
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?!(?:paint|battle)\.net$)[^~/].*\w\.(?:com|org|net|edu|gov|html?|pdf|docx?|xlsx?|pptx?|csv|txt|png|jpe?g|gif|mp[34]|mov|zip)$",
+    )
+});
 static POLITE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+"));
 static PLEASE_END: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+please$"));
@@ -514,6 +519,31 @@ mod tests {
     fn hit(text: &str, role: &str) -> Option<i64> {
         let intent = match_text(text, None, None, Platform::Windows).unwrap();
         resolve(&intent, Some(&table(role, "Save"))).map(|i| i.element)
+    }
+
+    #[test]
+    fn apps_with_a_dot_or_browser_in_the_name() {
+        let kind = |t: &str| match_text(t, None, None, Platform::Windows).map(|i| i.kind);
+        for name in ["Paint.NET", "notepad.exe", "Battle.net", "draw.io", "Tor Browser", "Control Panel"] {
+            assert_eq!(kind(&format!("open {name}")).as_deref(), Some("open"), "{name}");
+            assert_eq!(kind(&format!("quit {name}")).as_deref(), Some("quit"), "{name}");
+        }
+        for t in ["open google.com", "open report.pdf", "close the browser", "close all tabs", "close side panel"] {
+            assert_eq!(kind(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn press_line_with_a_word_about_the_key() {
+        let keys = |t: &str| {
+            let p = crate::commands::parse_line_for(t, None, None, 0, None, Platform::Windows);
+            p.map(|p| p.command().map(|c| c.raw.clone()))
+        };
+        assert_eq!(keys("Press Enter key"), Some(Some("press Enter".into())));
+        assert_eq!(keys("press down arrow"), Some(Some("press down".into())));
+        assert_eq!(keys("press enter (submit)"), Some(Some("press enter".into())));
+        assert_eq!(keys("press cmd c"), Some(None));
+        assert_eq!(keys("Press Enter to submit the form"), None);
     }
 
     #[test]
