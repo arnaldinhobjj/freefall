@@ -165,7 +165,7 @@ def safety_cases(lines, table):
                     continue
                 if platform == "windows" and cmd.verb not in ("type", "el_type", "press"):
                     continue  # only text and key rules differ by platform
-                for front in (None, "Terminal", "Safari", "1Password 7", "System Settings"):
+                for front in (None, "Terminal", "Code", "Safari", "1Password 7", "System Settings"):
                     for ctx in contexts:
                         gate = G.SafetyGate(None, frontmost=(lambda f=front: f))
                         rule = gate.rule_check(cmd)
@@ -212,6 +212,13 @@ HAND_REDACT = [
     "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefgh", "error 401: invalid key sk-proj-abcdefghijklmnop",
     "value secretvalue12345 and secretvalue12", "prefix-secret-longer and prefix-secret", "plain message, nothing here",
     "Basic dXNlcjpwYXNz", "Bearer short", "access_token=abc&token=def", "",
+    # Provider token shapes (synthetic): GitHub, GitLab, Hugging Face, Slack, AWS, Stripe, a key block.
+    # Built from pieces, so GitHub's push protection does not take them for real keys.
+    "gh" + "p_" + "a1" * 18, "github" + "_pat_11AB" + "c" * 30, "gl" + "pat-" + "x" * 22, "h" + "f_" + "q" * 34,
+    "xo" + "xb-123456789012-abcdefghij", "AK" + "IA" + "Q" * 16 + " and AKIAshort", "sk" + "_live_" + "z" * 24,
+    "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
+    "key:\n-----BEGIN RSA " + "PRIVATE KEY-----\nTUlJRXZRSUJBREFOQmdrcWhraUc5\nd0JBUUVGQUFTQ0JLY3dnZ1Nq\n-----END RSA " + "PRIVATE KEY-----\nafter",
+    "-----BEGIN EC " + "PRIVATE KEY-----\nTUlJRXZRSUJBREFOQmdrcWhraUc5 cut off",
 ]
 
 HAND_INSTANT = [
@@ -253,7 +260,7 @@ def misc_cases(texts):
     local = LocalDecider()
     risk = [{"text": t, "levels": lv, "out": risk_level(t, lv)} for t in texts for lv in (2, 5)]
     deny = [{"text": t, "norm": G.normalize_for_deny(t), "unix": bool(G.DENY_TEXT.search(G.normalize_for_deny(t))),
-             "win": bool(G.WINDOWS_DENY_TEXT.search(t))} for t in texts]
+             "win": bool(G.WINDOWS_DENY_TEXT.search(t)), "removes": G.shell_removes(t)} for t in texts]
     opts = ["Send button", "Cancel", "Save draft", "Cancel"]
     choice = []
     for t in texts[:400]:
