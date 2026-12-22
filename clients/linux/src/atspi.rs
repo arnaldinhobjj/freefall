@@ -4,13 +4,44 @@
 
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 
-/// AT-SPI role name (Accessible.GetRoleName) to a normalized role. The second
-/// value is true for protected text, which is never listed.
-pub fn role(name: &str) -> (&'static str, bool) {
+/// AtspiRole of protected text (atspi-constants.h).
+pub const ROLE_PASSWORD_TEXT: u32 = 40;
+
+/// AT-SPI role to a normalized role. The second value is true for protected
+/// text, which is never listed.
+///
+/// `id` is Accessible.GetRole, the AtspiRole number. It decides: toolkits do
+/// not agree on GetRoleName. For a password field Qt answers "text" and GTK 4
+/// "text box", and only GetRole says it is a password. `name` (GetRoleName)
+/// is the fallback for other numbers. A text entry known by name alone could
+/// be a password field, so it counts as protected.
+pub fn role(id: u32, name: &str) -> (&'static str, bool) {
+    if id == ROLE_PASSWORD_TEXT || name == "password text" {
+        return ("field", true);
+    }
+    let by_id = match id {
+        43 | 62 | 129 => "button",         // button, toggle button, push button menu
+        60 | 61 | 77 | 79 => "field",      // terminal, text, editbar, entry
+        88 => "link",                      // link
+        37 => "tab",                       // page tab
+        8 | 35 | 45 => "menuitem",         // check menu item, menu item, radio menu item
+        56 => "cell",                      // table cell
+        32 | 90 | 91 => "row",             // list item, table row, tree item
+        7 | 130 => "checkbox",             // check box, switch
+        44 => "radio",                     // radio button
+        11 => "combobox",                  // combo box
+        51 | 52 => "slider",               // slider, spin button
+        29 | 73 | 81 | 83 | 116 => "text", // label, paragraph, caption, heading, static
+        26 | 27 => "image",                // icon, image
+        16 | 23 | 69 => "window",          // dialog, frame, window
+        _ => "",
+    };
+    if !by_id.is_empty() {
+        return (by_id, false);
+    }
     match name {
-        "password text" => ("field", true),
         "push button" | "toggle button" | "button" => ("button", false),
-        "text" | "entry" | "editbar" | "terminal" => ("field", false),
+        "text" | "text box" | "entry" | "editbar" | "terminal" => ("field", true),
         "link" => ("link", false),
         "page tab" => ("tab", false),
         "menu item" | "check menu item" | "radio menu item" => ("menuitem", false),
@@ -29,6 +60,9 @@ pub fn role(name: &str) -> (&'static str, bool) {
 
 #[derive(Debug, Clone, Default)]
 pub struct Accessible {
+    /// Accessible.GetRole. Needed to tell a password field from a text field.
+    pub role_id: u32,
+    /// Accessible.GetRoleName.
     pub role_name: String,
     pub name: String,
     pub description: String,
@@ -45,7 +79,7 @@ pub struct Accessible {
 /// passes the application's binding (D-Bus connection pid plus /proc start
 /// time); the tree of any other application is never walked.
 pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
-    let (role, secure) = role(&a.role_name);
+    let (role, secure) = role(a.role_id, &a.role_name);
     let some = |s: &str| (!s.trim().is_empty()).then(|| s.to_string());
     AxNode {
         role: role.to_string(),
@@ -70,23 +104,69 @@ mod tests {
     #[test]
     fn protected_text_is_never_listed() {
         let app = TargetBinding { pid: 3, start_time: 4 };
-        let acc = |role: &str, name: &str, rect| Accessible {
+        let acc = |id, role: &str, name: &str, rect| Accessible {
+            role_id: id,
             role_name: role.into(),
             name: name.into(),
             enabled: true,
             rect,
             ..Default::default()
         };
-        let mut pw = acc("password text", "Password", [0, 30, 100, 20]);
+        let mut pw = acc(40, "password text", "Password", [0, 30, 100, 20]);
         pw.text = Some("secret".into());
-        let mut win = acc("frame", "Login", [0, 0, 300, 200]);
-        win.children = vec![acc("entry", "User", [0, 0, 100, 20]), pw, acc("push button", "Log in", [0, 60, 80, 20])];
+        let mut win = acc(23, "frame", "Login", [0, 0, 300, 200]);
+        win.children = vec![acc(79, "entry", "User", [0, 0, 100, 20]), pw, acc(43, "push button", "Log in", [0, 60, 80, 20])];
         let node = to_ax(&win, app);
         assert!(node.children[1].secure && node.children[1].value.is_none());
         let (table, _) = element_table(&[node], app, [300, 200]);
         let names: Vec<_> = table.iter().map(|e| e.title.clone().unwrap()).collect();
         assert_eq!(names, ["User", "Log in"]);
-        assert_eq!(role("spin button"), ("slider", false));
-        assert_eq!(role("unknown thing"), ("group", false));
+        assert_eq!(role(0, "spin button"), ("slider", false));
+        assert_eq!(role(0, "unknown thing"), ("group", false));
+    }
+
+    /// Qt (atspiadaptor.cpp) names a password QLineEdit "text", GTK 4
+    /// (gtkatspicontext.c) names a GtkPasswordEntry "text box"; GetRole is 40.
+    #[test]
+    fn password_fields_with_an_ordinary_role_name_are_protected() {
+        let app = TargetBinding { pid: 3, start_time: 4 };
+        for name in ["text", "text box"] {
+            let field = |role_id| Accessible {
+                role_id,
+                role_name: name.into(),
+                name: "Password".into(),
+                text: Some("secret".into()),
+                enabled: true,
+                rect: [0, 0, 100, 20],
+                children: vec![Accessible { role_id: 43, name: "Show".into(), rect: [80, 0, 20, 20], ..Default::default() }],
+                ..Default::default()
+            };
+            // 0: the backend could not read GetRole, so it may be a password.
+            for id in [40, 0] {
+                let node = to_ax(&field(id), app);
+                assert!(node.secure && node.value.is_none() && node.children.is_empty(), "{name} {id}");
+                assert!(element_table(&[node], app, [300, 200]).0.is_empty(), "{name} {id}");
+            }
+            // 61: ordinary text.
+            assert_eq!(element_table(&[to_ax(&field(61), app)], app, [300, 200]).0[0].role, "field");
+        }
+    }
+
+    #[test]
+    fn gtk4_and_qt_role_names_do_not_hide_controls() {
+        for (id, name, want) in [
+            (7, "checkbox", "checkbox"),
+            (44, "radio", "radio"),
+            (37, "tab", "tab"),
+            (8, "menu item checkbox", "menuitem"),
+            (79, "search box", "field"),
+            (56, "cell", "cell"),
+            (90, "row", "row"),
+            (52, "spin box", "slider"),
+            (27, "graphic", "image"),
+            (129, "button menu", "button"),
+        ] {
+            assert_eq!(role(id, name), (want, false), "{name}");
+        }
     }
 }
