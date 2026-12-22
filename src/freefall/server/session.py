@@ -539,6 +539,13 @@ class Session:
             self.partial_watch = loop.create_task(self.watch_partial())
         if getattr(self.cfg, "prewarm_planner", False) and (self.prewarming is None or self.prewarming.done()):
             self.prewarming = loop.create_task(self.prewarm())
+        self.warm_soon()
+
+    def warm_soon(self):
+        """Open connections to the models in the background: someone started
+        talking, so a request may follow. No content is sent; at most once a
+        minute."""
+        loop = asyncio.get_running_loop()
         now = self.clock.now()
         if self.warming is not None and not self.warming.done():
             return

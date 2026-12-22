@@ -22,6 +22,11 @@ until 1.0, a minor version may change behaviour.
 - Brain token auth, a confirmation before typing into a terminal (#1).
 
 ### Speed
+- Quicker first action: planner turns reuse one connection per model host,
+  hands free the sentence is transcribed during the pause that ends it, and
+  speech opens the connections. `python -m freefall.bench_first_action`
+  measures the path against simulated models; the run log's `first_action`
+  event says which stage the wait was in.
 - The remote risk check runs only when offline checks flag an action; warm
   connections, click by name, streamed speech-to-text (#2).
 - The planner is warmed while you talk, OpenRouter picks its fastest host,
