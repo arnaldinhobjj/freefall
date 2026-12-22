@@ -47,3 +47,9 @@ def test_nan_in_a_file_is_refused(tmp_path):
     p.write_text("risk_threshold = nan\n")  # risk >= nan is never true: the gate would never ask
     with pytest.raises(config.ConfigError, match="risk_threshold"):
         config.load_config(p)
+
+
+@pytest.mark.parametrize("value,expected", [("y", True), ("Y", True), ("n", False), ("N", False)])
+def test_y_and_n_are_accepted(monkeypatch, value, expected):
+    monkeypatch.setenv("FREEFALL_LEARN", value)
+    assert config.load_config().learn is expected

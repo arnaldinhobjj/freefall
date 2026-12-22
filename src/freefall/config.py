@@ -418,12 +418,12 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, 
 def _coerce(current: Any, raw: str) -> Any:
     if isinstance(current, bool):
         word = raw.strip().lower()
-        if word in {"1", "true", "yes", "on"}:
+        if word in {"1", "true", "yes", "y", "on"}:
             return True
-        if word in {"0", "false", "no", "off"}:
+        if word in {"0", "false", "no", "n", "off"}:
             return False
         # Never guess: "ture" read as off would turn the confirmations off.
-        raise ValueError("must be 1/true/yes/on or 0/false/no/off")
+        raise ValueError("must be 1/true/yes/y/on or 0/false/no/n/off")
     if isinstance(current, int):
         try:
             return int(raw)
