@@ -37,10 +37,18 @@ jobs:
           python-version: "3.12"
       - name: Install pip-audit (pinned, hash-checked)
         run: python -m pip install --disable-pip-version-check --require-hashes -r requirements-audit.lock
+      # pip-audit skips packages whose marker is false on this runner, which is
+      # every macOS and Windows one (pyobjc, pywin32). Audit copies without
+      # markers; nothing is installed from them.
+      - name: Drop the platform markers
+        run: |
+          for f in requirements.lock requirements-dev.lock; do
+            sed 's/ ;.* \\$/ \\/' "$f" > "$RUNNER_TEMP/$f"
+          done
       - name: Audit requirements.lock (what make app installs)
-        run: python -m pip_audit --require-hashes --disable-pip -r requirements.lock
+        run: python -m pip_audit --require-hashes --disable-pip -r "$RUNNER_TEMP/requirements.lock"
       - name: Audit requirements-dev.lock (tests and lint)
-        run: python -m pip_audit --require-hashes --disable-pip -r requirements-dev.lock
+        run: python -m pip_audit --require-hashes --disable-pip -r "$RUNNER_TEMP/requirements-dev.lock"
 
   rust:
     name: cargo audit

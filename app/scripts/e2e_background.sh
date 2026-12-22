@@ -44,7 +44,7 @@ CLIENTPID=$!
 sleep 4
 
 echo "== frame guard: frames must show only FixtureApp"
-SEND="$("$FREEFALL_CLIENT" locate --app FixtureApp --id send-button)"
+SEND="$("$FREEFALL_CLIENT" locate --app FixtureApp --id send-button --in-app-frame)"
 PYTHONPATH="$ROOT/src" "$PY" "$APP/scripts/frame_guard.py" "$FIELD" "$BUTTON" "$SEND"
 
 echo "== brain act (through the safety gate and computer.commands)"

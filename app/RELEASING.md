@@ -20,7 +20,8 @@ A tag with a suffix, such as `v0.3.0-rc.1`, is published as a GitHub
 prerelease: Sparkle's feed (`releases/latest`) skips it and the cask is not
 touched. If the job fails after the release is published (for example the tap
 push), rerun it: it keeps the published release and hashes that DMG for the
-cask. Each secret is passed only to the step that uses it, never to the app
+cask. A release that exists without its files (made by hand on github.com, or
+a draft left by a cancelled job) gets the .dmg and `appcast.xml` added. Each secret is passed only to the step that uses it, never to the app
 or brain build.
 
 ## One-time setup (needs the Apple Developer account)

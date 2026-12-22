@@ -20,14 +20,17 @@ checks run in this order.
    `format`, `diskpart`, `Remove-Item`, `reg delete`, encoded PowerShell and
    similar are refused. Common tricks to hide a command (`s\udo`, `${IFS}`)
    are undone before the check.
-2. **Always ask.** Freefall asks you first before it:
+2. **Ask, whatever the risk score.** Except in Full access (see
+   [Permission modes](#permission-modes)), Freefall asks you first before it:
    - presses a shortcut that deletes files (cmd+delete, cmd+shift+delete,
      cmd+option+delete; shift+delete on Windows);
    - types text with a line break, because that presses Return mid-text and
      can send a message;
    - types anything, or presses Return, while a terminal app is in front
      (Terminal, iTerm2, Warp, Ghostty, PowerShell and others), because a
-     typed command can do anything.
+     typed command can do anything;
+   - acts in System Settings, or acts at all after screen text read like
+     orders to the AI.
 3. **Risk check.** Clicks, typing, shortcuts and opening apps get a risk
    score. An offline keyword check scores every action at once. When it sees
    a possible send, delete, payment, purchase or credential in the action,
@@ -69,9 +72,11 @@ checked just before it leaves the brain (`safety/speech.py`):
 - **Default** repeats your request back and acts only after you say yes.
   Quick commands ("scroll down", "next tab") skip the read-back. The asks in
   steps 2 to 4 still apply.
-- **Full access** (the app's default) says the request out loud and acts at
+- **Full access** (the app's default) shows what it is about to do and acts at
   once. Of the asks in steps 2 to 4 it keeps only two: paying or buying, and
-  deleting something it did not create. Every hard
+  deleting something it did not create. So it types and runs terminal
+  commands, changes System Settings and carries on after suspicious screen
+  text without asking. Choose Default if you want those asks. Every hard
   block stays, with one exception: it may `rm` a file or folder it created
   itself with a plain `mkdir` or `touch` in a terminal. System locations
   (outside your home folder or `/tmp`, and `~/Library`, `~/.ssh`, shell
@@ -97,18 +102,22 @@ checked just before it leaves the brain (`safety/speech.py`):
 ## Stopping it
 
 - Esc twice within one second stops the run and releases held keys.
-- Moving the mouse or typing yourself stops it in Drive and Dry-run mode and
-  in the command line. In Background mode you keep working in other apps
-  while it acts, and Esc twice still stops it.
-- `--live` refuses to start if it cannot listen for Esc.
+- Moving the mouse or typing yourself pauses it in the app's Drive and
+  Dry-run modes and in the command line with `--live`. It carries on when you
+  have been still for a moment. In Background mode you keep working in other
+  apps while it acts, and Esc twice still stops it.
+- `--live` and the app's Drive mode refuse to start if they cannot listen for
+  Esc. Background and Dry-run start anyway, and then only the Stop button
+  works.
 
 ## What it never sends or stores
 
 - Password and secure text field values are never read or sent.
-- API keys are read from environment variables when needed, never written to
-  disk, and scrubbed from errors and logs.
+- API keys are read from environment variables when needed and scrubbed from
+  errors and logs. The app keeps the keys you paste in your login Keychain;
+  they are never written to a file.
 - Typed text in run logs is replaced by its length. With zero retention, no
-  request, transcript, reply or typed text is written to disk at all (see
+  new request, transcript, reply or typed text is written to disk (see
   DATA-RETENTION.md).
 - Text on screen is treated as untrusted data. The model is told to ignore
   instructions it reads in apps, web pages or transcripts.
@@ -136,7 +145,8 @@ Read these before you give Freefall work that matters.
 
 - **The block list is a list.** It catches the dangerous commands people use
   most, not every harmful command. That is why typing into a terminal asks
-  first; with confirmations off, that safety net is gone.
+  first; in Full access (the app's default) and with confirmations off, that
+  safety net is gone.
 - **The offline risk check reads words, not pixels.** A click carries only
   coordinates. When the action, its element and your request contain none of
   the risky words (send, delete, pay, password, card and so on), the click

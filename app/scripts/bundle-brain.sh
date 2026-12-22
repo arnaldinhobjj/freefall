@@ -62,8 +62,23 @@ PY="$DEST/bin/python3"
 echo "==> brain dependencies (requirements.lock, hashes required)"
 "$PY" -I -m pip install --quiet --disable-pip-version-check --no-warn-script-location \
   --require-hashes -r "$ROOT/requirements.lock"
+# setuptools builds in the checkout and packs whatever an earlier build left
+# in build/lib, including modules deleted since.
+rm -rf "$ROOT/build/lib"
 "$PY" -I -m pip install --quiet --disable-pip-version-check --no-warn-script-location --no-deps "$ROOT"
 "$PY" -I -c 'import freefall.cli, freefall.server' || { echo "error: the bundled brain does not import" >&2; exit 1; }
+
+# pip writes this machine's build path into the script's first line, which
+# does not exist where the app is installed.
+cat > "$DEST/bin/freefall" <<'SH'
+#!/bin/sh
+f="$0"
+while [ -L "$f" ]; do  # run through a link, such as /usr/local/bin/freefall
+  l="$(readlink "$f")"
+  case "$l" in /*) f="$l" ;; *) f="$(dirname "$f")/$l" ;; esac
+done
+exec "$(dirname "$f")/python3" -I -m freefall.cli "$@"
+SH
 
 echo "==> trim"
 SITE="$("$PY" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
