@@ -101,7 +101,7 @@ class BrainConfig:
     # After a turn that acted but did not say done, ask step_done about the
     # whole task while the next planner turn starts; at or above this the task
     # ends verified and that turn's commands never run. None disables it.
-    early_done_threshold: float | None = 0.8
+    early_done_threshold: float | None = 0.9
     closing_wait_s: float = 2.5  # after that check passes, how long to wait for the planner's own closing words
     replan_check: bool | None = None  # default: on in live mode only
     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan
@@ -644,6 +644,14 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} was refused: that would write the word {key!r} into the app. "
                                  f"To press a key, write press KEY or press KEY+KEY (press {key}).")
             self._log("key_as_text")
+        elif advice := getattr(self.gate, "advice", lambda _: "")(cmd):
+            assessment.cancel()
+            verdict = Verdict("deny", "a line break could send it")
+            timing.extra["recoverable"] = True
+            self._step_failed = True
+            self.feedback.append(f"{cmd.as_written} was refused: {advice}")
+            self.interrupt("command rejected")  # what follows was planned with it
+            self._log("line_break_held")
         elif repeat := self._repeat_check(cmd):
             # Refused before the gate, so the user is never asked about it.
             assessment.cancel()

@@ -223,8 +223,8 @@ def test_a_sentence_over_the_last_steps_of_a_task_is_judged_after_it():
 
 def test_a_long_answer_is_shown_from_its_start_not_as_done():
     short = Session.short_result
-    assert short("No, it is over budget. " + "word " * 40 + ".") == "No, it is over budget."
-    assert short("word " * 40) == "" == short("verified complete by step_done") == short("")
+    assert short("No, it is over budget. " + "word " * 70 + ".") == "No, it is over budget."
+    assert short("word " * 70) == "" == short("verified complete by step_done") == short("")
     assert short("Booked for 3 p.m. on Monday.") == "Booked for 3 p.m. on Monday."
 
 
@@ -233,3 +233,8 @@ def test_the_next_request_knows_what_freefall_said_and_drew():
     text = Session.shown_by(b, "answered")
     assert "Yes, I can hear you." in text and "callout 640 400" in text
     assert Session.shown_by(SimpleNamespace(said=["Which one?"], marks=[]), "you asked the user: Which one?") == ""
+
+
+def test_a_long_result_keeps_what_is_not_done():
+    text = "Drafted it. " + "word " * 58 + "end. More about it. It is in the reply box and not posted."
+    assert Session.short_result(text) == "Drafted it. It is in the reply box and not posted."

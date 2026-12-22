@@ -325,6 +325,7 @@ class Session:
         # in Live): one that does says so with the capability `live.speaks`.
         self.speaks = True
         self.review_t = 0.0  # when that countdown began
+        self.card_sends = False  # the approval card is about a send, and nothing that pays or deletes
         self.send_hold = False  # the user held a send: sending asks on a card (safety/send_hold.py)
         self.send_hold_app = ""  # where the draft is; "" while not known
         self.send_released = False  # the held send was approved: the next task starts without the hold
@@ -1380,6 +1381,10 @@ class Session:
     def card_waiting(self):
         return self.card is not None and self.card in self.pending and not self.pending[self.card].done()
 
+    def says_send(self, text):
+        """A complete go-ahead naming the send the card is about: "yes, post it"."""
+        return self.card_sends and confirms(text) and bool({"send", "post", "submit"} & set(plain_words(text)))
+
     async def answer_card(self, text, *, voice=False, heard_at=None):
         """Typed or spoken words while an approval card is up. A plain no
         declines it. A yes approves it only when it is nothing but a yes, came
@@ -1398,11 +1403,13 @@ class Session:
         if is_no(request):
             self.resolve(key, False)
             return "no"
-        if approves(WAKE.sub(" ", text)):
+        # "Yes, send it" says what it approves, so it needs no name.
+        sends = self.says_send(request)
+        if approves(WAKE.sub(" ", text)) or sends:
             shown = (time.monotonic() if heard_at is None else heard_at) - self.asked_at.get(key, math.inf)
-            if voice and (not WAKE.search(text) or self.echo_of_said(text)):
+            if voice and (not (sends or WAKE.search(text)) or self.echo_of_said(text)):
                 hint = "Start with my name to answer that by voice, or use the card."
-            elif shown < (self.CARD_HEARD_S if voice else self.CARD_READ_S):
+            elif shown < (self.CARD_HEARD_S if voice and not sends else self.CARD_READ_S):
                 hint = "Have a look at the card first, then answer again."
             else:
                 self.resolve(key, True)
@@ -1768,16 +1775,18 @@ class Session:
         return f"Not finished: {title}. {(why or 'It was getting nowhere').rstrip('.')}."
 
     @staticmethod
-    def short_result(summary, limit=30):
+    def short_result(summary, limit=60):
         """As many whole sentences of a result as fit in `limit` words: the
-        answer comes first. "" when there is nothing to show."""
+        answer comes first. A later sentence about what is not done (not
+        posted, still to fill in) is kept too. "" when there is nothing to show."""
         if not summary or summary.startswith("verified complete"):
             return ""
         out = ""
+        full = False
         for part in re.split(r"(?<=[.!?])\s+", summary.strip().split("\n")[0]):
-            if len(f"{out} {part}".split()) > limit:
-                break
-            out = f"{out} {part}".strip()
+            full = full or len(f"{out} {part}".split()) > limit
+            if not full or (len(part.split()) <= 30 and re.search(r"\b(?:not|still|yet)\b|n['’]t\b", part, re.I)):
+                out = f"{out} {part}".strip()
         return out
 
     async def speak_outcome(self, status, summary="", said=False):
@@ -2313,7 +2322,7 @@ class Session:
             # An approval card is up: a no, a change or a sentence with the
             # name is about it. Unnamed talk never approves it.
             if is_no(said) or (not self.echo_of_said(text) and (
-                    WAKE.search(text) or objects(text) or steer.is_steer(said))):
+                    WAKE.search(text) or objects(text) or steer.is_steer(said) or self.says_send(said))):
                 did = await self.answer_card(text, voice=True)
                 live_log.info("live heard a sentence: addressed=yes why=card-%s", did)
                 return {"ok": True, "heard": {"yes": "answer", "no": "answer"}.get(did, did or "busy")}

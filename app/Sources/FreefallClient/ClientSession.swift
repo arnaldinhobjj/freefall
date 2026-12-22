@@ -629,9 +629,11 @@ public final class ClientSession {
         axWork.asyncAfter(deadline: .now() + rest) { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
-            var (entries, truncated) = ElementReader.table(of: app, mapping: mapping, limit: front ? 100 : ElementOrdering.defaultLimit, front: front)
+            let read = ElementReader.table(of: app, mapping: mapping, limit: front ? 100 : ElementOrdering.defaultLimit, front: front)
             // Another app came forward during the read: this table is not what the frame shows.
-            if front, let now = Apps.frontmost?.processIdentifier, now != own, now != app?.processIdentifier { (entries, truncated) = ([], false) }
+            let now = front ? Apps.frontmost?.processIdentifier : nil
+            let moved = now.map { $0 != own && $0 != app?.processIdentifier } ?? false
+            let entries = moved ? [] : read.entries, truncated = !moved && read.truncated
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -658,7 +660,9 @@ public final class ClientSession {
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
-        if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
+        // A window closed and opened again looks the same, but its old elements are gone.
+        if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries),
+           zip(last.entries, entries).allSatisfy({ CFEqual($0.ref.element, $1.ref.element) }) {
             send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
             return
         }

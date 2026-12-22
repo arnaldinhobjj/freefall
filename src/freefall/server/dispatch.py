@@ -168,6 +168,8 @@ class WireGate(SafetyGate):
         await s.label("Waiting for you")
         t0 = s.clock.now()
         s.extend_deadline(self.CARD_S)  # reading the card is not the task's time
+        s.card_sends = set(self.kinds(cmd)) == {"sends a message or posts"} or (
+            verdict is not None and set(verdict.kinds) == {"sends a message or posts"})
         s.card = key  # a typed or spoken answer finds it here (Session.answer_card)
         try:
             approved = await s.request(
@@ -221,6 +223,14 @@ class WireGate(SafetyGate):
         table = s.elements.latest
         mail = table is not None and send_hold.composes_mail(list(table.elements.values()))
         return send_hold.could_send(cmd, self.acts_on(cmd), finding=s.finding, mail=mail)
+
+    def advice(self, cmd) -> str:
+        """While a send is held, text with a line break is not worth a card:
+        the planner writes it without one."""
+        if cmd.verb not in ("type", "el_type") or not self.held_send(cmd):
+            return ""
+        return ("the user asked not to send yet, and in many apps a line break sends. Write the text without line breaks "
+                "(one paragraph, none at the end), or type each paragraph and write press shift+return between them.")
 
     HOLD_S = 8.0  # a correction still being said holds the step this long at most
 
@@ -280,6 +290,8 @@ class WireGate(SafetyGate):
         # The plan check runs before the event, so the app shows a plan block.
         v = self.planned_verdict(cmd, v)
         s = self.s
+        if v.review and set(v.kinds) <= {"sends a message or posts"} and send_hold.only_fills(cmd, self.acts_on(cmd)):
+            v.review = False  # writing the post is not posting it
         if v.action == "allow" and not v.review and self.held_send(cmd):
             v = Verdict("confirm", HELD_SEND, v.risk, v.decision_ms, v.backend, ("sends a message or posts",))
         await s.emit(

@@ -844,7 +844,7 @@ public final class Executor {
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
         let found = targetApp == nil ? frontmostPID() : targetApp.flatMap { Apps.find($0)?.processIdentifier }
         guard let pid = found else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid else {
+        guard (expected.owner ?? expected.pid) == pid, node.pid == expected.pid else {
             return fail("off_target_element", targetApp == nil ? "another app is in front now" : nil)
         }
         let now = ElementReader.snapshot(node)
