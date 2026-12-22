@@ -113,6 +113,13 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     best = max(s for s, _ in scored)
     if best < threshold:
         return None
+    if ordinal is not None and content:
+        # "last name field", "First Avenue": the ordinal is part of the name
+        # when an element carries it next to all the other words.
+        named = [(s, c) for s, c in scored if s >= threshold
+                 and {t for t in toks if t in ORDINALS} | set(content) <= set(words(candidate_text(c)))]
+        if named:
+            ordinal, scored = None, named
     if ordinal is None:
         s, c = max(scored, key=lambda sc: (sc[0], -sc[1].get("y", 0)))
         return c, s
