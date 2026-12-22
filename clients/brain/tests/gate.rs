@@ -261,6 +261,98 @@ fn redaction_survives_an_environment_that_is_not_unicode() {
     assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stdout));
 }
 
+// ------------------------------------------------- the plan so far, the app in front
+
+fn mac() -> SafetyGate {
+    SafetyGate { platform: Platform::MacOs, ..Default::default() }
+}
+
+/// Runs the lines in order; the verdict of the last one.
+fn after(g: &mut SafetyGate, lines: &[&str]) -> (Action, String) {
+    let v = lines.iter().map(|l| g.check(&cmd(l), None, "")).last().unwrap();
+    (v.action, v.reason)
+}
+
+#[test]
+fn shell_text_split_over_several_lines_is_denied() {
+    let deny = (Action::Deny, "plan: dangerous shell text across typed lines".to_string());
+    assert_eq!(after(&mut mac(), &["type \"rm -r\"", "type \"f x\""]), deny);
+    assert_eq!(after(&mut mac(), &["type \"su\"", "type \"d\"", "type \"o ls\""]), deny);
+    // A typo taken back with backspace, and full access or confirmations off.
+    let mut g = SafetyGate { full_access: true, confirmations: false, ..mac() };
+    assert_eq!(after(&mut g, &["type \"sux\"", "press backspace", "type \"do ls\""]), deny);
+    let mut g = SafetyGate { platform: Platform::Windows, ..Default::default() };
+    assert_eq!(after(&mut g, &["type \"re\"", "type \"g delete x\""]), deny);
+    // Return, a click or a shortcut starts a new line.
+    for between in ["press return", "click 5 5", "press cmd+l"] {
+        assert_eq!(after(&mut mac(), &["type \"su\"", between, "type \"do\""]).0, Action::Allow, "{between}");
+    }
+}
+
+#[test]
+fn typing_into_a_terminal_the_plan_opened_asks() {
+    let mut g = mac();
+    let (action, reason) = after(&mut g, &["open \"Terminal\"", "type \"ls\""]);
+    assert_eq!((action, reason.as_str()), (Action::Confirm, "plan: types into a terminal this plan opened"));
+    let (action, reason) = after(&mut g, &["press return"]);
+    assert_eq!((action, reason.as_str()), (Action::Confirm, "plan: runs a command in a terminal this plan opened"));
+    assert_eq!(after(&mut g, &["open \"Notes\"", "type \"ls\""]).0, Action::Allow);
+}
+
+#[test]
+fn erasing_everything_selected_asks() {
+    let (action, reason) = after(&mut mac(), &["press cmd+a", "press backspace"]);
+    assert_eq!((action, reason.as_str()), (Action::Confirm, "plan: erases everything selected"));
+    let (action, reason) = after(&mut mac(), &["press rightcmd+a", "type \"x\""]);
+    assert_eq!((action, reason.as_str()), (Action::Confirm, "plan: replaces everything selected"));
+    assert_eq!(after(&mut mac(), &["press cmd+a", "press cmd+c", "type \"x\""]).0, Action::Allow);
+}
+
+#[test]
+fn a_command_that_did_not_run_leaves_the_plan() {
+    let mut g = mac();
+    let a = cmd("press cmd+a");
+    g.check(&a, None, "");
+    g.not_run(&a);
+    assert_eq!(after(&mut g, &["type \"x\""]).0, Action::Allow);
+}
+
+/// Commands of one batch are assessed before the first one runs: the app
+/// rules must hold for the app that is in front when each one's turn comes.
+#[test]
+fn the_app_rules_run_again_in_command_order() {
+    let front = Arc::new(Mutex::new("Notes"));
+    let f = front.clone();
+    let mut g = SafetyGate { frontmost: Some(Box::new(move || Some(f.lock().unwrap().to_string()))), ..mac() };
+    let click = cmd("click 5 5");
+    let assessed = g.assess(&click, None, "");
+    assert_eq!(assessed.action, Action::Allow);
+    *front.lock().unwrap() = "1Password 7";
+    let v = g.finalize(&click, assessed.clone());
+    assert_eq!((v.action, v.reason.as_str()), (Action::Deny, "password manager in front"));
+    *front.lock().unwrap() = "System Settings";
+    let v = g.finalize(&click, assessed);
+    assert_eq!((v.action, v.reason.as_str()), (Action::Confirm, "changes system settings"));
+}
+
+#[test]
+fn target_app_own_lists_and_suspected_injection() {
+    let rule = |g: &SafetyGate, line: &str| g.rule_check(&cmd(line)).map(|v| (v.action, v.reason));
+    let safari = || -> Option<freefall_brain_core::safety::FrontmostFn> { Some(Box::new(|| Some("Safari".into()))) };
+    let deny = |r: &str| Some((Action::Deny, r.to_string()));
+    let g = SafetyGate { frontmost: safari(), target_app: Some(Box::new(|| Some("Bitwarden".into()))), ..mac() };
+    assert_eq!(rule(&g, "click 5 5"), deny("password manager in front"));
+    let g = SafetyGate { frontmost: safari(), blocked_apps: vec![" SAFARI.app".into()], ..mac() };
+    assert_eq!(rule(&g, "type \"x\""), deny("app is on your blocked list"));
+    assert_eq!(rule(&g, "press tab"), None);
+    let g = SafetyGate { frontmost: safari(), allowed_apps: vec!["Notes".into()], ..mac() };
+    assert_eq!(rule(&g, "click 5 5"), deny("app is not on your allowed list"));
+    let g = SafetyGate { frontmost: safari(), allowed_apps: vec!["".into()], ..mac() };
+    assert_eq!(rule(&g, "click 5 5"), None);
+    let g = SafetyGate { suspicious: true, ..mac() };
+    assert_eq!(rule(&g, "open \"Mail\""), Some((Action::Confirm, "screen text tried to instruct the AI".into())));
+}
+
 /// A link the AI made inside its own folder can point at the user's files.
 #[test]
 #[cfg(unix)]
