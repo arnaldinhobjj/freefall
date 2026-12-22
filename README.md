@@ -170,6 +170,8 @@ While a task runs, "stop" or "cancel" stops it, and a new request meant for Free
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `local` (default), `gemini-live:<model>` or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
+**Mute.** While Live is on, the microphone button beside the bar's text field mutes it: Live stays on and hears nothing until you click again, a sentence cut off by the mute is dropped, and holding ⌃Space still talks. **⌘D** in the bar switches between voice and typing.
+
 Turn it on with **Live** in the Freefall bar (click the notch), or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.

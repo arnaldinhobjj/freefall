@@ -76,6 +76,8 @@ struct SessionBar: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stop Freefall")
                     .help("Stop and exit (or press Esc twice, or ⌃⌥Space)")
+                } else if state.liveMuted {
+                    Image(systemName: "mic.slash.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(P.hold)
                 } else {
                     Circle().fill(statusText.1).frame(width: 6, height: 6)
                 }
@@ -121,8 +123,21 @@ struct SessionBar: View {
         .background(notchShape(radius: 22).fill(.black))
         .clipShape(notchShape(radius: 22))
         .animation(Theme.Motion.soft, value: nowLine?.text)
+        // ⌘D while the bar has the keyboard: a key equivalent of this window,
+        // not a global hotkey, so other apps keep theirs.
+        .background {
+            Button("Switch between voice and typing", action: switchInput)
+                .keyboardShortcut("d", modifiers: .command)
+                .buttonStyle(.plain).opacity(0).accessibilityHidden(true)
+        }
         .onExitCommand { model.collapsed = true }  // Esc twice anywhere still stops everything
         .onAppear { askFocused = true }
+    }
+
+    func switchInput() {
+        let next = SessionBarModel.switchInput(live: state.live, muted: state.micMuted, focused: askFocused)
+        state.setMicMuted(next.muted)
+        askFocused = next.focused
     }
 
     // MARK: - Rows
@@ -191,12 +206,14 @@ struct SessionBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
             .help("Talk: hold \(Freefall.talkShortcut) from any app")
-            TextField(state.live ? "Talk, or type what to do" : "Ask Freefall to do something", text: $state.draft)
+            TextField(state.liveMuted ? "Type what to do" : state.live ? "Talk, or type what to do" : "Ask Freefall to do something",
+                      text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
                 .onSubmit { state.ask(state.draft) }
+            if state.live { muteButton }
             if state.current != nil {
                 Button { state.stop() } label: {
                     HStack(spacing: 5) {
@@ -218,6 +235,23 @@ struct SessionBar: View {
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.10)))
     }
 
+    /// Mutes the microphone while Live stays on, to type without being heard.
+    var muteButton: some View {
+        Button { state.setMicMuted(!state.micMuted) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: state.micMuted ? "mic.slash.fill" : "mic").font(.system(size: 12, weight: .semibold))
+                if state.micMuted { Text("Muted").font(T.label) }
+            }
+            .foregroundStyle(state.micMuted ? P.hold : P.ink2)
+            .padding(.horizontal, 8).frame(height: 26)
+            .background(Capsule().fill(state.micMuted ? P.hold.opacity(0.2) : Color.clear))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(state.micMuted ? "Unmute microphone" : "Mute microphone")
+        .help(state.micMuted ? "Live is on but hears nothing. Click to unmute (⌘D)" : "Mute the microphone; Live stays on (⌘D)")
+    }
+
     // MARK: - Words
 
     var statusText: (String, Color) {
@@ -227,6 +261,7 @@ struct SessionBar: View {
         case .unreachable: return ("Not reachable", P.cutaway)
         case .connected:
             let s = state.menuBarActivity.displayLabel
+            if s == .listening && state.liveMuted { return ("Muted", P.hold) }
             return s == .idle ? ("Ready", P.landed) : (s.word, s.dot)
         }
     }
@@ -290,6 +325,15 @@ final class SessionBarModel: ObservableObject {
 
     /// Freefall is active while a task runs, the microphone is open or Live is on.
     static func isActive(_ s: AppState) -> Bool { s.current != nil || s.listening || s.live }
+
+    /// ⌘D: from voice to typing (cursor in the field, Live muted) and back
+    /// (Live hears again, the field lets go). The bar opens with the cursor in
+    /// its field, so in Live it is typing only once muted. With Live off
+    /// nothing listens on its own: only the cursor moves.
+    static func switchInput(live: Bool, muted: Bool, focused: Bool) -> (muted: Bool, focused: Bool) {
+        let typing = focused && (muted || !live)
+        return typing ? (muted: false, focused: false) : (muted: live || muted, focused: true)
+    }
 }
 
 /// A panel over the notch that takes typing without making Freefall the front

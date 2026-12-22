@@ -98,6 +98,13 @@ class LocalLiveBackend:
                     self.dropped += 1  # transcription far behind: keep the mic loop moving
                     log.warning("live dropped a sentence: speech-to-text is %d sentences behind", self.utterances.qsize())
 
+    async def drop_audio(self) -> None:
+        self.vad.drop()
+        if self.ended < self.utt:  # mid-sentence; a partial still being transcribed is now too late
+            self.ended = self.utt
+            log.info("live dropped a sentence: muted before it ended")
+            await self.q.put(LiveEvent("activity", active=False))
+
     def _maybe_partial(self, pcm: bytes) -> None:
         """One partial transcription at a time, at most every partial_every_s
         of audio, from 1.2 s in (a short request needs none)."""

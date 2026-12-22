@@ -121,6 +121,8 @@ public final class ClientSession {
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
+    /// The microphone is muted while Live stays on (`muteLive`).
+    public private(set) var micMuted = false
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var stateTimer: Timer?
@@ -353,10 +355,18 @@ public final class ClientSession {
 
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
-    public func startLive(provider: String? = nil) {
+    public func startLive(provider: String? = nil, muted: Bool = false) {
         stopped = false
         tap?.resetKillSwitch()
+        if muted { muteLive(true) }
         send(EventType.liveStart, LiveStart(provider: provider))
+    }
+
+    /// Mute or unmute the microphone; Live stays on. The brain drops the
+    /// sentence being spoken, and takes audio sent while muted as push to talk.
+    public func muteLive(_ muted: Bool) {
+        micMuted = muted
+        send(EventType.liveMute, LiveMute(muted: muted))
     }
 
     public func stopLive() {
@@ -512,7 +522,9 @@ public final class ClientSession {
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 if l.label == "Paused" || l.label == "Listening" { halt(nack: nil) }
-                overlay?.model.setLabel(l.label, detail: l.detail)
+                // Muted, the companion rests instead of saying "Listening".
+                if micMuted && l.label == "Listening" { overlay?.model.set(state: .idle) }
+                else { overlay?.model.setLabel(l.label, detail: l.detail) }
                 events.label(l)
             }
         case EventType.commands:
@@ -542,7 +554,7 @@ public final class ClientSession {
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
-                overlay?.model.set(state: l.on ? .listening : .idle)
+                overlay?.model.set(state: l.on && !micMuted ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
@@ -560,7 +572,7 @@ public final class ClientSession {
                 // A new hands-free request: frames and commands flow again
                 // after a stop, as they do when the user presses to talk.
                 if a.addressed == true { resumeInput() }
-                if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
+                if a.who == "user", a.active, !busy, !micMuted { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
         case EventType.agentNotice:

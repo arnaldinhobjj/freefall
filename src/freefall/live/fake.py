@@ -70,6 +70,10 @@ class FakeLiveBackend:
                 asyncio.get_running_loop().create_task(self._respond(self.script[self._utterance]))
             self._utterance += 1
 
+    async def drop_audio(self) -> None:
+        self._speaking = False
+        self._quiet_s = 0.0
+
     async def _respond(self, calls) -> None:
         if self.think_s:
             await asyncio.sleep(self.think_s)

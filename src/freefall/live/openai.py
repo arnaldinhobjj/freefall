@@ -132,6 +132,9 @@ class OpenAIRealtimeBackend:
             {"type": "input_audio_buffer.append", "audio": base64.b64encode(resample_pcm16(pcm, rate, 24000)).decode()}
         )
 
+    async def drop_audio(self) -> None:
+        await self._send({"type": "input_audio_buffer.clear"})
+
     def image_content(self, frame: Frame) -> dict:
         return {"type": "input_image", "image_url": f"data:{frame.mime};base64,{frame.b64()}"}
 

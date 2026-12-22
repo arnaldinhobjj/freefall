@@ -36,7 +36,7 @@
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements",
+          "live.start", "live.stop", "live.mute", "ax.result", "ax.elements",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
           "live.state", "live.transcript", "live.activity", "agent.notice", "ax.query"
@@ -58,6 +58,7 @@
         {"if": {"properties": {"type": {"const": "media.frame.meta"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/FrameMeta"}}}},
         {"if": {"properties": {"type": {"const": "live.start"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveStart"}}}},
         {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "live.mute"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveMute"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "session.created"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/SessionCreated"}}}},
@@ -206,6 +207,13 @@
       "type": "object", "additionalProperties": false,
       "properties": {"provider": {"type": ["string", "null"]}},
       "examples": [{}]
+    },
+    "LiveMute": {
+      "x-events": ["live.mute"], "x-direction": "client-to-brain", "x-swift": "LiveMute",
+      "description": "The microphone is muted while Live stays on: the sentence being spoken is dropped, and audio sent while muted is push to talk (ended by input.audio.end).",
+      "type": "object", "required": ["muted"], "additionalProperties": false,
+      "properties": {"muted": {"type": "boolean"}},
+      "examples": [{"muted": true}]
     },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",
