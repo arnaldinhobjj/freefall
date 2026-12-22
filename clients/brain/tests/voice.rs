@@ -17,6 +17,10 @@ fn refusals_and_changes_are_not_a_yes() {
         "Okay, Free fall. Scroll down.",
         "sim, espera",
         "oui, arrête",
+        "oui mais pas maintenant",
+        "yes don\u{2018}t",
+        "yes don\u{02bc}t",
+        "sim na\u{0303}o",
     ] {
         assert!(!is_yes(t), "{t}");
     }

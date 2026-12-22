@@ -231,7 +231,8 @@ YES = ["yes", "Yes, go ahead", "yeah no", "ok", "sure thing do it", "yes yes yes
        "okay, never mind", "ok nevermind", "yeah, forget it", "ok hold on", "yes, can’t do that", "yes but the other one",
        "go back", "go for it", "do it", "do the other one", "do you mean Safari?", "OK Freefall, open Notes",
        "Okay, Free fall. Scroll down.", "Freefall, yes", "Hey Freefall, go ahead", "Okay Freefall", "yes Freefall",
-       "sim, espera", "oui, arrête", "go Freefall"]
+       "sim, espera", "oui, arrête", "go Freefall",
+       "oui mais pas maintenant", "yes don\u2018t", "yes don\u02bct", "sim na\u0303o", "si\u0301", "ok send it"]
 
 
 class _Req:

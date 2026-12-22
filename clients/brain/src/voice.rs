@@ -420,8 +420,12 @@ pub const TAKES_BACK: &[&str] = &[
     "arrête",
     "arrete",
     "arrêtez",
+    "arretez",
     "attendez",
     "mais",
+    "pas",
+    "jamais",
+    "nunca",
     "stopp",
     "aber",
 ];
@@ -442,7 +446,10 @@ pub fn is_yes(text: &str) -> bool {
         Ok(Some(m)) => crate::py::strip(&text[m.end()..]),
         _ => text,
     };
-    let low = if rest.is_empty() { text } else { rest }.to_lowercase().replace('’', "'");
+    let low = if rest.is_empty() { text } else { rest }.to_lowercase();
+    // "não" may come as n, a, combining tilde, o; "don't" with any apostrophe.
+    let low: String = low.chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).collect();
+    let low = low.replace(['’', '‘', 'ʼ', '´', '`', '＇'], "'");
     let words: Vec<String> = WORDS.find_iter(&low).filter_map(Result::ok).map(|m| m.as_str().to_string()).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     if words.is_empty() || words.len() > 6 || !YES_WORDS.contains(&words[0]) {
