@@ -63,8 +63,8 @@ How to work:
 """
 
 
-def _platform_prompt(marks: bool = True) -> str:
-    windows = sys.platform == "win32"
+def _platform_prompt(marks: bool = True, windows: bool | None = None) -> str:
+    windows = sys.platform == "win32" if windows is None else windows
     return _TEMPLATE.format(os_name="Windows" if windows else "macOS", modifier="ctrl" if windows else "cmd",
                             shortcuts=_WINDOWS_SHORTCUTS if windows else _MAC_SHORTCUTS,
                             marks=_MARKS if marks else "", marks_how=_MARKS_HOW if marks else "")
