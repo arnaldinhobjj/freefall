@@ -73,3 +73,19 @@ def test_stop_drops_the_request_still_being_judged(stop):
         await s.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("permissions", ["full_access", "default"])
+def test_a_request_heard_twice_while_judging_starts_once(permissions):
+    async def run():
+        s = session()
+        s.permissions = permissions
+        await said(s, "open the invoice from March")
+        await said(s, "Open the invoice from March.")
+        s.addressee.go.set()
+        await asyncio.sleep(0.02)
+        assert s.planned == ["open the invoice from March"]
+        assert len(s.tasks.list()) == 1 and not s.job.done()
+        await s.close()
+
+    asyncio.run(run())

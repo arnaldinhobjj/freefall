@@ -1697,6 +1697,11 @@ class Session:
         # The client resumes frames and commands after a stop, as it does for
         # push to talk.
         await self.emit("live.activity", who="user", active=False, addressed=True)
+        if self.repeat_of_last_request(words):
+            # Heard twice while the first was being judged. Before the read-back:
+            # the same request again is no answer to it.
+            live_log.info("live request dropped: a repeat of the one just started")
+            return {"ok": True, "heard": "repeat"}
         if self.answer_readback(text):
             return {"ok": True, "heard": "answer"}
         request = strip_wake(text)
