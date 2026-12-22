@@ -972,6 +972,10 @@ class Session:
                 coach=guide and getattr(cfg, "guide_coach", True),
                 coach_wait_s=getattr(cfg, "guide_coach_wait_s", 90.0),
                 background=self.mode == "background",
+                # Only the app has an overlay, and only the app plays voice:
+                # the Windows and Linux clients refuse ink as a bad command,
+                # which would end the task.
+                marks=not self.local and "voice.out" in self.capabilities,
                 redact_pii=getattr(cfg, "redact_pii", False),
             ),
         )

@@ -438,7 +438,7 @@ task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N            type #N "text"      focus #N             (accessibility element N)
 open "Safari"       open "Downloads"                        (open an app or a folder)
-point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
+point X Y ["label"] | point #N ["label"]                     (show a place, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 circle #N           highlight #N                             (ink around element N)
 callout X Y "text" [small|medium|large] [above|below|left|right] [blue|green|orange|red|purple|yellow|#rrggbb]
