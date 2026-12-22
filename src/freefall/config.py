@@ -538,6 +538,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             _set_from_env(cfg, name, env, explicit)
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None}, explicit)
+    cfg.data_dir = os.path.expanduser(cfg.data_dir)  # "~/x" is not a folder called "~"
     cfg = apply_latency(cfg, explicit)
     if cfg.offline:
         from . import offline
