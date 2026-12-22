@@ -77,6 +77,7 @@ LIVE_OFF = re.compile(
     r"^\W*(?:please\s+)?(?:(?:turn|switch)\s+(?:live|hands[- ]?free)(?:\s+mode)?\s+off"
     r"|(?:turn|switch)\s+off\s+(?:live|hands[- ]?free)(?:\s+mode)?|stop\s+listening(?:\s+to\s+me)?)"
     r"(?:[\s,]+(?:please|now))*\W*$", re.I)
+QUESTION = re.compile(r"^\W*(?:how|where|what|which|who|when|why)(?:'s|’s)?\b", re.I)
 HOLD_ON = re.compile(r"\b(?:hold|hang) on\b|\bhold it\b", re.I)  # "wait", in two words
 
 
@@ -1094,6 +1095,8 @@ class Session:
             # A plain "yes" to Freefall's own question: that task was read
             # back already, and the gate still asks before it sends or pays.
             return True
+        if QUESTION.match(strip_wake(text) or text):
+            return True  # "how do I export?": answered or shown; anything risky still asks at the gate
         request = text.strip()[:200]
         key = "rb_" + uuid.uuid4().hex
         self.readback = key
