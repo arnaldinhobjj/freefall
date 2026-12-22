@@ -254,6 +254,7 @@ class Session:
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
+        self.ink_until = 0.0  # brain clock: when the last thing Freefall drew fades (0 = nothing up)
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.request_t: float | None = None  # end of the latest request (speech end or typed), until its first action
         self.request_source = ""
@@ -293,6 +294,8 @@ class Session:
         data = self.checked_words(kind, data)
         if kind == "say" and isinstance(data.get("text"), str):
             self.said = (self.said + [(self.clock.now(), data["text"])])[-6:]
+        if kind == "ink.draw":
+            self.track_ink(data.get("shape"), data.get("ttl_ms") or 0)
         request_t = getattr(self, "request_t", None)
         if kind == "computer.commands" and request_t is not None:
             # The one number behind the 200 ms goal: from the end of the
@@ -317,6 +320,21 @@ class Session:
                     allow_nan=False,
                 )
             )
+
+    CUE_MS = 2000  # shorter ink is a cue (inspect, find), not something to clear
+
+    def track_ink(self, shape, ttl_ms):
+        """Whether anything Freefall drew is up, so "clear the arrows" can be
+        told from a request about the user's document. The app does not report
+        a mark closed with its X or with Esc."""
+        if shape == "clear":
+            self.ink_until = 0.0
+        elif ttl_ms >= self.CUE_MS:
+            self.ink_until = max(self.ink_until, self.clock.now() + ttl_ms / 1000)
+
+    @property
+    def inked(self):
+        return self.clock.now() < self.ink_until
 
     def checked_words(self, kind, data):
         """What Freefall is about to say or show, checked before it leaves
@@ -637,7 +655,7 @@ class Session:
         request = strip_wake(text) or text
         if name_only(text) or len(request.split()) < 3:
             return skip("short")
-        if instant.match(request, last_scroll=self.last_scroll, now=self.clock.now()) is not None \
+        if instant.match(request, last_scroll=self.last_scroll, now=self.clock.now(), inked=self.inked) is not None \
                 or overlay_style.parse(request) is not None or instructions.parse(request) is not None:
             return skip("instant")  # runs in milliseconds once the sentence ends anyway
         if overlay_style.OVERLAY.search(request.lower()):
@@ -726,7 +744,7 @@ class Session:
                 text = (await stt.transcribe(pcm, 24000)).strip()
                 if len(text.split()) < 4 or not self.talking:
                     continue
-                if instant.match(text, last_scroll=self.last_scroll, now=self.clock.now()) is not None:
+                if instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), inked=self.inked) is not None:
                     continue  # instant commands run in milliseconds after release anyway
                 p = await intent_ready(decider, text)
                 if p is None or p < getattr(cfg, "partial_threshold", 0.7) or not self.talking:
@@ -1080,7 +1098,7 @@ class Session:
         if key is None and provider is None and (rule := instructions.parse(text)) is not None:
             return self.start_instruction(text, rule)
         if key is None and provider is None:
-            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
+            intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now(), inked=self.inked)
             if intent is not None and intent.kind == "named":
                 intent = self.resolve_named(intent, mode or self.mode)
             if intent is not None:

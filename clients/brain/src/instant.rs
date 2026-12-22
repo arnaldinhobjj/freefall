@@ -56,6 +56,13 @@ static SCROLL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static TAB: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$"));
 static ZOOM: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^zoom\s+(in|out)$"));
+/// "clear your notes": wipe what Freefall drew. Python also takes "the arrows"
+/// while Freefall's ink is up; that needs the session's state, not ported.
+static CLEAR_INK: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?:clear|remove|hide|erase|close|dismiss)\s+(?:all\s+(?:of\s+)?)?your\s+(?:notes?|marks?|drawings?|annotations?|callouts?|arrows?|circles?|highlights?|panels?|labels?)$",
+    )
+});
 static CLICK: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$"));
 static NAMED: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:click|press|tap|hit)\s+(?:on\s+)?(.+)$"));
@@ -102,7 +109,7 @@ pub struct InstantError(pub String);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Intent {
-    /// open | scroll | press | click | type | repeat | named | element
+    /// open | quit | scroll | press | click | type | repeat | named | element | clear
     pub kind: String,
     /// open: the name; type: the text; named: the element's name.
     pub text: String,
@@ -187,6 +194,11 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
             return None;
         }
         return Some(Intent { text: body, ..Intent::new("type") });
+    }
+
+    // Before "close X" quits an app: "close your panel" is no app.
+    if found(&CLEAR_INK, &low) {
+        return Some(Intent::new("clear"));
     }
 
     if (verb == "quit" || verb == "close" || verb == "exit") && !rest.is_empty() {
@@ -401,6 +413,7 @@ pub fn plan(intent: &Intent, width: i64, height: i64, pointer: Option<(i64, i64)
         "scroll" => vec![format!("scroll {x} {y} {} {}", intent.dx, intent.dy)],
         "repeat" => vec![format!("scroll {x} {y} {} {}", scaled(intent.dx, intent.scale), scaled(intent.dy, intent.scale))],
         "press" => vec![format!("press {}", intent.keys.join("+"))],
+        "clear" => vec!["clear".to_string()],
         "type" => vec![format!("type {}", quote(&intent.text))],
         "open" => vec![format!("open {}", quote(&intent.text))],
         "quit" => {

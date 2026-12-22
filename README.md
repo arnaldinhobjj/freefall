@@ -455,7 +455,7 @@ panel "Title" "text" [left|right] [colour]                   (a card at the side
 | next tab, previous tab | `press control+tab`, `press control+shift+tab` |
 | zoom in, zoom out | `press cmd+=`, `press cmd+-` |
 | make your notes bigger, use green for your notes, your labels are too small, reset your notes | changes how callouts look from now on (size and colour, kept in `~/.freefall/overlay.json`); a callout line that names its own size or colour keeps it |
-| clear your notes, hide your drawings | `clear`: wipes every note and mark Freefall drew. They stay until you do: ask, press Esc once, or move the pointer onto one and click the X at its top-left corner (set `notes_stay = false` to have them fade after a few seconds instead). A new Guide question clears the last answer's marks |
+| clear your notes, hide your drawings, close your panel; while something Freefall drew is up also clear the arrows, remove those notes, clear the screen | `clear`: wipes every note and mark Freefall drew. They stay until you do: ask, press Esc once, or move the pointer onto one and click the X at its top-left corner (set `notes_stay = false` to have them fade after a few seconds instead). A new Guide question clears the last answer's marks |
 | press cmd+t, press return | `press ...` |
 | click, double click, right click | at the pointer when you release ⌃Space |
 | click Send, press the Save button | `press #N` when exactly one element of the target app has that name; otherwise the model plans it |
