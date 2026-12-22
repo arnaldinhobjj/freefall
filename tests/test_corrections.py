@@ -233,3 +233,8 @@ def test_the_next_request_knows_what_freefall_said_and_drew():
     text = Session.shown_by(b, "answered")
     assert "Yes, I can hear you." in text and "callout 640 400" in text
     assert Session.shown_by(SimpleNamespace(said=["Which one?"], marks=[]), "you asked the user: Which one?") == ""
+
+
+def test_a_long_result_keeps_what_is_not_done():
+    text = "Drafted it. " + "word " * 58 + "end. More about it. It is in the reply box and not posted."
+    assert Session.short_result(text) == "Drafted it. It is in the reply box and not posted."

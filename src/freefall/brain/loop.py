@@ -101,7 +101,7 @@ class BrainConfig:
     # After a turn that acted but did not say done, ask step_done about the
     # whole task while the next planner turn starts; at or above this the task
     # ends verified and that turn's commands never run. None disables it.
-    early_done_threshold: float | None = 0.8
+    early_done_threshold: float | None = 0.9
     closing_wait_s: float = 2.5  # after that check passes, how long to wait for the planner's own closing words
     replan_check: bool | None = None  # default: on in live mode only
     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan

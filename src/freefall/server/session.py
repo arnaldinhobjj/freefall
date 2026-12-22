@@ -1777,14 +1777,16 @@ class Session:
     @staticmethod
     def short_result(summary, limit=60):
         """As many whole sentences of a result as fit in `limit` words: the
-        answer comes first. "" when there is nothing to show."""
+        answer comes first. A later sentence about what is not done (not
+        posted, still to fill in) is kept too. "" when there is nothing to show."""
         if not summary or summary.startswith("verified complete"):
             return ""
         out = ""
+        full = False
         for part in re.split(r"(?<=[.!?])\s+", summary.strip().split("\n")[0]):
-            if len(f"{out} {part}".split()) > limit:
-                break
-            out = f"{out} {part}".strip()
+            full = full or len(f"{out} {part}".split()) > limit
+            if not full or (len(part.split()) <= 30 and re.search(r"\b(?:not|still|yet)\b|n['’]t\b", part, re.I)):
+                out = f"{out} {part}".strip()
         return out
 
     async def speak_outcome(self, status, summary="", said=False):
