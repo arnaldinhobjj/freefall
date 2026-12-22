@@ -134,6 +134,28 @@ def test_push_to_talk_sends_the_planner_a_one_token_warm_up(monkeypatch):
     assert session_id == s.id
 
 
+def test_push_to_talk_starts_claude_code_ahead_and_sends_it_nothing(monkeypatch):
+    from freefall.server import session as session_mod
+
+    started = []
+
+    class Cli(FakeProvider):
+        async def prewarm(self, messages):
+            started.append(messages[0].role)
+
+        def stream(self, *a, **kw):
+            raise AssertionError("no request before the user has finished talking")
+
+    monkeypatch.setattr(session_mod, "get_provider", lambda spec, cfg: Cli(script="x\n"))
+    s = Session(Config(provider="claude-code:", decider="fake", stt="fake:x"))
+    s.ring.push(Frame(JPEG, W, H, s.clock.now()))
+    try:
+        asyncio.run(s.prewarm())
+    finally:
+        s.tasks.close()
+    assert started == ["system"] and not s.last_error
+
+
 def test_no_warm_up_without_a_key_or_with_a_scripted_model(monkeypatch):
     from freefall.server import session as session_mod
 

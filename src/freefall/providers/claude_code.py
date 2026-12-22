@@ -15,6 +15,9 @@ What Freefall does and does not do here:
   CLI reports its tools and MCP servers before it answers; if it has any, or
   tries to use one, the turn is killed and the step fails closed. (Policy
   settings an administrator installed on the computer still apply.)
+- The CLI adds a short note of its own to each request (about 450 tokens: the
+  date, the working folder, the operating system, and the account's email
+  address when it knows it). There is no flag to leave that out.
 - Its reply is yielded as plain text, so it goes through the same LineParser,
   safety gate and mode as every other provider's.
 
@@ -44,12 +47,17 @@ from .chatgpt import _ENV_KEEP as _CODEX_ENV
 from .chatgpt import child_env as cli_env
 from .chatgpt import find_cli, ownership_issue
 
-# Fastest to the first command in our measurements (2026-12, effort low).
-DEFAULT_MODEL = "sonnet"
+# Time from a warm process to the first command, and clicks that hit a 17-pixel
+# link in a dense table at 1280x831 (2026-12, effort low): opus 0.76 s, 44 of
+# 44; sonnet 0.73 s, 52 of 58; haiku 0.61 s, 41 of 58. A miss costs a whole
+# turn, or hits the wrong row.
+DEFAULT_MODEL = "opus"
 EFFORT = "low"
 SPARE_IDLE_S = 300.0  # an idle CLI holds about 130 MB
-MAX_SPARES = 2  # the planner's prompt with and without an element table
+MAX_SPARES = 3  # the planner's prompt with and without an element table, and a decider's
 MAX_RETRIES = 3  # of the CLI's own retries, before the user hears about it
+CLI_MAX_EDGE = 2000  # pixels; the CLI scales longer images down itself (measured)
+SCALED_EDGE = 1568
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*$")
 
 SIGN_IN_HINT = "Run `claude auth login` in Terminal and sign in with your Claude account."
@@ -295,14 +303,34 @@ async def close_all() -> None:
 
 
 # ------------------------------------------------------------------------ provider
+def fit_images(images: Sequence[Frame]) -> tuple[list[Frame], str]:
+    """Frames the CLI passes on as they are, and a note about those that had to
+    shrink. It scales a longer image down by itself without telling the model
+    the new size, and clicks then land short. Freefall's own frames are at most
+    1280 pixels, so this is for a larger `max_edge`."""
+    from ..brain.images import for_model
+
+    out, note = [], ""
+    for i, f in enumerate(images, 1):
+        small = for_model(f, SCALED_EDGE) if max(f.width, f.height) > CLI_MAX_EDGE else f
+        out.append(small)
+        if small is not f:
+            note += (f"\n\nImage {i} was scaled down to {small.width}x{small.height} for you, but the screen is "
+                     f"{f.width}x{f.height}. Write every X Y in the {f.width}x{f.height} space: multiply what you "
+                     f"measure in the image by {f.width / small.width:.4f}.")
+    return out, note
+
+
 def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[str, dict]:
     """(system prompt, stdin message). Images go inline, never to disk."""
+    images, note = fit_images(images)
     system = "\n\n".join(m.content for m in messages if m.role == "system" and m.content)
     convo = [m for m in messages if m.role != "system" and m.content]
     text = convo[0].content if len(convo) == 1 else "\n\n".join(f"[{m.role}]\n{m.content}" for m in convo)
     blocks: list[dict] = [{"type": "image", "source": {"type": "base64", "media_type": f.mime, "data": f.b64()}}
                           for f in images]
     blocks.append({"type": "text", "text": text or "Look at the screen and choose the next commands."})
+    blocks[-1]["text"] += note
     return system, {"type": "user", "message": {"role": "user", "content": blocks}}
 
 
@@ -315,7 +343,7 @@ def error_sentence(kind: str, detail: str) -> str:
         said = f" (Claude says: {detail[:160]})" if detail else ""
         return f"Your Claude plan's usage limit is reached{said}. Wait for it to reset or pick another model in Settings."
     if kind == "model_not_found":
-        return "Claude Code does not offer this model. Use claude-code:sonnet, claude-code:haiku or claude-code:opus."
+        return "Claude Code does not offer this model. Pick another, for example claude-code:sonnet."
     if kind in ("overloaded", "server_error"):
         return "Claude is overloaded or has a problem right now. Try again in a minute."
     return f"Claude Code could not answer: {detail[:200] or kind or 'unknown error'}"
