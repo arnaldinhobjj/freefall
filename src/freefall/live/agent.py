@@ -111,6 +111,14 @@ TOOLS = [
 
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 RAW_TOLERANCE_PX = 16
+FAILED = re.compile(r"denied|refused|error|skipped|busy")
+
+
+def failed(line: str, status: str) -> bool:
+    """Did `line` fail? `status` is "<line> (<outcome>)": only the outcome
+    counts, not the words of the line (type "no error found")."""
+    outcome = status[len(line):] if status.startswith(line) else re.sub(r'"(?:[^"\\]|\\.)*"', "", status)
+    return FAILED.search(outcome) is not None
 
 
 @dataclass
@@ -507,7 +515,7 @@ class LiveAgent:
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
-                if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
+                if failed(resolved or "", status):
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
