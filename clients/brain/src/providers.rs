@@ -1079,13 +1079,14 @@ pub fn get_provider(spec: &str, config: &ProviderConfig, http: Http) -> Result<H
 }
 
 impl HttpProvider {
+    /// The vendor's own headers; [`Http`] adds the content type.
     fn headers(&self) -> Result<Vec<(String, String)>, ProviderError> {
         let key = self.key.clone();
         Ok(match self.kind {
             Kind::Chat => {
-                let mut h = vec![("content-type".to_string(), "application/json".to_string())];
+                let mut h = Vec::new();
                 if let Some(k) = key.filter(|k| !k.is_empty()) {
-                    h.push(("authorization".into(), format!("Bearer {k}")));
+                    h.push(("authorization".to_string(), format!("Bearer {k}")));
                 }
                 h
             }
@@ -1093,26 +1094,18 @@ impl HttpProvider {
                 let k = key
                     .filter(|k| !k.is_empty())
                     .ok_or_else(|| ProviderError::new("no OpenRouter API key (set OPENROUTER_API_KEY)"))?;
-                vec![
-                    ("content-type".into(), "application/json".into()),
-                    ("authorization".into(), format!("Bearer {k}")),
-                    ("x-title".into(), "Freefall".into()),
-                ]
+                vec![("authorization".into(), format!("Bearer {k}")), ("x-title".into(), "Freefall".into())]
             }
             Kind::Anthropic => {
                 let k = key
                     .filter(|k| !k.is_empty())
                     .ok_or_else(|| ProviderError::new("no Anthropic API key (set ANTHROPIC_API_KEY)"))?;
-                vec![
-                    ("x-api-key".into(), k),
-                    ("anthropic-version".into(), ANTHROPIC_VERSION.into()),
-                    ("content-type".into(), "application/json".into()),
-                ]
+                vec![("x-api-key".into(), k), ("anthropic-version".into(), ANTHROPIC_VERSION.into())]
             }
             Kind::Gemini => {
                 let k =
                     key.filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new("no Gemini API key (set GEMINI_API_KEY)"))?;
-                vec![("x-goog-api-key".into(), k), ("content-type".into(), "application/json".into())]
+                vec![("x-goog-api-key".into(), k)]
             }
             Kind::Responses => {
                 let k =

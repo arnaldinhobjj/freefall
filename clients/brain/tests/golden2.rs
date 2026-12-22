@@ -540,6 +540,17 @@ const VENDOR_SPECS: &[(&str, &str)] = &[
     ("openai:m", "openai"),
 ];
 
+#[test]
+fn requests_carry_each_header_once() {
+    for (spec, vendor) in VENDOR_SPECS {
+        let (port, rx) = serve_raw(vec![ok_reply("data: [DONE]\n\n")]);
+        run(&mut provider_at(spec, vendor, port, Http::default()));
+        let (_, (head, _)) = rx.recv().unwrap();
+        let n = head.iter().filter(|l| l.to_ascii_lowercase().starts_with("content-type:")).count();
+        assert_eq!(n, 1, "{spec}: {head:?}");
+    }
+}
+
 /// httpx does not follow redirects; following one would hand the vendor key
 /// (`x-api-key`, `x-goog-api-key`) and the prompt to whatever host it names.
 #[test]
