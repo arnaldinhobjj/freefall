@@ -1,12 +1,14 @@
-//! The command lines the brain sends in `computer.commands` (canonical form,
-//! the same grammar as the Python and Swift parsers):
+//! The command lines the brain sends in `computer.commands` (the same grammar
+//! as the Python and Swift parsers, aliases and loose spelling included):
 //!
 //! ```text
 //! move X Y            click X Y [left|right|middle] [xN]    double X Y
 //! drag X1 Y1 X2 Y2    scroll X Y DX DY                       type "text"
-//! press KEY[+KEY]     hold KEY | release KEY                 wait MS
+//! press KEY[+KEY]     hold KEY | release KEY | release all    wait MS
+//! hold mouse [left|right|middle] | release mouse
 //! press #N            type #N "text"                         focus #N
-//! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
+//! inspect/say/done/note/task/point, circle/arrow/highlight/clear
+//!                                      (no input: acknowledged as noop)
 //! ```
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,9 +52,11 @@ pub enum Line {
     Press {
         keys: Vec<String>,
     },
+    /// A key, or `mouse_left`, `mouse_right`, `mouse_middle`.
     Hold {
         key: String,
     },
+    /// A key, `mouse` (whichever button is held) or `all`.
     Release {
         key: String,
     },
@@ -69,7 +73,7 @@ pub enum Line {
     FocusElement {
         n: u32,
     },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    /// say, done, note, task, inspect, point and ink: nothing is posted.
     NoInput {
         verb: String,
     },
@@ -95,8 +99,54 @@ impl Line {
     }
 }
 
-fn int(tok: Option<&str>) -> Result<i64, String> {
-    tok.ok_or("missing number")?.parse::<i64>().map_err(|_| "not a number".to_string())
+/// Other names for a key (the same table as `act/keys.py` and `Keys.swift`).
+#[rustfmt::skip]
+const KEY_ALIASES: &[(&str, &str)] = &[
+    ("command", "cmd"), ("meta", "cmd"), ("super", "cmd"), ("win", "cmd"), ("⌘", "cmd"),
+    ("rightwin", "rightcmd"), ("rightalt", "rightoption"), ("rightctrl", "rightcontrol"),
+    ("alt", "option"), ("opt", "option"), ("⌥", "option"),
+    ("ctrl", "control"), ("ctl", "control"), ("⌃", "control"), ("⇧", "shift"),
+    ("enter", "return"), ("ret", "return"), ("↩", "return"), ("esc", "escape"),
+    ("backspace", "delete"), ("bksp", "delete"), ("del", "forwarddelete"),
+    ("pgup", "pageup"), ("pgdn", "pagedown"), ("page_up", "pageup"), ("page_down", "pagedown"),
+    ("arrowleft", "left"), ("arrowright", "right"), ("arrowup", "up"), ("arrowdown", "down"),
+    ("spacebar", "space"), ("minus", "-"), ("equal", "="), ("equals", "="), ("comma", ","),
+    ("period", "."), ("slash", "/"), ("backslash", "\\"), ("semicolon", ";"), ("quote", "'"),
+    ("backtick", "`"), ("grave", "`"), ("plus", "+"),
+];
+
+/// One name per key, to compare keys. Lines and planned events keep the name
+/// as written: what "delete" means depends on the OS, so the backend decides.
+pub fn canonical_key(name: &str) -> &str {
+    KEY_ALIASES.iter().find(|(alias, _)| *alias == name).map_or(name, |(_, key)| key)
+}
+
+fn combo(text: &str) -> Result<Vec<String>, String> {
+    let text: String = text.split_whitespace().collect();
+    let mut parts: Vec<&str> = text.split('+').collect();
+    if text != "+" && text.ends_with("++") {
+        parts.truncate(parts.len() - 2); // "cmd++" is cmd and "+"
+        parts.push("+");
+    }
+    if parts.iter().any(|p| p.is_empty()) {
+        return Err("empty key in combo".into());
+    }
+    Ok(parts.into_iter().map(str::to_lowercase).collect())
+}
+
+/// A decimal number as the brain reads it: rounded, halves to even.
+fn int(tok: Option<&&str>) -> Result<i64, String> {
+    let tok = tok.ok_or("missing number")?;
+    let (whole, fraction) = tok.strip_prefix('-').unwrap_or(tok).split_once('.').unwrap_or((tok.trim_start_matches('-'), "0"));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || !digits(fraction) {
+        return Err("not a number".into());
+    }
+    let v: f64 = tok.parse().map_err(|_| "not a number")?;
+    if !(i32::MIN as f64..=i32::MAX as f64).contains(&v) {
+        return Err("number out of range".into());
+    }
+    Ok(v.round_ties_even() as i64)
 }
 
 fn element_id(tok: &str) -> Option<Result<u32, String>> {
@@ -107,114 +157,145 @@ fn element_id(tok: &str) -> Option<Result<u32, String>> {
     })
 }
 
-/// Parse one double-quoted string with `\\ \" \n \t` escapes. Returns (text, rest).
-pub fn unquote(s: &str) -> Result<(String, &str), String> {
-    let s = s.trim_start();
-    let mut chars = s.char_indices();
-    if !matches!(chars.next(), Some((_, '"'))) {
-        return Err("expected a quoted string".into());
-    }
-    let mut out = String::new();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '"' => return Ok((out, &s[i + 1..])),
-            '\\' => match chars.next() {
-                Some((_, 'n')) => out.push('\n'),
-                Some((_, 't')) => out.push('\t'),
-                Some((_, c @ ('"' | '\\'))) => out.push(c),
-                _ => return Err("bad escape".into()),
-            },
-            c => out.push(c),
-        }
-    }
-    Err("unterminated string".into())
+fn quoted(s: &str) -> bool {
+    s.len() >= 2 && s.starts_with(['"', '\'']) && s.chars().next() == s.chars().last()
 }
 
+/// The text of a string argument, as the brain reads it: quotes around the
+/// whole argument are dropped and `\\ \" \' \n \t` unescaped; without quotes the
+/// argument is the text itself. A quote that never closes is an error.
+pub fn unquote(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    let mut chars = s.chars();
+    if let Some(q @ ('"' | '\'')) = chars.next() {
+        let mut closed = false;
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => _ = chars.next(),
+                c if c == q => {
+                    closed = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if !closed {
+            return Err("unterminated string".into());
+        }
+    }
+    if !quoted(s) {
+        return Ok(s.to_string());
+    }
+    let mut out = String::new();
+    let mut chars = s[1..s.len() - 1].chars();
+    while let Some(c) = chars.next() {
+        match (c, if c == '\\' { chars.next() } else { None }) {
+            ('\\', Some('n')) => out.push('\n'),
+            ('\\', Some('t')) => out.push('\t'),
+            ('\\', Some(e @ ('"' | '\'' | '\\'))) => out.push(e),
+            ('\\', Some(e)) => out.extend(['\\', e]),
+            _ => out.push(c),
+        }
+    }
+    Ok(out)
+}
+
+/// Parse one line. The brain sends each line as the model wrote it (only
+/// bullets, code marks and call parentheses are cleaned off), so this accepts
+/// what the brain's parser accepts and reads it the same way.
 pub fn parse(line: &str) -> Result<Line, String> {
     let line = line.trim();
-    let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-    let rest = rest.trim();
-    let mut toks = rest.split_whitespace();
-    let parsed = match verb {
-        "move" => Line::Move { x: int(toks.next())?, y: int(toks.next())? },
-        "click" => {
-            if let Some(n) = toks.clone().next().and_then(element_id) {
-                return Ok(Line::PressElement { n: n? });
+    let end = line.find(|c: char| !(c.is_ascii_alphabetic() || c == '_')).unwrap_or(line.len());
+    let written = line[..end].to_ascii_lowercase();
+    let mut rest = line[end..].trim();
+    let verb = match written.as_str() {
+        "doubleclick" | "double_click" | "dblclick" => "double",
+        "rightclick" | "right_click" => "click",
+        "mouse_move" | "hover" => "move",
+        "key" | "hotkey" | "keypress" => "press",
+        "sleep" => "wait",
+        "finish" => "done",
+        "write" => "type",
+        v => v,
+    };
+    let toks: Vec<&str> = rest.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).collect();
+    let num = |i: usize| int(toks.get(i));
+    if rest.starts_with('#') && matches!(verb, "press" | "click" | "type" | "focus") {
+        let digits = rest[1..].find(|c: char| !c.is_ascii_digit()).map_or(rest.len(), |i| i + 1);
+        let n = element_id(&rest[..digits]).ok_or("bad element id")??;
+        let tail = rest[digits..].trim();
+        if verb == "type" {
+            let tail = tail.strip_prefix(':').unwrap_or(tail).trim();
+            if !quoted(tail) {
+                return Err("type #N needs quoted text".into());
             }
-            let (x, y) = (int(toks.next())?, int(toks.next())?);
-            let mut button = Button::Left;
+            return check_text(Line::TypeElement { n, text: unquote(tail)? });
+        }
+        if !tail.is_empty() || written.starts_with("right") {
+            return Err("an element line takes no options".into());
+        }
+        return Ok(if verb == "focus" { Line::FocusElement { n } } else { Line::PressElement { n } });
+    }
+    Ok(match verb {
+        "move" => Line::Move { x: num(0)?, y: num(1)? },
+        "click" => {
+            let (x, y) = (num(0)?, num(1)?);
+            let mut button = if written.starts_with("right") { Button::Right } else { Button::Left };
             let mut count = 1;
-            for t in toks.by_ref() {
-                match t {
+            for t in &toks[2..] {
+                match t.to_ascii_lowercase().as_str() {
                     "left" => button = Button::Left,
                     "right" => button = Button::Right,
                     "middle" => button = Button::Middle,
-                    t if t.starts_with('x') => {
-                        count = t[1..].parse::<u32>().map_err(|_| "bad click count")?;
-                        if !(1..=3).contains(&count) {
-                            return Err("click count must be 1 to 3".into());
-                        }
-                    }
+                    "x1" => count = 1,
+                    "x2" => count = 2,
+                    "x3" => count = 3,
                     _ => return Err(format!("unknown click option {t}")),
                 }
             }
             Line::Click { x, y, button, count }
         }
-        "double" => Line::Double { x: int(toks.next())?, y: int(toks.next())? },
-        "drag" => Line::Drag { x1: int(toks.next())?, y1: int(toks.next())?, x2: int(toks.next())?, y2: int(toks.next())? },
-        "scroll" => Line::Scroll { x: int(toks.next())?, y: int(toks.next())?, dx: int(toks.next())?, dy: int(toks.next())? },
+        "double" => Line::Double { x: num(0)?, y: num(1)? },
+        "drag" => Line::Drag { x1: num(0)?, y1: num(1)?, x2: num(2)?, y2: num(3)? },
+        "scroll" => Line::Scroll { x: num(0)?, y: num(1)?, dx: num(2)?, dy: num(3)? },
         "type" => {
-            if let Some(first) = rest.split_whitespace().next()
-                && let Some(n) = element_id(first)
-            {
-                let (text, tail) = unquote(&rest[first.len()..])?;
-                if !tail.trim().is_empty() {
-                    return Err("text after the closing quote".into());
+            rest = rest.strip_prefix(':').unwrap_or(rest);
+            return check_text(Line::Type { text: unquote(rest)? });
+        }
+        "press" => Line::Press { keys: combo(if rest.contains('+') { rest } else { toks.first().ok_or("missing key")? })? },
+        "focus" => return Err("focus needs #N".into()),
+        "hold" | "release" => {
+            let key = toks.first().ok_or("missing key")?.to_lowercase();
+            match (verb, key.as_str()) {
+                ("hold", "mouse") => {
+                    let button = toks.get(1).map_or("left".into(), |b| b.to_ascii_lowercase());
+                    if !matches!(button.as_str(), "left" | "right" | "middle") {
+                        return Err(format!("unknown mouse button {button}"));
+                    }
+                    Line::Hold { key: format!("mouse_{button}") }
                 }
-                return check_len(Line::TypeElement { n: n?, text });
+                ("hold", _) => Line::Hold { key },
+                _ => Line::Release { key },
             }
-            let (text, tail) = unquote(rest)?;
-            if !tail.trim().is_empty() {
-                return Err("text after the closing quote".into());
-            }
-            return check_len(Line::Type { text });
         }
-        "press" => {
-            let combo = toks.next().ok_or("missing key")?;
-            if let Some(n) = element_id(combo) {
-                return Ok(Line::PressElement { n: n? });
-            }
-            let keys: Vec<String> = combo.split('+').map(|k| k.to_ascii_lowercase()).collect();
-            if keys.iter().any(String::is_empty) {
-                return Err("empty key in combo".into());
-            }
-            Line::Press { keys }
-        }
-        "focus" => match toks.next().and_then(element_id) {
-            Some(n) => Line::FocusElement { n: n? },
-            None => return Err("focus needs #N".into()),
-        },
-        "hold" => Line::Hold { key: toks.next().ok_or("missing key")?.to_ascii_lowercase() },
-        "release" => Line::Release { key: toks.next().ok_or("missing key")?.to_ascii_lowercase() },
         "wait" => {
-            let ms = int(toks.next())?;
+            let ms = num(0)?;
             if !(0..=MAX_WAIT_MS as i64).contains(&ms) {
                 return Err("wait out of range".into());
             }
-            return Ok(Line::Wait { ms: ms as u64 });
+            Line::Wait { ms: ms as u64 }
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => return Ok(Line::NoInput { verb: verb.into() }),
+        "inspect" | "say" | "done" | "note" | "task" | "point" | "ink" | "circle" | "arrow" | "highlight" | "clear" => {
+            Line::NoInput { verb: verb.into() }
+        }
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
-    };
-    if toks.next().is_some() {
-        return Err("too many arguments".into());
-    }
-    Ok(parsed)
+    })
 }
 
-fn check_len(line: Line) -> Result<Line, String> {
+fn check_text(line: Line) -> Result<Line, String> {
     match &line {
+        Line::Type { text } | Line::TypeElement { text, .. } if text.is_empty() => Err("type needs text".into()),
         Line::Type { text } | Line::TypeElement { text, .. } if text.chars().count() > MAX_TYPE_CHARS => {
             Err("text too long".into())
         }
@@ -241,6 +322,35 @@ mod tests {
     }
 
     #[test]
+    fn reads_loose_lines_as_the_brain_does() {
+        // The brain accepts these and sends them on as written.
+        let click = |x, y, button, count| Line::Click { x, y, button, count };
+        let press = |keys: &[&str]| Line::Press { keys: keys.iter().map(|k| k.to_string()).collect() };
+        let text = |t: &str| Line::Type { text: t.into() };
+        for (line, want) in [
+            ("click 10, 20", click(10, 20, Button::Left, 1)),
+            ("Click 10.5 11.5 Right X2", click(10, 12, Button::Right, 2)),
+            ("rightclick 10 20", click(10, 20, Button::Right, 1)),
+            ("double_click 1 2", Line::Double { x: 1, y: 2 }),
+            ("move 1 2 3", Line::Move { x: 1, y: 2 }),
+            ("press cmd + T", press(&["cmd", "t"])),
+            ("press Ctrl+Enter", press(&["ctrl", "enter"])),
+            ("press cmd++", press(&["cmd", "+"])),
+            ("type hello world", text("hello world")),
+            ("type: 'it\\'s'", text("it's")),
+            (r#"type "a" and "b""#, text(r#"a" and "b"#)),
+            (r#"type "C:\Users""#, text(r"C:\Users")),
+            ("hold mouse", Line::Hold { key: "mouse_left".into() }),
+            ("release mouse", Line::Release { key: "mouse".into() }),
+            ("release all", Line::Release { key: "all".into() }),
+            ("sleep 200", Line::Wait { ms: 200 }),
+            ("circle 10 10 5", Line::NoInput { verb: "circle".into() }),
+        ] {
+            assert_eq!(parse(line), Ok(want), "{line}");
+        }
+    }
+
+    #[test]
     fn rejects_malformed_lines() {
         for bad in [
             "",
@@ -248,15 +358,16 @@ mod tests {
             "click 1",
             "click 1 2 sideways",
             "click 1 2 x9",
-            "type hello",
-            r#"type "a" b"#,
             "press",
             "press a++b",
             "focus 3",
             "press #0",
             "wait 99999",
             "rm -rf /",
-            "move 1 2 3",
+            "hold mouse sideways",
+            r#"type "cut off"#,
+            r#"type """#,
+            "press #3 x",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
