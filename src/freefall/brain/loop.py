@@ -262,7 +262,6 @@ class Brain:
         self._user_acted = False  # guide coaching: the screen changed while waiting
         self._shown_t: float | None = None  # guide coaching: when this turn first showed a step
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
-        self._steers = 0  # times the user changed the task (steer)
         self._turn_wrote: set[str] = set()  # verbs this turn wrote, malformed lines included
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -292,7 +291,6 @@ class Brain:
         self.task = f"{self.task}\nWhile you were working the user added: {text.strip()}"
         self.feedback.append(steer.note(text))
         self._turn_acts = []  # the next batch answers the user, it is not a repeat
-        self._steers += 1
         self.interrupted.set()
         self._log("steer")
 
@@ -1109,24 +1107,14 @@ class Brain:
 
     async def _wait_for_user(self) -> float:
         """Coaching: wait until the screen changes (the user did the step),
-        or says something, then until it is still for a moment. Returns the seconds waited and
+        then until it is still for a moment. Returns the seconds waited and
         sets `_user_acted`."""
         t0 = self.clock.now()
         self._user_acted = False
         # Watch from when the step was shown, not from the end of the stream:
         # the user may already have done it while the turn was finishing.
         since = self._shown_t if self._shown_t is not None else t0
-        steers = self._steers
-        change = asyncio.ensure_future(self.ring.wait_change_after(since, self.cfg.coach_wait_s))
-        try:
-            while not change.done() and self._steers == steers:
-                await asyncio.wait({change}, timeout=0.1)
-        finally:
-            if not change.done():
-                change.cancel()
-        if self._steers != steers:
-            return self.clock.now() - t0
-        frame = change.result()
+        frame = await self.ring.wait_change_after(since, self.cfg.coach_wait_s)
         if frame is not None and not self.killswitch.stopped:
             self._user_acted = True
             # Let the app finish reacting (a menu opening, a page loading).
@@ -1280,7 +1268,6 @@ class Brain:
             turn += 1
             early = None
             hold = None
-            steers = self._steers  # more by the end of the turn: the user's words are still to be done
             threshold = self.cfg.early_done_threshold
             if (
                 self._turn_mutated
@@ -1308,7 +1295,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= threshold and self._steers == steers:
+                if p is not None and p >= threshold:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -1339,10 +1326,6 @@ class Brain:
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
-            if self._steers != steers:
-                self._done_summary = None  # done with the task as it was, not as it is now
-                await self._settle()
-                continue
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -1351,8 +1334,6 @@ class Brain:
                 if coaching and self._done_summary is None and turn < max_turns:
                     waited = await self._wait_for_user()
                     start += waited  # waiting for the user is not the model's time
-                    if self._steers != steers:
-                        continue  # they asked something instead of doing the step
                     if waited >= 0 and self._user_acted:
                         self.feedback.append(
                             "Coaching: the user did something; the screenshot shows the screen now. If the last "
@@ -1376,9 +1357,6 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
-                if self._steers != steers:
-                    self._done_summary = None  # the user added something while the result was checked
-                    continue
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
