@@ -137,6 +137,21 @@ def is_plain_yes(text):
     return is_yes(text) and set(plain_words(text)) <= YES_WORDS | SMALL_WORDS | {"ahead", "send"}
 
 
+CONFIRM = re.compile(
+    r"^\W*(?:(?:yes|yeah|yep|yup|sure|perfect|great|good|ok|okay|looks good|sounds good|that's (?:good|great|fine))\W+){0,2}"
+    r"(?:please\W+|just\W+)?(?:go ahead(?:\W+and)?\W*)?(?:(?:send|post|delete|submit) (?:it|that|this|them)\W*)?"
+    r"(?:now\W*|please\W*|then\W*)*$", re.I)
+
+
+def confirms(text):
+    """A clear, complete go-ahead for a step that counts down: "yes, send it",
+    "go ahead and post it". Nothing else may be in it. Not enough for a card
+    (`approves`): there the user was not told the step runs by itself."""
+    words = set(plain_words(text))
+    return "?" not in text and (approves(text) or (
+        CONFIRM.match(text.replace("’", "'")) is not None and bool(words & {"send", "post", "delete", "submit", "ahead"})))
+
+
 def approves(text):
     """A yes that may approve a send, a payment or a delete: stricter than
     `is_yes`. "Yes", "yes, go ahead" and "do it", not "okay", "right" or "yes?"."""
@@ -304,6 +319,10 @@ class Session:
         self.review_cancel = None
         self.judging = 0  # sentences being judged right now (hear)
         self.spoken_stops = 0  # "stop" heard: what was still being judged then never runs
+        # The client plays `say` lines aloud while the microphone is open, so
+        # they can come back through it. None of ours does (the app is silent
+        # in Live): one that does says so with the capability `live.speaks`.
+        self.speaks = True
         self.review_t = 0.0  # when that countdown began
         self.held_t: float | None = None  # when a sentence that may cancel it began (hear_partial)
         self.cmd_id: str | None = None  # the command being judged or run
@@ -538,6 +557,7 @@ class Session:
             d["id"]: d for d in displays if isinstance(d, dict) and type(d.get("id")) is int
         }
         self.capabilities = {c for c in data.get("capabilities", []) if isinstance(c, str)}
+        self.speaks = "live.speaks" in self.capabilities
         target = data.get("target_app")
         if target is not None and not (isinstance(target, str) and len(target) <= 256 and target.isprintable()):
             raise ValueError("invalid target_app")
@@ -1490,7 +1510,7 @@ class Session:
         if d is not None and (when := d.when()) is not None and not d.expired():
             d.reschedule(when + seconds)
 
-    async def steer_job(self, text, *, always=False):
+    async def steer_job(self, text, *, always=False, question=False):
         """A request while the planner works. One that reads as a change to
         the task ("no, the second one", "also cc Maria") goes to the running
         planner, which keeps its context, as Skydive does. `always`: typed or
@@ -1509,10 +1529,10 @@ class Session:
         counting = cancel is not None and not cancel.done()
         steers = hasattr(b, "steer") and (counting or b is not self.early_brain)
         if cancel is not None and counting:  # "Sending in 3 seconds"
-            if is_plain_yes(request) and "?" not in request:
+            if (is_plain_yes(request) or confirms(request)) and "?" not in request:
                 # A clear yes sends at once, but not one typed before the
                 # line could be read; "okay" lets the countdown run on.
-                if approves(request) and self.clock.now() - self.review_t >= self.CARD_READ_S:
+                if confirms(request) and self.clock.now() - self.review_t >= self.CARD_READ_S:
                     cancel.set_result(True)
                 return True
             if is_no(request) or (always and not steers):
@@ -1522,8 +1542,9 @@ class Session:
             return False  # no planner, or it still waits for the end of its own sentence
         if not (always or steer.is_steer(request)):
             return False
-        withdrew = self.withdraw()
-        b.steer(request)
+        # A question changes nothing: a card that waits stays up.
+        withdrew = not question and self.withdraw()
+        b.steer(request, question=True) if question else b.steer(request)
         if withdrew:
             await self.emit("say", text="Okay, I'll change that.")
         if self.mode == "guide" and getattr(self.cfg, "notes_stay", True):
@@ -1942,7 +1963,7 @@ class Session:
         read-back or announcement coming back through the microphone). None of
         its lines begin with its name: that is the user talking to it."""
         heard = set(addressee_words(text))
-        if not heard or LEADING_WAKE.match(text):
+        if not self.speaks or not heard or LEADING_WAKE.match(text):
             return False
         now = self.clock.now()
         for t, said in self.said:
@@ -2106,9 +2127,16 @@ class Session:
             return {"ok": True, "heard": "answer"}
         cancel = self.review_cancel
         said = strip_wake(text)
+        # "Yes, send it to Paulo" begins like a yes and is a change.
+        plain_yes = is_plain_yes(said) or confirms(said)
+        if self.counting() and confirms(said) and not self.echo_of_said(text):
+            # "Yes, send it": Freefall just asked, so no name is needed.
+            await self.steer_job(said, always=True)
+            live_log.info("live heard a sentence: addressed=yes why=review-yes")
+            return {"ok": True, "heard": "answer"}
         if cancel is not None and not cancel.done() and not (busy and short and self.STOP_WORDS & words) and (
                 (short and objects(text)) or ((objects(text) or steer.is_steer(said) or (
-                    WAKE.search(text) and not name_only(text) and not is_yes(said))) and not self.echo_of_said(text))):
+                    WAKE.search(text) and not name_only(text) and not plain_yes)) and not self.echo_of_said(text))):
             # "wait", "hold on", "no", "don't": the step about to send or
             # delete is dropped and the task goes on. "Wait, change it to Tim"
             # (no name needed: Freefall just spoke) also reaches the planner.
@@ -2119,7 +2147,7 @@ class Session:
             steered = cancel.result() is None
             live_log.info("live heard a sentence: addressed=yes why=%s", "review-steer" if steered else "review-cancel")
             return {"ok": True, "heard": "steer" if steered else "cancel"}
-        if self.counting() and not (busy and short and self.STOP_WORDS & words) and not is_yes(said) and (
+        if self.counting() and not (busy and short and self.STOP_WORDS & words) and not plain_yes and (
                 held or not (addressee_rule(text) or self.echo_of_said(text))):
             # Anything else said over the countdown ("never mind", "wrong
             # person", "one second"), whoever it was for: do not send. Only a
@@ -2127,7 +2155,10 @@ class Session:
             # next send then asks on a card.
             self.hold()
             live_log.info("live heard a sentence: addressed=no why=review-unsure")
-            return {"ok": True, "heard": "cancel"}
+            # "Make it sound more human" is also the next instruction.
+            recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
+            r = await self.hear_correction(text, recent) if busy and not self.echo_of_said(text) else {"heard": "busy"}
+            return {"ok": True, "heard": "cancel"} if r["heard"] == "busy" else r
         # "Turn Live off" needs no name: nobody says that to anyone else. The
         # reminder's own words go on after it. "Stop listening" does.
         off = bool(LIVE_OFF.match(strip_wake(text))) and ("stop" not in words or LEADING_WAKE.match(text) is not None)
@@ -2257,30 +2288,37 @@ class Session:
         await self.emit("say", text=f"Left unfinished: {title + '.' if len(title) <= 60 else title[:59].rstrip() + '…'}")
 
     async def hear_correction(self, text, recent):
-        """Hands free, a sentence without the name while a task runs. Only one
-        that reads as a change to a planned task ("no, the second one") is
-        judged, and only a clear yes from the model steers that task: no
-        judge, no answer or a doubt drops it, as room talk. It never starts
-        or ends a task."""
+        """Hands free, a sentence without the name while a task runs. The
+        judge says whether it changes the task ("the second one"), asks
+        something about it, ends it, or was not for Freefall. No judge, no
+        answer or a doubt drops it, as room talk. It never starts a task."""
         job = self.job
         b = self.job_brain
-        verdict = Verdict(False, "busy")
-        if b is not None and hasattr(b, "steer") and b is not self.early_brain and steer.is_steer(text):
+        kind, verdict = "no", Verdict(False, "busy")
+        if b is not None and hasattr(b, "steer") and b is not self.early_brain:
             task = self.tasks.get(self.current) if self.current else None
             last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
-            verdict = await self.judge().judge(text, last_said=last_said, busy=True, recent=recent,
-                                               task=getattr(task, "title", "") or "")
+            kind, verdict = await self.judge().route(
+                text, task=getattr(b, "task", "") or getattr(task, "title", "") or "", last_said=last_said, recent=recent)
             if self.telemetry:
                 self.telemetry.event("live_heard", addressed=verdict.addressed, why=verdict.why, ms=round(verdict.ms, 1))
         # The task may have ended, or another begun, while the judge thought.
-        meant = verdict.addressed and verdict.why == "model" and self.job is job and self.job_brain is b
-        if not (meant and await self.steer_job(text)):
+        if self.job is not job or self.job_brain is not b:
+            kind = "no"
+        if kind == "stop":
+            live_log.info("live heard a sentence: addressed=yes why=stop judge_ms=%.0f", verdict.ms)
+            self.withdraw()
+            await self.hush()
+            await self.stop()
+            return {"ok": True, "heard": "stop"}
+        if kind == "no" or not await self.steer_job(text, always=True, question=kind == "question"):
             live_log.info("live heard a sentence: addressed=no why=busy judge=%s", verdict.why)
             return {"ok": True, "heard": "busy"}
-        live_log.info("live heard a sentence: addressed=yes why=correction judge_ms=%.0f", verdict.ms)
+        live_log.info("live heard a sentence: addressed=yes why=%s judge_ms=%.0f",
+                      "side-question" if kind == "question" else "correction", verdict.ms)
         await self.hush()
         await self.emit("live.activity", who="user", active=False, addressed=True)
-        return {"ok": True, "heard": "steer"}
+        return {"ok": True, "heard": "question" if kind == "question" else "steer"}
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when

@@ -159,28 +159,30 @@ class WireGate(SafetyGate):
             return f'. Freefall read (check the page): "{line[:2 * self.COST_CHARS]}"'
         return ""
 
+    CARD_S = 180  # an approval card waits this long; unanswered, the step does not run
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
         t0 = s.clock.now()
-        s.extend_deadline(60)  # reading the card is not the task's time
+        s.extend_deadline(self.CARD_S)  # reading the card is not the task's time
         s.card = key  # a typed or spoken answer finds it here (Session.answer_card)
         try:
             approved = await s.request(
                 key,
                 "confirm.request",
-                60,
+                self.CARD_S,
                 confirm_id=key,
                 cmd_id=s.cmd_id,
                 summary=self.summary(cmd) + self.cost_said(cmd),
                 app=self.target_name(),
                 kinds=self.kinds(cmd),
-                countdown_s=60,
+                countdown_s=self.CARD_S,
             )
         finally:
             s.card = None
-            s.extend_deadline(-60)
+            s.extend_deadline(-self.CARD_S)
             waited = s.clock.now() - t0
             if hasattr(s.job_brain, "pause_waited"):
                 s.job_brain.pause_waited(waited)

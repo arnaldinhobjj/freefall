@@ -61,7 +61,7 @@ class RunningBrain:
     def __init__(self):
         self.steered = []
 
-    def steer(self, text):
+    def steer(self, text, question=False):
         self.steered.append(text)
 
 
