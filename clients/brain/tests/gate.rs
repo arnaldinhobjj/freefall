@@ -344,3 +344,10 @@ fn basic_as_a_word_is_not_a_credential() {
         format!("Authorization: Basic {MARK}")
     );
 }
+
+#[test]
+fn single_quoted_authorization_is_scrubbed() {
+    use freefall_brain_core::redact::{MARK, redact_with};
+    let text = format!("'Authorization': 'Basic {}{}'", "abc", "defgh");
+    assert_eq!(redact_with(&text, &[], &[]), format!("'Authorization': 'Basic {MARK}'"));
+}

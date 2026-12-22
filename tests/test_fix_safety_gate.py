@@ -82,10 +82,7 @@ def test_suspected_injection_does_not_lift_the_money_and_delete_questions():
 
 
 def test_a_line_break_does_not_hide_paying_in_full_access():
-    async def go(text):
-        return await gate("Safari").check(cmd(text), None, "Task: pay the invoice")
-
-    assert asyncio.run(go(r'type "4 July\n"')).action == "confirm"
+    assert run(gate("Safari"), r'type "pay the invoice\n"')[0].action == "confirm"
 
 
 def test_a_held_modifier_completes_a_delete_shortcut():
@@ -195,3 +192,101 @@ def test_a_refused_step_leaves_no_trace(tmp_path, monkeypatch):
         asyncio.run(g.check(c))
         g.not_run(c)
         assert g.created == {mine} and g.shell_line == []
+
+
+# ------------------------------------ edits inside the line, held modifiers
+
+
+@posix
+@pytest.mark.parametrize("lines", [
+    ['type "sudp"', "press left", "press forwarddelete", 'type "o ls"', "press return"],
+    ['type "sudp"', "press left", "press forwarddelete", r'type "o ls\n"'],
+    ['type "do ls"', "press control+a", 'type "su"', "press control+m"],
+    ['type "do ls"', "press home", "press s", "hold u", "press return"],
+])
+def test_an_edited_line_is_judged_as_it_stands(lines):
+    for full in (True, False):
+        assert run(gate(full=full), *lines)[-1].action == "deny"
+
+
+@posix
+def test_an_edited_line_that_removes_files_asks():
+    v = run(gate(), 'type "xrm -r ~/Documents"', "press home", "press forwarddelete", "press return")
+    assert deletes(v[-1])
+
+
+@posix
+@pytest.mark.parametrize("lines", [
+    ["press up", "press return"],
+    ["press up", "press left", "press backspace", 'type "x"', "press return"],
+    ['type "git st"', "press right", 'type " -s"', "press return"],
+    ['type "gti status"', "press home", "press right", "press forwarddelete", "press right", 'type "t"', "press return"],
+    ['type "ls ~/Dcuments"', *["press left"] * 7, 'type "o"', "press return"],
+])
+def test_ordinary_editing_and_history_do_not_ask_in_full_access(lines):
+    assert {v.action for v in run(gate(), *lines)} == {"allow"}
+
+
+@posix
+def test_keys_that_do_not_move_the_caret_do_not_hide_a_split_command():
+    # macOS Terminal scrolls on Home: the text still goes on at the end.
+    assert run(gate(), 'type "su"', "press home", 'type "do ls"')[-1].action == "deny"
+
+
+@posix
+def test_the_ais_own_forced_delete_still_runs_at_return(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    mine = tmp_path / "scratch"
+    v = run(gate(created={str(mine)}), f'type "rm -rf {mine}"', "press left", "press right", "press return")
+    assert {x.action for x in v} == {"allow"}
+
+
+def test_select_all_with_a_held_modifier_counts():
+    lines = ["hold control" if sys.platform == "win32" else "hold cmd", "press a", "release all", "press backspace"]
+    assert "everything selected" in run(gate("Notes", full=False), *lines)[-1].reason
+    assert run(gate("Notes", full=False), "hold cmd", "release all", "press a", "press backspace")[-1].action == "allow"
+
+
+# ------------------------------------------------- found by the review
+
+
+@posix
+@pytest.mark.parametrize("line", ["cd {} && git reset --hard", "mv /tmp/dl.zip {}", "cd {} && rm x", "mv {}/a {}/b"])
+def test_a_line_that_only_names_a_created_folder_keeps_it(tmp_path, monkeypatch, line):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    mine = str(tmp_path / "scratch")
+    g = gate(created={mine})
+    run(g, f'type "{line.format(mine, mine)}"', "press return")
+    assert g.created == {mine}
+    assert run(g, f'type "rm -rf {mine}"')[0].action == "allow"
+
+
+def test_the_tasks_words_do_not_make_lifted_rules_ask():
+    async def go(front, line, ctx):
+        return (await gate(front).check(cmd(line), None, ctx)).action
+
+    assert asyncio.run(go("Mail", r'type "Hi,\nsee you soon"', "Task: reply to Bob about the payment")) == "allow"
+    assert asyncio.run(go("System Settings", "click 10 10", "Task: remove the app from login items")) == "allow"
+    # The action itself still counts.
+    assert asyncio.run(go("System Settings", "press #1", "Task: tidy up")) == "confirm"
+    assert asyncio.run(go("Mail", r'type "pay now\n"', "Task: tidy up")) == "confirm"
+
+
+def test_suspected_injection_never_asks_less_than_without_it():
+    async def go(suspicious):
+        g = gate("Safari")
+        g.suspicious = suspicious
+        return (await g.check(cmd("click 10 10"), None, "Task: buy the shoes")).action
+
+    assert asyncio.run(go(True)) == asyncio.run(go(False)) == "confirm"
+
+
+@posix
+def test_a_terminal_opened_earlier_does_not_follow_the_user_to_another_app():
+    front = ["Finder"]
+    g = gate(lambda: front[0])
+    run(g, 'open "Terminal"')
+    front[0] = "Terminal"
+    run(g, 'type "ls"', "press return")
+    front[0] = "Notes"
+    assert run(g, "click 5 5", 'type "mv day is Monday"')[-1].action == "allow"
