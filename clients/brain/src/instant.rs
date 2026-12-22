@@ -75,17 +75,18 @@ static ROLE_WORD: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\s+(button|link|tab|checkbox|check\s+box|menu\s+item|menu|item|icon|field|switch|toggle)$"));
 static NAME_ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the|a|an)\s+"));
 static NAME_PUNCT: LazyLock<Regex> = LazyLock::new(|| re(r"[,;!?\n]"));
+/// Roles as the Mac app sends them (AX...) and as the Windows and Linux clients do.
 pub const ROLE_HINTS: &[(&str, &[&str])] = &[
-    ("button", &["AXButton", "AXMenuButton", "AXPopUpButton"]),
-    ("link", &["AXLink"]),
-    ("tab", &["AXTab", "AXRadioButton"]),
-    ("checkbox", &["AXCheckBox"]),
-    ("check box", &["AXCheckBox"]),
-    ("switch", &["AXCheckBox"]),
-    ("toggle", &["AXCheckBox"]),
-    ("menu item", &["AXMenuItem"]),
-    ("menu", &["AXMenuButton", "AXPopUpButton", "AXMenuItem"]),
-    ("field", &["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]),
+    ("button", &["AXButton", "AXMenuButton", "AXPopUpButton", "button"]),
+    ("link", &["AXLink", "link"]),
+    ("tab", &["AXTab", "AXRadioButton", "tab"]),
+    ("checkbox", &["AXCheckBox", "checkbox"]),
+    ("check box", &["AXCheckBox", "checkbox"]),
+    ("switch", &["AXCheckBox", "checkbox"]),
+    ("toggle", &["AXCheckBox", "checkbox"]),
+    ("menu item", &["AXMenuItem", "menuitem"]),
+    ("menu", &["AXMenuButton", "AXPopUpButton", "AXMenuItem", "menuitem"]),
+    ("field", &["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"]),
 ];
 pub const MAX_NAME_WORDS: usize = 6;
 static REPEAT: LazyLock<Regex> = LazyLock::new(|| {
@@ -520,6 +521,17 @@ mod tests {
         assert_eq!(hit("click …", "AXButton"), None);
         assert_eq!(hit("click \":\"", "AXButton"), None);
         assert_eq!(hit("click Save", "AXButton"), Some(2));
+    }
+
+    #[test]
+    fn windows_and_linux_roles_are_controls() {
+        assert_eq!(hit("click Save", "button"), Some(2));
+        assert_eq!(hit("click the Save field", "field"), Some(2));
+        assert_eq!(hit("click the Save menu item", "menuitem"), Some(2));
+        let t = serde_json::json!({"table": "t", "frame_seq": 1, "frame": [100, 100], "elements": [
+            {"n": 1, "role": "field", "x": 5, "y": 5, "w": 40, "h": 20},
+            {"n": 2, "role": "group", "x": 5, "y": 5, "w": 40, "h": 20}]});
+        assert_eq!(crate::elements::parse_table(&t).unwrap().len(), 1);
     }
 
     #[test]

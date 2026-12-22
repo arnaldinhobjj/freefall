@@ -62,11 +62,13 @@ _NAMED = re.compile(r"^(?:click|press|tap|hit)\s+(?:on\s+)?(.+)$", re.I)
 # A role word after the name: "click the Save button".
 _ROLE_WORD = re.compile(
     r"\s+(button|link|tab|checkbox|check\s+box|menu\s+item|menu|item|icon|field|switch|toggle)$", re.I)
+# Roles as the Mac app sends them (AX...) and as the Windows and Linux clients do.
 ROLE_HINTS = {
-    "button": {"AXButton", "AXMenuButton", "AXPopUpButton"}, "link": {"AXLink"}, "tab": {"AXTab", "AXRadioButton"},
-    "checkbox": {"AXCheckBox"}, "check box": {"AXCheckBox"}, "switch": {"AXCheckBox"}, "toggle": {"AXCheckBox"},
-    "menu item": {"AXMenuItem"}, "menu": {"AXMenuButton", "AXPopUpButton", "AXMenuItem"},
-    "field": {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"},
+    "button": {"AXButton", "AXMenuButton", "AXPopUpButton", "button"}, "link": {"AXLink", "link"},
+    "tab": {"AXTab", "AXRadioButton", "tab"}, "checkbox": {"AXCheckBox", "checkbox"},
+    "check box": {"AXCheckBox", "checkbox"}, "switch": {"AXCheckBox", "checkbox"}, "toggle": {"AXCheckBox", "checkbox"},
+    "menu item": {"AXMenuItem", "menuitem"}, "menu": {"AXMenuButton", "AXPopUpButton", "AXMenuItem", "menuitem"},
+    "field": {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"},
 }
 MAX_NAME_WORDS = 6
 # By opening quote: another quoted part inside the text ('don't stop' is one text).
