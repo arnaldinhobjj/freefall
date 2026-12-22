@@ -81,6 +81,10 @@ impl fmt::Display for PlannedEvent {
 
 /// Screenshot pixels per wheel line (`SCROLL_PX_PER_LINE` in `act/events.py`).
 const SCROLL_PX_PER_LINE: f64 = 40.0;
+/// How a drag moves: apps drop a drag that jumps to its end at once.
+const DRAG_STEPS: u32 = 8;
+const DRAG_HOLD_MS: u64 = 50;
+const DRAG_STEP_MS: u64 = 12;
 
 /// The model's scroll distance (pixels, positive = down or right) in wheel
 /// lines: at least one line for any distance, halves to even like Python.
@@ -120,7 +124,16 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         Line::Click { x, y, button, count } => std::iter::once(at(*x, *y)?).chain(click(*button, *count)).collect(),
         Line::Double { x, y } => std::iter::once(at(*x, *y)?).chain(click(Button::Left, 2)).collect(),
         Line::Drag { x1, y1, x2, y2 } => {
-            vec![at(*x1, *y1)?, MouseDown { button: Button::Left }, at(*x2, *y2)?, MouseUp { button: Button::Left }]
+            let (ax, ay) = map.to_global(*x1, *y1)?;
+            let (bx, by) = map.to_global(*x2, *y2)?;
+            let mut evs = vec![MouseMove { x: ax, y: ay }, MouseDown { button: Button::Left }, Sleep { ms: DRAG_HOLD_MS }];
+            for i in 1..=DRAG_STEPS {
+                let t = i as f64 / DRAG_STEPS as f64;
+                evs.push(MouseMove { x: ax + (bx - ax) * t, y: ay + (by - ay) * t });
+                evs.push(Sleep { ms: DRAG_STEP_MS });
+            }
+            evs.push(MouseUp { button: Button::Left });
+            evs
         }
         Line::Scroll { x, y, dx, dy } => vec![at(*x, *y)?, Scroll { dx: wheel_lines(*dx), dy: wheel_lines(*dy) }],
         Line::Type { text } => vec![Unicode { text: text.clone() }],
@@ -218,5 +231,14 @@ mod tests {
                 "key_up shift"
             ]
         );
+    }
+
+    #[test]
+    fn a_drag_moves_in_steps_with_the_button_down() {
+        let d = shown("drag 0 0 160 80");
+        assert_eq!(d[..3], ["mouse_move 100.2 50.2", "mouse_down left", "sleep 50"]);
+        assert_eq!(d[3..5], ["mouse_move 110.2 55.2", "sleep 12"]);
+        assert_eq!(d[d.len() - 3..], ["mouse_move 180.2 90.2", "sleep 12", "mouse_up left"]);
+        assert_eq!(d.iter().filter(|e| e.starts_with("mouse_move")).count(), 9);
     }
 }
