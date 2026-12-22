@@ -202,6 +202,8 @@ final class FakeSink: PCMSink {
         let screen = CGRect(x: 1000, y: 0, width: 500, height: 400)
         let r = BuddyModel.closeRect(for: CGRect(x: 1000, y: 0, width: 50, height: 50), on: screen)
         #expect(screen.contains(r))
+        let corner = CGRect(x: 1000, y: 0, width: 16, height: 16)  // a button in the screen's corner
+        #expect(!BuddyModel.closeRect(for: corner, on: screen).contains(CGPoint(x: 1008, y: 8)))
         let b = BuddyModel()
         b.draw(.init(shape: "callout", rect: CGRect(x: 1100, y: 100, width: 1, height: 1), color: .blue,
                      until: BuddyModel.now + 3600, text: "Type here", closable: true))
@@ -212,6 +214,47 @@ final class FakeSink: PCMSink {
         #expect(b.inkClose?.id == b.ink[0].id)
         b.clearInk()
         #expect(b.inkBox.isEmpty && b.inkClose == nil)
+    }
+
+    @Test func theXSkipsHiddenMarksAndPrefersTheSmallest() {
+        let b = BuddyModel()
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), until = BuddyModel.now + 3600
+        let small = CGRect(x: 300, y: 300, width: 40, height: 40), p = CGPoint(x: 320, y: 320)
+        b.draw(.init(shape: "highlight", rect: small, color: .blue, until: until, clip: [], closable: true))
+        b.hoverInk(pointer: p, on: screen)
+        #expect(b.inkClose == nil)  // clipped away: nothing to see, nothing to close
+        b.draw(.init(shape: "highlight", rect: small, color: .blue, until: until, closable: true))
+        b.draw(.init(shape: "path", rect: CGRect(x: 100, y: 100, width: 600, height: 600), color: .blue, until: until, closable: true))
+        b.hoverInk(pointer: p, on: screen)
+        #expect(b.inkClose?.id == b.ink[1].id)
+    }
+
+    @MainActor @Test func aScrollFadesTheMarkAndItsLabelButNotAPanel() {
+        let o = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: o)
+        let until = BuddyModel.now + 3600, group = UUID(), at = CGRect(x: 100, y: 100, width: 40, height: 20)
+        for shape in ["label", "highlight"] {
+            o.model.draw(.init(shape: shape, rect: at, color: .blue, until: until, text: "Here", closable: true, group: group))
+        }
+        o.model.draw(.init(shape: "panel", rect: at, color: .blue, until: until, text: "Steps", side: "left", closable: true))
+        #expect(o.model.ink[2].place == nil)
+        // One of the two is enough: they were drawn together.
+        s.markWatch.drawn(o.model.ink[1].id, x: 120, y: 110, windows: [.init(id: 1, x: 0, y: 0, w: 500, h: 400)], now: s.clock.now())
+        s.marksScrolled(at: CGPoint(x: 300, y: 300), dx: 0, dy: -60, ours: false)
+        #expect(o.model.ink[0].until < until && o.model.ink[1].until < until && o.model.ink[2].until == until)
+        #expect(!o.model.ink[0].closable && o.model.ink[2].closable)
+    }
+
+    @Test func markWindowsLeavesOutMenusInvisibleAndClickThroughWindows() {
+        func row(_ id: Int, pid: Int32, layer: Int = 0, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowNumber as String: NSNumber(value: id), kCGWindowOwnerPID as String: NSNumber(value: pid),
+             kCGWindowLayer as String: NSNumber(value: layer), kCGWindowAlpha as String: NSNumber(value: alpha),
+             kCGWindowBounds as String: ["X": CGFloat(1), "Y": CGFloat(2), "Width": CGFloat(300), "Height": CGFloat(200)]]
+        }
+        let rows = [row(1, pid: 7, layer: 1000), row(2, pid: 7, layer: 27), row(3, pid: 8, layer: 101), row(4, pid: 8, alpha: 0), row(5, pid: 8)]
+        let got = MarkWindows.list(rows, own: 7, clickThrough: [1])
+        #expect(got.map(\.id) == [2, 5] && got.map(\.own) == [true, false])
+        #expect(got[1] == MarkWatch.Window(id: 5, x: 1, y: 2, w: 300, h: 200))
     }
 
     @Test func aPanelReplacesTheOneOnItsSideAndAStrokeKeepsItsEnds() {
