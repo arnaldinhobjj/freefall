@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -329,6 +330,7 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         expected, ok = "an integer", isinstance(value, int) and not isinstance(value, bool)
     elif isinstance(current, float):
         expected, ok = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
+        ok = ok and not math.isnan(value)
         if ok:
             value = float(value)
     elif isinstance(current, str):
@@ -400,18 +402,46 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, 
 
 def _coerce(current: Any, raw: str) -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        word = raw.strip().lower()
+        if word in {"1", "true", "yes", "on"}:
+            return True
+        if word in {"0", "false", "no", "off"}:
+            return False
+        # Never guess: "ture" read as off would turn the confirmations off.
+        raise ValueError("must be 1/true/yes/on or 0/false/no/off")
     if isinstance(current, int):
-        return int(raw)
+        try:
+            return int(raw)
+        except ValueError:
+            raise ValueError("must be a whole number") from None
     if isinstance(current, float):
-        return float(raw)
+        try:
+            value = float(raw)
+        except ValueError:
+            value = math.nan
+        if math.isnan(value):  # compares false with everything, so a nan threshold never asks
+            raise ValueError("must be a number")
+        return value
     if isinstance(current, list):
-        return [p for p in raw.split(",") if p]
+        return [p.strip() for p in raw.split(",") if p.strip()]
     return raw
 
 
+def _set_from_env(cfg: Config, name: str, env: str, explicit: set[str]) -> None:
+    """Set `name` from env var `env` when it is set. An empty value counts as
+    unset, except for text settings and lists, where it means "none"."""
+    raw, current = os.environ.get(env), getattr(cfg, name)
+    if raw is None or isinstance(current, dict) or (isinstance(current, (int, float)) and not raw.strip()):
+        return
+    try:
+        setattr(cfg, name, _coerce(current, raw))
+    except ValueError as exc:
+        raise ConfigError(f"{env} {exc}, got {raw!r}") from None
+    explicit.add(name)
+
+
 class ConfigError(ValueError):
-    """A config file could not be opened or parsed."""
+    """A config file or FREEFALL_* variable could not be read or parsed."""
 
 
 def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
@@ -466,14 +496,10 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
-        raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
-        if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
-            explicit.add(f.name)
+        _set_from_env(cfg, f.name, f"FREEFALL_{f.name.upper()}", explicit)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
-            explicit.add(name)
+            _set_from_env(cfg, name, env, explicit)
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None}, explicit)
     cfg = apply_latency(cfg, explicit)
