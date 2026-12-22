@@ -54,6 +54,7 @@ async def start_restyle(s):
 
 
 async def start_mcp_act(s):
+    s.local = False  # a connected app, not the capture on this machine
     s.fresh = forever
     s.acting = asyncio.create_task(s.call("act", lines=["wait 1"]))
     await asyncio.sleep(0)

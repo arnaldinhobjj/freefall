@@ -100,6 +100,21 @@ class Hub:
             self.sessions.discard(s)
             await s.close()
 
+    async def while_connected(self, reader, call):
+        """Run `call` until it ends or its caller hangs up: an agent whose act
+        was cancelled, or that quit, must not go on clicking."""
+        work = asyncio.create_task(call)
+        gone = asyncio.create_task(reader.read())  # returns at end of file
+        try:
+            await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if not work.done():
+                raise ValueError("the caller disconnected")
+            return work.result()
+        finally:
+            for task in (work, gone):
+                task.cancel()
+            await asyncio.gather(work, gone, return_exceptions=True)
+
     async def control(self, reader, writer, *, token=None):
         try:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
@@ -115,7 +130,8 @@ class Hub:
             else:
                 s = next(iter(self.sessions))
                 await s.agent_notice(req)
-                result = {"value": await s.call(**req)}
+                call = s.call(**req)
+                result = {"value": await (self.while_connected(reader, call) if req.get("op") == "act" else call)}
         except ValueError as exc:
             result = {"error": str(exc)}
         except Exception:
