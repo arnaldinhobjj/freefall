@@ -312,6 +312,9 @@ pub const OPENROUTER_SORTS: &[&str] = &["latency", "throughput", "price"];
 /// prompts; anything else = any host.
 pub const OPENROUTER_PRIVACY: &[&str] = &["zdr", "deny"];
 
+const NO_HOST_HINT: &str = " (no host for this model meets openrouter_privacy = 'zdr': pick another model, or set \
+     openrouter_privacy = \"deny\" or \"\" in ~/.config/freefall/config.toml)";
+
 /// OpenRouter: Chat Completions plus no reasoning tokens and usage in the
 /// stream, with hosts tried fastest first (`openrouter_sort = "latency"`) and
 /// only zero-retention hosts (`openrouter_privacy = "zdr"`).
@@ -1058,6 +1061,9 @@ enum Kind {
 
 /// One HTTP model behind a vendor's API.
 pub struct HttpProvider {
+    /// OpenRouter: the same id on every request of a brain session, so its
+    /// requests stay on the host whose prompt cache is warm.
+    pub session_id: Option<String>,
     kind: Kind,
     vendor: String,
     pub model: String,
@@ -1105,6 +1111,7 @@ pub fn get_provider(spec: &str, config: &ProviderConfig, http: Http) -> Result<H
                 key: config.api_key(key_vendor),
                 base_url: config.base_url(url_vendor)?,
                 space,
+                session_id: None,
                 thinking: None,
                 timing: StreamTiming::default(),
                 http: http.clone(),
@@ -1182,7 +1189,11 @@ impl HttpProvider {
                 openai_compatible_payload(&self.model, messages, images, max_tokens),
             ),
             Kind::OpenRouter => {
-                (format!("{}/chat/completions", self.base_url), openrouter_payload(&self.model, messages, images, max_tokens))
+                let mut p = openrouter_payload(&self.model, messages, images, max_tokens);
+                if let Some(id) = self.session_id.as_deref().filter(|s| !s.is_empty()) {
+                    p["session_id"] = json!(take(id, 256));
+                }
+                (format!("{}/chat/completions", self.base_url), p)
             }
             Kind::Anthropic => {
                 (format!("{}/messages", self.base_url), anthropic_payload(&self.model, messages, images, max_tokens))
@@ -1306,6 +1317,10 @@ impl Provider for HttpProvider {
                 // Some Gemini models reject a thinking setting with HTTP 400: drop it once and retry.
                 Err(e) if self.kind == Kind::Gemini && self.thinking.is_some() && !yielded && e.0.contains("HTTP 400") => {
                     self.thinking = None;
+                }
+                // No host serves this model with zero retention: say which setting does that.
+                Err(e) if self.kind == Kind::OpenRouter && (e.0.contains("404") || e.0.contains("No endpoints")) => {
+                    return Err(ProviderError(e.0 + NO_HOST_HINT));
                 }
                 other => return other,
             }

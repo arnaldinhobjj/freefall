@@ -662,6 +662,29 @@ fn an_empty_configured_base_url_is_not_the_default() {
     assert_eq!(ProviderConfig::default().base_url("ollama").unwrap(), "http://localhost:11434/v1");
 }
 
+/// The session matches on `openrouter_privacy` in the error to tell the user
+/// what to change.
+#[test]
+fn openrouter_says_when_no_host_meets_the_privacy_setting() {
+    let hint = "no host for this model meets openrouter_privacy = 'zdr'";
+    let body = "{\"error\":{\"message\":\"No endpoints found matching your data policy\",\"code\":404}}";
+    let reply = format!("HTTP/1.1 404 X\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    let (port, _rx) = serve_raw(vec![Some(reply)]);
+    let err = run(&mut provider_at("openrouter:m", "openrouter", port, Http::default())).1.unwrap();
+    assert!(err.starts_with("HTTP 404 from 127.0.0.1") && err.contains(hint), "{err}");
+    let (port, _rx) = serve_raw(vec![Some("HTTP/1.1 500 X\r\ncontent-length: 0\r\n\r\n".into())]);
+    let err = run(&mut provider_at("openrouter:m", "openrouter", port, Http::default())).1.unwrap();
+    assert!(!err.contains("openrouter_privacy"), "{err}");
+}
+
+#[test]
+fn openrouter_requests_carry_the_session_id() {
+    let mut p = provider_at("openrouter:m", "openrouter", 9, Http::default());
+    assert_eq!(p.request(&[], &[], 5).1.get("session_id"), None);
+    p.session_id = Some("é".repeat(300));
+    assert_eq!(p.request(&[], &[], 5).1["session_id"], json!("é".repeat(256)));
+}
+
 /// `set_key_env` makes Python scrub the value of a key env var whatever its
 /// name is.
 #[test]
