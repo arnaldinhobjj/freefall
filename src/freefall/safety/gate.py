@@ -60,6 +60,7 @@ from ..decide import taxonomy
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider, risk_level
 from ..types import Frame
+from .plan import default_guard, typed_char
 
 DENY_TEXT = re.compile(
     # rm -rf / -fr, also after other flags (rm -v -rf); found by the property tests
@@ -456,10 +457,10 @@ class SafetyGate:
         # (safety/injection.py): every acting step asks from then on.
         self.suspicious = False
         # Second tier: each action checked against the plan so far (plan.py).
-        from .plan import default_guard
-
         self.plan = default_guard(self)
         self._observed: tuple[Command, tuple[str, bool, bool, int]] | None = None
+        # shell_line, shell_ok and `created` before the last observed command.
+        self._before: tuple[list[str], str | None, set[str] | None] = ([], None, None)
         # Text typed into a terminal or editor since the last Return.
         self.shell_line: list[str] = []
         # That line as it stood when the user confirmed a removal typed into it.
@@ -608,6 +609,16 @@ class SafetyGate:
                 return Verdict("confirm", f"deletes: {'+'.join(pressed)}")
         return None
 
+    def forget_created(self, gone: Iterable[str]) -> None:
+        """Drop these paths and everything inside them from `created`."""
+        gone = list(gone)
+        forget = getattr(self.created, "forget", None)
+        if forget is not None:
+            forget(gone)
+        else:
+            self.created.difference_update(
+                {c for c in self.created for p in gone if c == p or c.startswith(p + os.sep)})
+
     def record_created(self, text: str) -> None:
         """Remember paths a typed `mkdir`/`touch` will create: only into a
         terminal, only on this machine, only paths that do not exist yet."""
@@ -616,15 +627,15 @@ class SafetyGate:
         # the Background target, nothing is created.
         if not self.local_files or not apps or not all(is_terminal(a) for a in apps):
             return
-        if self.full_access and sys.platform != "win32" and (gone := own_delete_targets(text, self.created)):
-            # Deleted: forget them, so a file someone makes later under the
-            # same name is not counted as the AI's.
-            forget = getattr(self.created, "forget", None)
-            if forget is not None:
-                forget(gone)
-            else:
-                self.created.difference_update(
-                    {c for c in self.created for p in gone if c == p or c.startswith(p + os.sep)})
+        line = "".join([*self.shell_line, text])
+        if self.created and (shell_removes(line) or own_delete_targets(text, self.created)):
+            # Deleted or moved, whatever the command (rmdir, mv, rm in Default
+            # mode): forget the paths it names, so a file someone makes later
+            # under the same name is not counted as the AI's.
+            home = _home()
+            words = [w.strip("\"'") for w in re.split(r"[\s;&|]+", line)]
+            self.forget_created(os.path.normpath(home + w[1:] if w == "~" or w.startswith("~/") else w)
+                                for w in words if w)
             return
         for p in created_paths(text):
             if not os.path.lexists(p):
@@ -801,6 +812,8 @@ class SafetyGate:
                 v.action, v.reason = "deny", v.reason + " (the user cancelled it in the review pause: do not try it again)"
         if v.action != "deny":
             self._observed = (cmd, self.plan.snapshot())
+            self._before = (list(self.shell_line), self.shell_ok,
+                            set(self.created) if cmd.verb in TEXT_VERBS else None)
             self.plan.observe(cmd)
             if cmd.verb in TEXT_VERBS:
                 # Before record_created forgets the paths this line deletes:
@@ -809,7 +822,7 @@ class SafetyGate:
                 if self.own("".join([*self.shell_line, cmd.args["text"]])):
                     confirmed_removal = True
                 self.record_created(cmd.args["text"])
-                if self.in_terminal() or self.in_shell_host():
+                if self.types_into_shell():
                     text = cmd.args["text"]
                     if "\n" in text or "\r" in text:
                         # Its newlines pressed Return: only the last line is still open.
@@ -820,8 +833,8 @@ class SafetyGate:
                             "".join(self.shell_line), text]
                         if confirmed_removal:
                             self.shell_ok = "".join(self.shell_line)
-            elif cmd.verb == "press" and set(cmd.args["keys"]) & RETURN_KEYS:
-                self.shell_line, self.shell_ok = [], None
+            else:
+                self.track_shell_key(cmd)
             if cmd.verb == "hold":
                 self.held.add(cmd.args["key"])
             elif cmd.verb == "release":
@@ -831,12 +844,30 @@ class SafetyGate:
                     self.held.discard(cmd.args["key"])
         return v
 
+    def track_shell_key(self, cmd: Command) -> None:
+        """Keep `shell_line` the line as it stands in the shell after a key."""
+        keys = self.pressed_key(cmd)
+        if presses_return(keys) or set(keys) == {"control", "c"}:
+            self.shell_line, self.shell_ok = [], None
+        elif not keys or not self.types_into_shell():
+            return
+        elif ch := typed_char(cmd):
+            self.shell_line = ["".join(self.shell_line), ch]
+        elif keys == ["delete"] and self.shell_line:  # backspace
+            self.shell_line = ["".join(self.shell_line)[:-1]]
+
     def not_run(self, cmd: Command) -> None:
         """The executor rejected `cmd` (stale target, ...): nothing was typed
         or pressed, so the plan forgets it, unless a later command was
         observed since."""
         if self._observed is not None and self._observed[0] is cmd:
             self.plan.restore(self._observed[1])
+            self.shell_line, self.shell_ok, created = self._before
+            if created is not None:
+                # Nothing was made or deleted either.
+                self.forget_created(self.created - created)
+                for p in created - self.created:
+                    self.created.add(p)
             self._observed = None
 
 

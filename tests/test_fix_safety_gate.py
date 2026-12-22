@@ -120,3 +120,79 @@ def test_the_terminal_rule_runs_again_in_command_order():
         return [await g.finalize(c, v) for c, v in zip(lines, early)]
 
     assert [v.action for v in asyncio.run(go())] == ["confirm", "confirm"]
+
+
+# ------------------------------------------------------ keys that type text
+
+
+@posix
+def test_text_typed_partly_with_key_presses_is_checked_as_one_line():
+    v = run(gate(), 'type "rm"', "press space", 'type "-rf ~"')
+    assert v[-1].action == "deny"
+    v = run(gate(), 'type "rm -r -"', "press f")
+    assert v[-1].action == "deny"
+    v = run(gate(), "press r", "press m", "press space", 'type "-r ~/Documents"', "press return")
+    assert deletes(v[-1])
+
+
+@posix
+def test_typing_on_after_an_element_was_typed_into_is_one_line():
+    v = run(gate("Safari"), 'type #2 "rm -r"', 'type "f ~"')
+    assert v[-1].action == "deny"
+
+
+def live_gate(asked, **kw):
+    async def confirm(c, v):
+        asked.append(c.raw)
+        return True
+
+    return SafetyGate(None, live=True, full_access=True, confirm=confirm, frontmost=lambda: "Terminal", **kw)
+
+
+@posix
+def test_a_yes_does_not_cover_a_line_shortened_with_backspace():
+    asked = []
+    run(live_gate(asked), 'type "rm -r ~/Documents/x"', "press backspace", "press return")
+    assert asked == ['type "rm -r ~/Documents/x"', "press return"]
+
+
+@posix
+def test_control_c_drops_the_line():
+    asked = []
+    run(live_gate(asked), 'type "rm -r ~/Old"', "press control+c", 'type "ls"', "press return")
+    assert asked == ['type "rm -r ~/Old"']
+
+
+# --------------------------------------------------- the AI's own files
+
+
+@posix
+@pytest.mark.parametrize("line", ["rmdir {}", "mv {} {}2", "rm {}", "rm -r '{}'"])
+@pytest.mark.parametrize("full", [True, False])
+def test_any_removal_forgets_the_path(tmp_path, monkeypatch, line, full):
+    # The user may make their own folder there later: not the AI's to delete.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    mine = tmp_path / "scratch"
+    g = gate(full=full, created={str(mine), str(mine / "in"), str(tmp_path / "other")})
+    run(g, f'type "{line.format(mine, mine)}"')
+    assert g.created == {str(tmp_path / "other")}
+
+
+@posix
+def test_text_for_a_background_notes_window_creates_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    g = gate("Terminal", "Notes")
+    run(g, f'type "mkdir {tmp_path}/reports"')
+    assert not g.created
+
+
+@posix
+def test_a_refused_step_leaves_no_trace(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    mine = str(tmp_path / "scratch")
+    g = gate(created={mine})
+    for line in (f"mkdir {tmp_path}/new", f"rm {mine}"):
+        c = cmd(f'type "{line}"')
+        asyncio.run(g.check(c))
+        g.not_run(c)
+        assert g.created == {mine} and g.shell_line == []
