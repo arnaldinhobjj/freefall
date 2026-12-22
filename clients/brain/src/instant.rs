@@ -345,8 +345,21 @@ fn named(rest: &str) -> Option<Intent> {
     Some(Intent { text: name, role, ..Intent::new("named") })
 }
 
+/// Python's `str.casefold()`, up to a consistent choice of case: equal for
+/// the same pairs of names ("Straße" and "STRASSE").
+fn casefold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'ı' => out.push(c), // uppercases to "I", but does not fold to "i"
+            _ => out.extend(c.to_uppercase().flat_map(char::to_lowercase)),
+        }
+    }
+    out
+}
+
 fn norm(s: &str) -> String {
-    let s = s.to_lowercase().replace('…', " ").replace("...", " ");
+    let s = casefold(s).replace('…', " ").replace("...", " ");
     split_ws(&s).join(" ").trim_matches([' ', '.', ':']).to_string()
 }
 
