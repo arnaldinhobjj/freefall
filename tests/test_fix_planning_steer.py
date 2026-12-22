@@ -26,3 +26,14 @@ def test_a_say_line_with_a_malformed_action_is_not_a_question():
     result = asyncio.run(brain.run("search"))
     assert result.status == "done" and len(provider.calls) == 2
     assert "rejected" in str(provider.calls[1]["messages"][-1].content)
+
+
+def test_the_same_words_again_with_nothing_run_end_the_turn():
+    brain, provider, _, _ = make(['say "Pressing Enter"\nclick 10\n'], **{**LIVE, "max_turns": 6})
+    result = asyncio.run(brain.run("search"))
+    assert result.status == "asked" and len(provider.calls) == 2
+    # Other words, or a step that ran in between, are not a repeat.
+    brain, provider, _, _ = make(['say "One"\nclick 10\n', 'say "Two"\nclick 10\n', 'say "Two"\nclick 10 10\n',
+                                  'say "Two"\nclick 10\n', 'done "x"\n'], **{**LIVE, "max_turns": 6})
+    result = asyncio.run(brain.run("search"))
+    assert result.status == "done" and len(provider.calls) == 5
