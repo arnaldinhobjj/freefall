@@ -32,6 +32,8 @@ pub const MIN_SECRET_LEN: usize = 8;
 const AUTH_SCHEMES: &str =
     r"(?:Token|ApiKey|API-Key|OAuth|Digest|Negotiate|Hawk|Mutual|HOBA|MAC|HMAC|AWS4-HMAC-SHA256|SCRAM-SHA-[0-9]+)";
 
+const WORD: &str = r"(?:[A-Z]?[a-z]+|[A-Z]+)";
+
 static EXTRA_ENVS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
 static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
@@ -39,7 +41,14 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     let p = |s: &str| Regex::new(s).expect("valid pattern");
     vec![
         // Authorization: Bearer <token>, Basic <token>
-        (p(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"), format!("${{1}} {m}")),
+        (p(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=\-]{6,}"), format!("${{1}} {m}")),
+        (p(r#"(?i)(authorization"?\s*[:=]\s*"?Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#), format!("${{1}} {m}")),
+        // Elsewhere "basic settings" is plain words: only what is not made of
+        // ordinary words counts as a credential.
+        (
+            p(&format!(r"\b((?i:Basic))\s+(?!{WORD}(?:[./\-]+{WORD})*[./\-]*(?![A-Za-z0-9._~+/=\-]))[A-Za-z0-9._~+/=\-]{{6,}}")),
+            format!("${{1}} {m}"),
+        ),
         // Authorization: <scheme> <token>: scrub the token, keep the scheme word.
         (p(&format!(r#"(?i)(authorization"?\s*[:=]\s*"?{AUTH_SCHEMES}\s+)[^\s"',;&}}]{{6,}}"#)), format!("${{1}}{m}")),
         // Authorization: a scheme not listed above: nothing of the value survives.

@@ -56,6 +56,19 @@ NOT_VALUE = {
     "for", "to", "from", "and", "or", "the", "a", "an", "you", "your", "my", "it", "this", "that",
     "again", "here", "there", "please", "now", "first", "instead", "required", "is", "was",
 }
+# "The password is incorrect", "the code was sent to your phone": what happened
+# to it, not its value. Only when nothing but the sentence's end or a small
+# word follows, and never after ":" or "=".
+STATUS = re.compile(
+    r"(?:\s+)(?:is|was)\s+(?:not\s+|still\s+|too\s+|already\s+)?"
+    r"(?:wrong|incorrect|correct|right|invalid|expired|missing|empty|blank|weak|short|sent|emailed|texted|changed"
+    r"|updated|saved|reset|accepted|rejected|hidden|needed|set|visible)"
+    r"(?=\s*(?:[.,;!?]|$)|\s+(?:and|but|so|or|to|by|for|on|in|again|now)\b)",
+    re.I,
+)
+# Freefall telling the user where they are ("You are now in the Downloads
+# folder"), which the injection check takes for a change of role.
+WHERE = re.compile(r"\byou\s+are\s+now\s+(?=in\b(?![^.!?\n]*\bmode\b))", re.I)
 # Kept as the share of the line left once hidden parts are taken out.
 MIN_KEPT = 0.35
 
@@ -73,6 +86,8 @@ class SpeechCheck:
 def _hide_fields(text: str, reasons: list[str]) -> str:
     def sub(m: re.Match) -> str:
         value = m.group("value").strip("\"'“”")
+        if STATUS.match(m.string, m.start("sep")):
+            return m.group(0)
         if value.lower() in NOT_VALUE or value == HIDDEN:
             return m.group(0)
         if not m.group("sep").strip() and not re.search(r"\d", value):
@@ -89,7 +104,7 @@ def check(text: str, extra_secrets: tuple[str, ...] | list[str] = ()) -> SpeechC
     """`text` made safe to say or show, with the reasons for any change."""
     if not text or not text.strip():
         return SpeechCheck(text)
-    if injection.find(text):
+    if injection.find(WHERE.sub("you are ", text)):
         return SpeechCheck(BLOCKED_INJECTION, ["injection"])
     reasons: list[str] = []
     out = redact(text, extra_secrets)
