@@ -1222,6 +1222,7 @@ class Session:
                 # which would end the task.
                 marks=not self.local and "voice.out" in self.capabilities,
                 redact_pii=getattr(cfg, "redact_pii", False),
+                memory_image=(cfg.provider or "").partition(":")[0] not in self.KEYLESS_DECIDERS,
             ),
         )
         b.live_hints = self.state_hint
@@ -1633,7 +1634,7 @@ class Session:
                 await self.fresh()
                 result = await b.run(t.title)
                 if result.status in ("runaway", "max_turns"):
-                    result.summary = await b.why_unfinished(result.summary)
+                    await b.check_unfinished(result)
             if self.job_brain is b:
                 self.job_brain = None  # it takes no more words, and its costs are not the next task's
             if b.cfg.guide:

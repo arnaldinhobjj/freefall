@@ -55,7 +55,7 @@ def test_the_same_key_stops_sooner_when_it_submits_or_creates(line, limit):
 
 
 def test_return_twenty_times_in_one_reply_runs_twice():
-    brain, provider, backend, _ = live("press return\n" * 20 + "press down\n" * 5, 'done "x"\n', max_turns=9)
+    brain, provider, backend, _ = live("press down\n" * 5 + "press return\n" * 20 + "press down\n", 'done "x"\n', max_turns=9)
     result = asyncio.run(brain.run("add a line"))
     sent = [t.command for t in result.timings if t.extra.get("verdict") == "allow"]
     assert sent.count("press return") == 2 and sent.count("press down") == 5
@@ -70,7 +70,7 @@ def test_return_after_each_typed_line_is_not_a_repeat():
 
 
 @pytest.mark.parametrize("words, shown", [
-    ("The project was not saved: the disk is read-only.", "Not finished: save the project. The project was not saved: the disk is read-only."),
+    ("NOT FINISHED: The project was not saved: the disk is read-only.", "Not finished: save the project. The project was not saved: the disk is read-only."),
     ("", "Not finished: save the project. A step failed in 4 turns in a row; the last error was: click failed (element disabled).")])
 def test_an_unfinished_task_says_what_failed(monkeypatch, words, shown):
     async def run():
@@ -115,3 +115,114 @@ def test_an_answer_in_words_is_judged_by_the_words(script, judged):
     done = [(i, t) for n, i, t in asked if n == "step_done"]
     assert len(done) == 1 and (done[0][0] == loop.ANSWERED) is judged
     assert ("Yes, I can hear you." in done[0][1]) is judged
+
+
+def test_the_history_names_what_each_step_moved():
+    """Coordinates alone did not tell the planner which files it had sorted,
+    so it opened every folder to look."""
+    from freefall.elements import parse_table
+
+    def cell(n, title, x):
+        return {"n": n, "role": "AXCell", "title": title, "x": x, "y": 100, "w": 80, "h": 60, "enabled": True}
+
+    brain, _, _, _ = live('drag 120 130 330 130\nclick 330 130\nclick 900 700\nwait 1\n', 'done "x"\n', max_turns=9)
+    table = parse_table({"table": "t1", "frame_seq": 1, "frame": [1280, 831],
+                         "elements": [cell(1, "notes.docx", 100), cell(2, "Documents, folder", 300)]})
+
+    class Tables:
+        async def wait_for(self, *a):
+            return table
+
+        def for_frame(self, *a):
+            return table
+
+    brain.elements = Tables()
+    assert asyncio.run(brain.run("sort my files")).status == "done"
+    shown = brain._history_lines()
+    assert shown[:3] == ['drag 120 130 330 130 (ok) ["notes.docx" onto "Documents, folder"]',
+                         'click 330 130 (ok) [on "Documents, folder"]', "click 900 700 (ok)"]
+    assert not any(c.startswith("wait") for c in shown)
+    assert not any("notes" in c for c in brain.confirmed)  # the risk check does not read names from the screen
+
+
+@pytest.mark.parametrize("note, status", [('note "opens at 10:30"\n', "done"), ("", "runaway")])
+def test_a_new_note_is_progress_not_another_round(note, status):
+    turns = ["click 1 1\n", "click 2 2\n"] * 2 + ["click 1 1\n", note + "click 2 2\n", 'click 3 3\ndone "x"\n']
+    brain, _, _, _ = live(*turns, max_turns=12)
+    assert asyncio.run(brain.run("write down when it opens")).status == status
+
+
+def test_the_same_note_does_not_keep_a_loop_alive():
+    brain, _, _, _ = live(*(['note "hm"\nclick 1 1\n', "click 2 2\n"] * 9), max_turns=30)
+    result = asyncio.run(brain.run("tick the box"))
+    assert result.status == "runaway" and result.turns <= 8
+
+
+def test_blocked_clicks_end_the_turn():
+    """correct-01: 168 more tries after the third click, over 100 s."""
+    brain, provider, _, _ = live("click 5 5\nwait 1\n" * 60, 'click 9 9\ndone "x"\n', max_turns=9)
+    result = asyncio.run(brain.run("tick the box"))
+    assert result.status == "done"
+    assert sum(t.extra.get("verdict") == "deny" for t in result.timings) == loop.MAX_REFUSED
+    told = provider.calls[1]["messages"][1].content
+    assert "Try another way" in told and "The rest of that turn was skipped" in told
+
+
+@pytest.mark.parametrize("group, stops", [
+    ("click 300 200\npress cmd+a\npress delete\n", True), ('click 300 200\npress cmd+a\ntype "Title"\n', True),
+    ("click {i} 200\npress cmd+a\npress delete\n", False), ('type "Sent"\npress return\n', False), ("click 1 1\npress right\n", False)])
+@pytest.mark.parametrize("per_turn", [1, 9])
+def test_a_group_that_deletes_does_not_run_ten_times(group, stops, per_turn):
+    """slides-02: click, select all, delete, until the limit of 150 actions."""
+    steps = [group.format(i=300 + i) for i in range(9)]
+    turns = ["".join(steps[i:i + per_turn]) for i in range(0, 9, per_turn)]
+    if per_turn == 1:  # other checks stop the same turn sent again: put a harmless difference between
+        turns = [t + f'note "step {i}"\n' for i, t in enumerate(turns)]
+    brain, _, backend, _ = live(*turns, 'done "x"\n', max_turns=30)
+    result = asyncio.run(brain.run("clear the slide"))
+    if stops:
+        assert result.status == "runaway" and brain._actions < 12
+    elif per_turn == 9:
+        assert result.status == "done"
+
+
+@pytest.mark.parametrize("turn, summary", [
+    ('done "Drafted. Your name is still missing."\n', "Drafted. Your name is still missing."), ("click 9 9\n", "verified complete")])
+def test_an_early_done_keeps_the_planners_closing_words(turn, summary):
+    """send-04 said only "Done.": the check passed before the planner's line."""
+    brain, provider, backend, _ = live("click 5 5\n", turn, max_turns=9, early_done_threshold=0.8)
+    result = asyncio.run(brain.run("draft the email"))
+    assert result.status == "done" and result.summary.startswith(summary)
+    assert [t.command for t in result.timings] == ["click 5 5"]
+
+
+@pytest.mark.parametrize("sure, status", [(0.9, "done"), (0.1, "runaway")])
+def test_a_task_that_was_finished_is_not_called_unfinished(sure, status):
+    """The wallpaper was set, but Freefall kept trying and said it was not."""
+    from freefall.decide.fake import FakeDecider
+
+    brain, provider, _, _ = live("click 5 5\n", "click 5 5\n", "FINISHED: Neon City is the wallpaper now.", max_turns=9)
+    brain.decider = FakeDecider({"risk": 0, "step_done": sure})
+
+    async def run():
+        result = await brain.run("set this picture as my wallpaper")
+        assert result.status == "runaway"
+        await brain.check_unfinished(result)
+        return result
+
+    result = asyncio.run(run())
+    assert result.status == status
+    assert ("Neon City is the wallpaper now." == result.summary) is (status == "done")
+    assert "click 5 5 (ok)" in provider.calls[-1]["messages"][1].content
+
+
+@pytest.mark.parametrize("task_text, line, runs", [
+    ("write a post", 'type "cmd"', False), ("write a post", 'type "Enter"', False), ("write a post", 'type "cmd+a"', False),
+    ("type enter in the box", 'type "Enter"', True), ("write a post", 'type "Press enter to go on"', True),
+    ("write a post", 'type "a+b"', True), ("write a post", 'type "Shift the date"', True)])
+def test_a_key_name_is_not_typed_as_text(task_text, line, runs):
+    brain, provider, backend, _ = live(line + "\n", 'done "x"\n', max_turns=9)
+    result = asyncio.run(brain.run(task_text))
+    assert result.status == "done"
+    assert any(e.kind == "unicode" for e in backend.posted) is runs
+    assert ("write press KEY" in provider.calls[1]["messages"][1].content) is not runs

@@ -584,9 +584,9 @@ public final class ClientSession {
             self.transmit(next)
         }
         send(EventType.mediaFrameMeta, f.meta)
-        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
+        history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect, grid: f.grid)
         frames[f.seq] = f.mapping
-        if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
+        if frames.count > history.capacity, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
         events.frame(f)
         refreshElements(seq: f.seq, mapping: f.mapping)
@@ -669,6 +669,10 @@ public final class ClientSession {
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
         guard coarse != lastState else { return }
+        if lastState == nil || lastState?.frontmost_app != s.frontmost_app {
+            // Nil also stands for another app in Private mode: its name stays out of the log.
+            events.log("client.state: frontmost_app \(s.frontmost_app ?? "not reported")")
+        }
         lastState = coarse
         var data = (try? JSONValue.from(s)) ?? [:]
         if case .object(var o) = data {
@@ -973,6 +977,11 @@ public final class ClientSession {
 
     // MARK: - Commands
 
+    static func staleNote(_ id: String, _ s: FrameHistory.Stale, point: (x: Int, y: Int)) -> String {
+        "stale: cmd \(id) at \(point.x),\(point.y) from frame \(s.seq), \(String(format: "%.1f", s.age)) s old; "
+            + "frame \(s.latest) changed \(s.changed.map { "\($0)" } ?? "an unknown area")"
+    }
+
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
@@ -1015,10 +1024,12 @@ public final class ClientSession {
             return
         }
         if command.point != nil, let seq = cmd.frame_seq, seq <= staleLayoutSeq {
+            events.log("stale: cmd \(cmd.cmd_id) from frame \(seq): the display layout changed after frame \(staleLayoutSeq)")
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
-        if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        if let pt = command.point, let s = history.staleness(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+            events.log(Self.staleNote(cmd.cmd_id, s, point: pt))
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }

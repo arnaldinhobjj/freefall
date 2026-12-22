@@ -72,6 +72,8 @@ public final class Executor {
     private var _stops = 0
     /// The count the running command was queued at (input queue only).
     private var runningSince: Int?
+    /// A stop came while the running command was at work (input queue only).
+    private var stopped: Bool { runningSince.map { $0 != stops } ?? false }
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
@@ -273,7 +275,7 @@ public final class Executor {
     func postAll(_ evs: [OSEvent], to target: PostTarget) throws {
         do {
             for e in evs {
-                if let since = runningSince, since != stops { throw PostError.stopped }
+                if stopped { throw PostError.stopped }
                 try poster.post(e, to: target)
                 if e.kind != .sleep { postedCount += 1 }
                 // Track only events actually posted, including partial chords and drags.
@@ -616,7 +618,44 @@ public final class Executor {
             }
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
-        return failed ? "open_failed" : nil
+        if failed { return "open_failed" }
+        // macOS may open an app and still refuse to bring it forward
+        // ("Denying Calculator the right to be in front"). Accessibility may
+        // do it all the same.
+        if activate, !Executor.frontIs(target), let pid = NSWorkspace.shared.runningApplications
+            .first(where: { Executor.isRunning($0, target) })?.processIdentifier {
+            _ = AXNode.application(pid: pid).set(kAXFrontmostAttribute, kCFBooleanTrue)
+        }
+        return nil
+    }
+
+    /// Whether a running app is the one `open` meant. By bundle id too:
+    /// Safari runs from another path than the one it is opened by.
+    static func isRunning(_ app: NSRunningApplication, _ target: OpenTarget) -> Bool {
+        switch target {
+        case .folder: return app.bundleIdentifier == "com.apple.finder"
+        case .app(let path):
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            if app.bundleURL?.standardizedFileURL.path == url.path { return true }
+            guard let id = app.bundleIdentifier else { return false }
+            return Bundle(url: url)?.bundleIdentifier == id
+        }
+    }
+
+    static func frontIs(_ target: OpenTarget) -> Bool { Apps.frontmost.map { isRunning($0, target) } ?? false }
+
+    /// Whether what `open` opened is the front app. Replaceable in tests.
+    public var isInFront: (OpenTarget) -> Bool = { Executor.frontIs($0) }
+    /// How long an opened app gets to come to the front, each of two tries.
+    public var openFrontWait: Double = 1
+
+    func waitInFront(_ target: OpenTarget) -> Bool {
+        let deadline = Date().addingTimeInterval(openFrontWait)
+        while true {
+            if isInFront(target) { return true }
+            if Date() >= deadline || stopped { return false }
+            usleep(20_000)
+        }
     }
 
     /// With a target app, `open` may only bring that app forward.
@@ -658,6 +697,14 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, bringsForward) { return fail(err) }
+        var observed = ["open": kind]
+        if bringsForward {
+            // "Opened" is not "in front": the next step would act on another app.
+            var front = waitInFront(target)
+            if !front, !stopped, performOpen(target, true) == nil { front = waitInFront(target) }
+            if stopped { return fail("\(PostError.stopped)") }
+            observed["front"] = front ? "yes" : "no"
+        }
         if mode == .background {
             // The app opened behind the user's: the next keys belong to it.
             let pid: pid_t?
@@ -670,7 +717,7 @@ public final class Executor {
                 lastPID = pid
             }
         }
-        return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
+        return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }
 
     // MARK: element commands (press #N, type #N "...", focus #N)
