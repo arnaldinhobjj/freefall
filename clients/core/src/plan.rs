@@ -91,6 +91,25 @@ fn wheel_lines(px: i64) -> i64 {
     }
 }
 
+/// `MODIFIERS` in `act/keys.py`, plus the aliases a Windows client accepts.
+fn is_modifier(key: &str) -> bool {
+    matches!(
+        key,
+        "shift"
+            | "control"
+            | "option"
+            | "cmd"
+            | "fn"
+            | "rightshift"
+            | "rightcontrol"
+            | "rightoption"
+            | "rightcmd"
+            | "ctrl"
+            | "alt"
+            | "win"
+    )
+}
+
 /// Events for a pixel line. Element lines go through accessibility instead.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
@@ -106,7 +125,14 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         Line::Scroll { x, y, dx, dy } => vec![at(*x, *y)?, Scroll { dx: wheel_lines(*dx), dy: wheel_lines(*dy) }],
         Line::Type { text } => vec![Unicode { text: text.clone() }],
         Line::Press { keys } => {
-            keys.iter().map(|k| KeyDown { key: k.clone() }).chain(keys.iter().rev().map(|k| KeyUp { key: k.clone() })).collect()
+            // Modifiers go down first, whatever the order in the line; then each key is tapped.
+            let (mods, mains): (Vec<&String>, Vec<&String>) = keys.iter().partition(|k| is_modifier(k));
+            let down = |k: &String| KeyDown { key: k.clone() };
+            let up = |k: &String| KeyUp { key: k.clone() };
+            let mut evs: Vec<PlannedEvent> = mods.iter().map(|k| down(k)).collect();
+            evs.extend(mains.iter().flat_map(|k| [down(k), up(k)]));
+            evs.extend(mods.iter().rev().map(|k| up(k)));
+            evs
         }
         Line::Hold { key } => vec![KeyDown { key: key.clone() }],
         Line::Release { key } => vec![KeyUp { key: key.clone() }],
@@ -174,5 +200,23 @@ mod tests {
             assert_eq!(shown(&format!("scroll 640 360 0 {px}"))[1], format!("scroll 0 {lines}"), "{px}");
             assert_eq!(shown(&format!("scroll 640 360 {px} 0"))[1], format!("scroll {lines} 0"), "{px}");
         }
+    }
+
+    #[test]
+    fn a_combo_holds_its_modifiers_around_each_key_in_any_order() {
+        assert_eq!(shown("press t+cmd"), ["key_down cmd", "key_down t", "key_up t", "key_up cmd"]);
+        assert_eq!(
+            shown("press shift+a+rightcmd+b"),
+            [
+                "key_down shift",
+                "key_down rightcmd",
+                "key_down a",
+                "key_up a",
+                "key_down b",
+                "key_up b",
+                "key_up rightcmd",
+                "key_up shift"
+            ]
+        );
     }
 }
