@@ -47,6 +47,23 @@ def test_circling_is_pointed_out_before_it_ends_the_task():
     assert loop.CIRCLING in told[4] and not any(loop.CIRCLING in t for t in told[:4])
 
 
+@pytest.mark.parametrize("same_tab", [False, True])
+def test_the_same_two_clicks_on_the_next_tab_are_not_a_circle(monkeypatch, same_tab):
+    """skysim tabs-01: each tab that joined the group left its place to the
+    next one, and the third round was stopped as going round in circles."""
+    turns = ["click 322 103 right\n", "click 400 200\n"] * 4
+    brain, _, _, _ = live(*turns, 'done "grouped"\n', max_turns=12)
+    clicks = []
+
+    def touched(cmd):
+        clicks.append(cmd)
+        return "" if cmd.args.get("x") != 322 else f' [on "Video {1 if same_tab else len(clicks)}, tab"]'
+
+    monkeypatch.setattr(brain, "_touched", touched)
+    result = asyncio.run(brain.run("group my video tabs"))
+    assert result.status == ("runaway" if same_tab else "done"), result.error
+
+
 @pytest.mark.parametrize("line, limit", [
     ("press return", 2), ("press enter", 2), ("press cmd+s", 2), ("press cmd+v", 2), ("press cmd+shift+n", 2), ("press ctrl+return", 2),
     ("press down", 20), ("press shift+tab", 20), ("press delete", 20), ("press pagedown", 20), ("press a", 20), ("press cmd+z", 20), ("press cmd+=", 20)])

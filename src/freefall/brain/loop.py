@@ -340,9 +340,13 @@ class Brain:
         self._marked = False  # this task drew on the overlay (SHOW_VERBS)
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
+        self._turn_named: list[str] = []  # the same lines with the name of what each was on
         self._turn_failed = False  # one of them failed (refused as stale, an error...)
         self._noted: set[str] = set()  # the different notes written this task
         self._history: list[list[str]] = []  # the actions of each turn, oldest first
+        # With names: a tab that slid into the place of the one just moved is
+        # another tab, so the same two clicks on it are progress, not a circle.
+        self._history_named: list[list[str]] = []
         self._idle_turns = 0
         self._same_turns = 1  # the last turn ran this many times in a row
         self._turn_commits = False  # this turn typed, sent or submitted something
@@ -405,11 +409,11 @@ class Brain:
         verb = "asked" if question else "added"
         self.task = f"{self.task}\nWhile you were working the user {verb}: {text.strip()}"
         self.feedback.append(steer.note(text, question))
-        self._turn_acts, self._last_turn = [], []  # the next batch answers the user, it is not a repeat
+        self._turn_acts, self._turn_named, self._last_turn = [], [], []  # the next batch answers the user, it is not a repeat
         self._replayed = False
         self._extra_turns += 1
         self._failed_turns = self._idle_turns = 0
-        self._history = []
+        self._history, self._history_named = [], []
         self._interrupted_by = "steer"
         self.interrupted.set()
         self._log("steer")
@@ -717,6 +721,7 @@ class Brain:
                 return
             self._actions += 1
             self._turn_acts.append(cmd.as_written)
+            self._turn_named.append(cmd.as_written + self._touched(cmd))
             if cmd.verb == "open":
                 self._turn_open = cmd.args["text"]
             self._turn_commits = self._turn_commits or commits(cmd)
@@ -747,7 +752,7 @@ class Brain:
             # The user took over while it was on its way: nobody's failure,
             # and doing it again afterwards is not a loop.
             timing.extra["error"] = res.error
-            self._turn_acts = []
+            self._turn_acts, self._turn_named = [], []
             self.feedback.append(f"{cmd.as_written} did not run: {res.error}")
         elif res.error:
             self._step_failed = True
@@ -1755,7 +1760,7 @@ class Brain:
             self._turn_wrote = set()
             said_before, noted = len(self.said), len(self._noted)
             self._turn_open = None
-            previous_acts, self._turn_acts = self._turn_acts, []
+            previous_acts, self._turn_acts, self._turn_named = self._turn_acts, [], []
             previous_failed, self._turn_failed = self._turn_failed, False
             self._step_failed = self._turn_commits = self._replayed = False
             self._last_turn = [] if previous_failed else previous_acts
@@ -1824,14 +1829,15 @@ class Brain:
             # A new fact written down is progress: going back for it is not a loop.
             learned = len(self._noted) > noted and noted < MAX_NOTED
             if not self._replayed:
-                self._history = ([self._turn_acts] if (same and going) or learned
-                                 else (self._history + [self._turn_acts])[-12:])
+                fresh = (same and going) or learned
+                self._history = ([] if fresh else self._history[-11:]) + [self._turn_acts]
+                self._history_named = ([] if fresh else self._history_named[-11:]) + [self._turn_named]
             moved = False
-            if self._runaway is None and alternating(self._history, 2):
+            if self._runaway is None and alternating(self._history_named, 2):
                 # Often the task is complete and it keeps checking (open a
                 # folder, go back, open it again): say so before the third time.
                 self.feedback.append(CIRCLING)
-            if self._runaway is None and (self._idle_turns >= MAX_IDLE_TURNS or alternating(self._history)):
+            if self._runaway is None and (self._idle_turns >= MAX_IDLE_TURNS or alternating(self._history_named)):
                 self._runaway = (f"It took {self._idle_turns} turns without doing anything" if self._idle_turns >= MAX_IDLE_TURNS
                                  else "It was going round in circles, with the same steps over and over")
                 self._log("runaway", reason=self._runaway)
