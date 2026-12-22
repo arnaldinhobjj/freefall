@@ -231,7 +231,7 @@ public struct ConfirmPill: View {
                 .lineLimit(Self.wraps(summary) ? 6 : 1)
                 .frame(width: Self.wraps(summary) ? 360 : nil, alignment: .leading)
                 .padding(.vertical, Self.wraps(summary) ? 8 : 0)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
@@ -244,7 +244,7 @@ public struct ConfirmPill: View {
         .floatingSurface(RoundedRectangle(cornerRadius: 17, style: .continuous), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")
+        .accessibilityLabel("Freefall asks: \(summary). \(secs) seconds to answer")
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Do it now", onApprove)
     }
