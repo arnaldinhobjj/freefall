@@ -57,7 +57,7 @@ def _key_vendor(spec: str) -> str | None:
     """The vendor whose key a spec needs (None = no key needed)."""
     vendor, rest = split_spec(spec)
     if vendor in {"local", "heuristic", "none", "fake", "ollama", "lmstudio", "vllm", "openai-compatible",
-                  "chatgpt", "codex"}:
+                  "chatgpt", "codex", "claude-code"}:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
@@ -316,7 +316,8 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
     elif not usable:
         fixes.append("No model is reachable: no API key in the environment and no local server running. Pick one: "
                      "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
-                     "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
+                     "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:, or "
+                     "use your Claude plan: install Claude Code, run claude auth login, then --provider claude-code:. "
                      "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
                      "only to the brain it starts, not to this terminal. To try it with no model at all: "
                      "freefall run --provider fake:demo --text hi")
@@ -392,6 +393,25 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def claude_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for planning through Claude Code. Runs only
+    `claude auth status` and reports its category, never the CLI's own output."""
+    from .providers import claude_code
+
+    claude = (find or claude_code.find_claude)(cfg)
+    selected = split_spec(cfg.provider)[0] == "claude-code"
+    if not claude:
+        return ("Claude Code not found (optional: lets Freefall use your Claude plan, provider claude-code:)",
+                claude_code.install_hint() if selected else None)
+    state = (status or claude_code.login_status)(claude)
+    words = {"signed-in": "signed in", "signed-out": "not signed in", "unknown": "sign-in state unknown"}[state]
+    line = f"Claude Code at {claude}, {words}" + ("; selected" if selected else "; use it with --provider claude-code:")
+    fix = None
+    if selected and state != "signed-in":
+        fix = f"The Claude plan is selected but Claude Code is {words}. {claude_code.SIGN_IN_HINT}"
+    return line, fix
+
+
 def _port_open(host: str, port: int) -> bool:
     import socket
 
@@ -444,15 +464,21 @@ def cmd_doctor(args) -> int:
     print(f"Pointer lane: {point_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
+    claude_line, claude_fix = claude_plan_check(cfg)
+    print(f"Claude plan: {claude_line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = {v for v, s in local if s.startswith("reachable")}
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if ", signed in" in claude_line:
+        up.add("claude-code")
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
     if point_fix:
         fixes.append(point_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if claude_fix:
+        fixes.append(claude_fix)
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:
