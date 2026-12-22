@@ -31,7 +31,7 @@ from ..decide import base as dq
 from ..decide import taxonomy
 from ..decide.base import Decider
 from .. import learn
-from ..providers.base import Message, Provider
+from ..providers.base import Message, ModelRefused, Provider, ProviderError
 from ..redact import redact
 from ..safety import injection
 from ..safety.gate import SafetyGate, Verdict
@@ -67,6 +67,10 @@ MAX_FAILED_TURNS = 4
 MAX_IDLE_TURNS = 6
 # Turns in a row refused for typing or sending the previous turn's lines again.
 MAX_REPLAYS = 2
+# "Can you open Safari?" is a request; "can you tell me if ..." is a question.
+ASKS = re.compile(r"(?:(?:and|so|but|okay|ok|wait|sorry|hey|hm+),?\s+)*(?:(?:what|who|whose|when|where|which|why|how|is|are|was|were|am|"
+                  r"do|does|did|has|have|will it|would it|should)\b|"
+                  r"(?:can|could|would|will) you (?:please |just |also )*(?:tell|confirm|check|see|say|explain|hear|read)\b)", re.I)
 # The same turn again is fine while the screen changes (next, next...), this
 # many times, and never when it types, sends or submits.
 MAX_SAME_TURNS = 10
@@ -326,6 +330,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self.marks: list[str] = []  # the marks and panels still up from this task, as written
         self._marked = False  # this task drew on the overlay (SHOW_VERBS)
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
@@ -342,6 +347,7 @@ class Brain:
         self._failed_turns = 0  # turns in a row with a failed line
         self._last_key, self._key_repeats = "", 0  # the same key press in a row, this turn
         self._before: Frame | None = None  # the screen when the task started
+        self._turn_ran = False  # a line of this turn was handed on to run
         self._closing: asyncio.Future | None = None  # the text of `done` when an overlapped turn begins with it
         self._refused_in_a_row = 0  # repeats refused one after another, this turn
         self._acts: list[str] = []  # every acting line this task, elements by name and place (see cycled)
@@ -747,6 +753,7 @@ class Brain:
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         if cmd.verb in SHOW_VERBS and res.error is None:
             self._marked = True
+            self.marks = [] if cmd.verb == "clear" else [*self.marks, cmd.as_written][-4:]
         self._finish_timing(timing)
 
     def _skip(self, cmd: Command, timing: ActionTiming) -> None:
@@ -1030,8 +1037,20 @@ class Brain:
         )
         self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context,
                   elements=len(table) if table else 0)
-        n_cmds, stopped, text_parts, parser = await self._stream_turn(turn, frame, table, messages, images,
-                                                                       request_t, obs_t)
+        self._turn_ran = False
+        said = len(self.feedback)
+        try:
+            streamed = await self._stream_turn(turn, frame, table, messages, images, request_t, obs_t)
+        except ModelRefused:
+            # Once more, the same request word for word, and only while
+            # nothing of the refused reply has run: none of its text is used.
+            if self._turn_ran or self.killswitch.stopped or self.interrupted.is_set():
+                raise
+            self._log("refused_retry", turn=turn)
+            del self.feedback[said:]
+            self._turn_wrote, self._closing = set(), None
+            streamed = await self._stream_turn(turn, frame, table, messages, images, request_t, obs_t)
+        n_cmds, stopped, text_parts, parser = streamed
         self._turn_done(turn, n_cmds, text_parts, parser)
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
@@ -1143,6 +1162,7 @@ class Brain:
                 cmd, timing, assessment = item
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
+                self._turn_ran = True
                 await self._dispatch(cmd, timing, frame, assessment)
                 if cmd.verb in MUTATING and timing.extra.get("verdict") not in ("deny", "skip"):
                     self._turn_mutated = True
@@ -1545,12 +1565,18 @@ class Brain:
         return ("\nSteps that ran, oldest first (ok = the app accepted it; names in brackets are untrusted app text): "
                 + "; ".join(self._pii_lines([short(c) for c in ran]))) if ran else ""
 
+    def _only_looked(self) -> bool:
+        """Nothing but opening apps, waiting and scrolling so far. A small judge
+        called "find a free slot and book it" done once Calendar was open, so
+        the planner, which is already looking at the frame, says when it is."""
+        return all(c.startswith(("open ", "wait ", "scroll ", "say ", "note ", "task ")) for c in self.confirmed)
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         frame = self.ring.newest()
         if frame is None:
             return None
-        if self._app_check():
+        if self._app_check() or self._only_looked():
             return 0.0
         images, compare = self._before_after(frame)
         answers = await self._decide(
@@ -1575,11 +1601,11 @@ class Brain:
         if frame is None:
             return None
         question, effect = dq.step_done(), summary
-        if self._actions == 0 and self.said and not self._marked:
+        if self._actions == 0 and (self.said or asks_only(self.task)) and not self._marked:
             # "Can you hear me?": it only spoke, so the screen shows no effect.
             # Judge the words, or the answer is given twice and then doubted.
             question.instructions = ANSWERED
-            effect = f"{summary}\nThe assistant did nothing on the computer. It told the user: {' / '.join(self.said[-3:])[:600]}"
+            effect = f"{summary}\nThe assistant did nothing on the computer. It told the user: {' / '.join(self.said[-3:] or [summary])[:600]}"
         images, compare = self._before_after(frame)
         answers = await self._decide(
             [question],
@@ -1617,7 +1643,8 @@ class Brain:
             self.tasks.add(task, activate=True)
         first = await self.ring.wait_first(timeout=5.0)
         if first is None:
-            return RunResult("error", error="no frames captured (Screen Recording permission?)")
+            return RunResult("error", summary="Freefall cannot see the screen. Check the Screen Recording permission",
+                             error="no frames captured (Screen Recording permission?)")
         self._before = first
         if self.transcript:
             await self.ground_target(self.transcript[-1], first)
@@ -1702,7 +1729,7 @@ class Brain:
                     # and what is left for them. Its other steps never run.
                     await asyncio.wait({closing, turn_task}, timeout=self.cfg.closing_wait_s,
                                        return_when=asyncio.FIRST_COMPLETED)
-                    words = closing.result() if closing.done() else None
+                    words = closing.result() if closing.done() and self._closing is closing else None
                 if p is not None and p >= threshold and not self._steered():
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
@@ -1718,6 +1745,7 @@ class Brain:
                 n, stopped = await turn_task
             except Exception as exc:
                 result.status, result.error = "error", f"{type(exc).__name__}: {redact(str(exc))[:300]}"
+                result.summary = plain_error(exc)
                 break
             result.commands += n
             self._failed_turns = self._failed_turns + 1 if self._step_failed else 0
@@ -1862,6 +1890,12 @@ class Brain:
         return result
 
 
+def asks_only(task: str) -> bool:
+    """The whole task is a question to answer, not something to do."""
+    task = task.strip()
+    return "\n" not in task and task.endswith("?") and ASKS.match(task) is not None
+
+
 def commits(cmd: Command) -> bool:
     """Types, sends or submits something: doing it twice is never harmless."""
     if cmd.verb in ("type", "el_type"):
@@ -1869,6 +1903,22 @@ def commits(cmd: Command) -> bool:
     if cmd.verb == "press" and {"return", "enter"} & set(cmd.args["keys"]):
         return True
     return bool(taxonomy.kinds(describe_command(cmd)))
+
+
+def plain_error(exc: BaseException) -> str:
+    """Why a task ended in an error, in words for the user. Never the
+    provider's own text: it can quote the request."""
+    if isinstance(exc, ModelRefused):
+        return "The AI model refused to go on with it"
+    if not isinstance(exc, ProviderError):
+        return ("The AI model did not answer" if isinstance(exc, (TimeoutError, ConnectionError))
+                else "Something went wrong inside Freefall")
+    text = str(exc).lower()
+    if re.search(r"\b(?:401|403)\b|api key|sign(?:ed)? in|log ?in", text):
+        return "The AI model needs a valid key or sign-in"
+    if re.search(r"\b429\b|rate.?limit|usage limit|quota", text):
+        return "The AI model's usage limit was reached"
+    return "The AI model reported a problem"
 
 
 def cycled(acts: list[str]) -> bool:

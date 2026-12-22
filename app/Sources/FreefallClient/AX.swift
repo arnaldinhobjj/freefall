@@ -141,6 +141,16 @@ public struct AXNode: CustomStringConvertible {
         return set(kAXSelectedTextRangeAttribute, caret)
     }
 
+    /// Select everything a text field holds. True only when it reads back so.
+    public func selectAllText() -> Bool {
+        guard let length = value?.utf16.count else { return false }
+        var range = CFRange(location: 0, length: length)
+        guard let all = AXValueCreate(.cfRange, &range), set(kAXSelectedTextRangeAttribute, all),
+              let v = attr(kAXSelectedTextRangeAttribute), CFGetTypeID(v) == AXValueGetTypeID() else { return false }
+        var now = CFRange()
+        return AXValueGetValue(v as! AXValue, .cfRange, &now) && now.location == 0 && now.length == length  // type checked above
+    }
+
     @discardableResult
     public func set(_ name: String, _ value: CFTypeRef) -> Bool {
         AXUIElementSetAttributeValue(element, name as CFString, value) == .success

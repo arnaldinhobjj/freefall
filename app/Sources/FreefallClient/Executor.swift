@@ -78,16 +78,26 @@ public final class Executor {
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
+    /// The last `open` left no running app to send keys to (Background). Keys
+    /// are refused until a click or another `open`: the app before it is not
+    /// the one meant (Mac test: Cmd+N meant for Safari reached TextEdit).
+    var openedNothing = false
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
     public private(set) var postedCount = 0
     /// Element focused by the last background click, used by `type`.
     var lastFocused: AXNode?
-    /// A one-line field Freefall itself just clicked into (Background): the
-    /// next `type` replaces what it holds, as a real click in an address bar
+    /// A one-line field Freefall itself just clicked into (Background) or
+    /// focused by its number (`press #N`, `focus #N`, `type #N`): the next
+    /// `type` replaces what it holds, as a real click in an address bar
     /// selects it all. Mac test: the old URL plus the new text went to Google.
     var replaceOnType: AXNode?
+    /// The field the last command, a `type #N`, typed into, and the frame that
+    /// line was written for: a second one in the same turn goes on with the text.
+    var typedLast: (node: AXNode, frame: UInt32?)?
+    /// The element with the keyboard focus in an app. Replaceable in tests.
+    var focusedNode: (pid_t) -> AXNode? = { AXNode.application(pid: $0).focused }
     /// Drive mode with a target app refuses clicks that would land on another
     /// app's window. Sessions set this from the capture mode: on in Private
     /// mode, off when the whole screen is shared (the agent may act on any window).
@@ -197,8 +207,10 @@ public final class Executor {
 
     /// The pid of an app just opened from `path` (Background: keys go there next).
     public var pidOfOpenedApp: (String) -> pid_t? = { path in
-        let want = URL(fileURLWithPath: path).standardizedFileURL.path
-        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL.path == want }?.processIdentifier
+        let isIt: (NSRunningApplication) -> Bool = { Executor.isRunning($0, .app(path: path)) }
+        // Two copies can run: the one in front is the one that was opened.
+        if let front = Apps.frontmost, isIt(front) { return front.processIdentifier }
+        return NSWorkspace.shared.runningApplications.first(where: isIt)?.processIdentifier
     }
 
     // MARK: - Execute
@@ -211,6 +223,8 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
+        typedLast = nil
+        if case .type = cmd {} else if !cmd.isShow { replaceOnType = nil }  // only the very next step replaces
         if case .open(let name) = cmd { return open(name) }
         if case .type(let text) = cmd, mode == .drive || mode == .background,
            let body = Self.beforeReturn(text), typesIntoOneLine() {
@@ -255,6 +269,7 @@ public final class Executor {
                     return out
                 }
             }
+            if case .type(let text) = cmd, !text.isEmpty { selectOldText() }
             // Releases always go through; a new key or text must reach the target.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), !waitTargetFront() {
                 return ExecOutcome(ok: false, error: "off_target_window: \(targetApp ?? "the target app") is not in front, so keys would reach another app; "
@@ -298,7 +313,6 @@ public final class Executor {
 
     func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
-        if case .type = cmd {} else { replaceOnType = nil }  // only the very next step replaces
 
         switch cmd {
         case .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
@@ -314,12 +328,15 @@ public final class Executor {
             break
         }
 
-        guard let pid = targetPID(at: cursor) else { return fail("no_target_app") }
+        guard let pid = targetPID(at: cursor) else {
+            return fail(openedNothing ? Self.openedNothingError : "no_target_app")
+        }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
         }
         lastPID = pid
+        openedNothing = false
         let app = AXNode.application(pid: pid)
 
         // Clicks, Tab, Return and Escape can move the focus: a field clicked
@@ -342,15 +359,69 @@ public final class Executor {
         }
 
         // Fallback: events to the process; the real pointer stays put.
+        var events = planned
+        if case .type(let text) = cmd, !text.isEmpty {
+            selectOldText()
+            // No text field: the app reads the keys themselves (Calculator).
+            if held.isEmpty, text.count <= Self.maxTypedKeys, focusedNode(pid).map({ !$0.isText }) ?? true {
+                events = Self.keyEvents(text, stroke: strokeFor)
+            }
+        }
         let t = clock.now()
         do {
-            try postAll(planned, to: .process(pid))
+            try postAll(events, to: .process(pid))
         } catch {
             return fail("\(error)")
         }
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
-        return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
+        return ExecOutcome(ok: true, via: events.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: events, cursor: cursor)
+    }
+
+    static let openedNothingError = "no_target_app: the app that open named was not found running, "
+        + "so keys would reach another app; open it again or click in its window first"
+
+    /// Longer text goes in as unicode chunks: key by key would take seconds.
+    static let maxTypedKeys = 200
+    /// Between two typed keys, so an app that handles one at a time keeps up.
+    static let typedKeyPauseMs = 10
+
+    /// The key that types a character on the user's layout. Replaceable in tests.
+    var strokeFor: (String) -> KeyStroke? = { KeyboardLayout.shared.stroke(for: $0) }
+
+    /// Text as single key presses, for apps that read key codes: posted as
+    /// one unicode event, "12 * 34 =" left only the 1 in Calculator. Each
+    /// press carries its character too. Characters without a key, and line
+    /// breaks and tabs, stay unicode events.
+    static func keyEvents(_ text: String, stroke: (String) -> KeyStroke?) -> [OSEvent] {
+        var evs: [OSEvent] = []
+        for ch in text {
+            let s = String(ch), key = s.lowercased()
+            if !evs.isEmpty { evs.append(OSEvent(.sleep, ms: typedKeyPauseMs)) }
+            if key.count == 1, !ch.isNewline, ch != "\t", stroke(key) != nil {
+                let flags = s == key ? 0 : Keys.flags(for: ["shift"])
+                evs.append(OSEvent(.keyDown, key: key, flags: flags, text: s))
+                evs.append(OSEvent(.keyUp, key: key, flags: flags, text: s))
+            } else {
+                evs.append(OSEvent(.unicode, text: s))
+            }
+        }
+        return evs
+    }
+
+    /// The next `type` replaces what `node` holds, when it is a one-line field.
+    /// A password field is left alone: what it holds cannot be read back.
+    func replaceNext(in node: AXNode) {
+        replaceOnType = AXNode.singleLineRoles.contains(node.role) && !node.isSecure ? node : nil
+    }
+
+    /// Before typed keys: Cmd+A in the field whose text they replace. Only
+    /// while that field has the focus, or it would select something else.
+    func selectOldText() {
+        guard let n = replaceOnType else { return }
+        replaceOnType = nil
+        guard held.isEmpty, n.value != "", let f = focusedNode(n.pid), CFEqual(f.element, n.element) else { return }
+        _ = execute(.press(keys: ["cmd", "a"]), mapping: nil)
     }
 
     /// `text` without the line breaks at its end, or nil when it has none.
@@ -400,7 +471,7 @@ public final class Executor {
                 let t = clock.now()
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
                 lastFocused = n
-                replaceOnType = AXNode.singleLineRoles.contains(n.role) ? n : nil
+                replaceNext(in: n)
                 if n.role == "AXTextArea" { n.placeCaret(at: cursor) }  // text goes where the click was
                 var obs = n.summary
                 obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
@@ -422,6 +493,8 @@ public final class Executor {
         var readValue: () -> String?
         var isSettable: (String) -> Bool
         var set: (String, String) -> Bool
+        /// Select everything the field holds; false when that did not work.
+        var selectAll: () -> Bool
         var summary: () -> [String: String]
 
         init(_ node: AXNode) {
@@ -429,16 +502,18 @@ public final class Executor {
             readValue = { node.value }
             isSettable = { node.isSettable($0) }
             set = { node.set($0, $1 as CFString) }
+            selectAll = { node.selectAllText() }
             summary = { node.summary }
         }
 
         init(isSecure: Bool = false, readValue: @escaping () -> String?, isSettable: @escaping (String) -> Bool,
-             set: @escaping (String, String) -> Bool, summary: @escaping () -> [String: String] = { ["role": "AXTextArea"] })
+             set: @escaping (String, String) -> Bool, selectAll: @escaping () -> Bool = { false }, summary: @escaping () -> [String: String] = { ["role": "AXTextArea"] })
         {
             self.isSecure = isSecure
             self.readValue = readValue
             self.isSettable = isSettable
             self.set = set
+            self.selectAll = selectAll
             self.summary = summary
         }
     }
@@ -509,8 +584,9 @@ public final class Executor {
 
     func axType(_ text: String, into node: AXNode, planned: [OSEvent]) -> ExecOutcome? {
         let replace = replaceOnType.map { CFEqual($0.element, node.element) } ?? false
-        replaceOnType = nil
-        return axType(text, field: AXTextField(node), planned: planned, replace: replace)
+        let out = axType(text, field: AXTextField(node), planned: planned, replace: replace)
+        if out != nil { replaceOnType = nil }  // else the typed keys replace it
+        return out
     }
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent], replace: Bool = false) -> ExecOutcome? {
@@ -518,11 +594,12 @@ public final class Executor {
         let before = field.readValue() ?? ""
         let t = clock.now()
         // 0) Right after Freefall's own click into a one-line field: replace it.
-        if replace, !field.isSecure, !before.isEmpty, field.isSettable(kAXValueAttribute) {
+        let replacing = replace && !field.isSecure && !before.isEmpty
+        if replacing {
             if Self.normalizeAXText(before) == Self.normalizeAXText(text) {
                 return ExecOutcome(ok: true, via: "ax-replace", postedAt: t, observed: field.summary(), planned: planned)
             }
-            if field.set(kAXValueAttribute, text) {
+            if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, text) {
                 if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: false) {
                     var obs = field.summary()
                     obs["value"] = after
@@ -530,6 +607,7 @@ public final class Executor {
                 }
                 if let out = changedAnyway(before: before, field: field, via: "ax-replace", at: t, planned: planned) { return out }
             }
+            guard field.selectAll() else { return nil }  // then 1) replaces it
         }
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
@@ -543,6 +621,7 @@ public final class Executor {
             }
             if let out = changedAnyway(before: before, field: field, via: "ax-insert", at: t, planned: planned) { return out }
         }
+        if replacing { return nil }  // never add to the old text
         // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
         // fields report `"\n"` as their empty-block sentinel; drop it so we do
         // not prepend a stray leading newline/space before the dictated text.
@@ -635,11 +714,16 @@ public final class Executor {
         switch target {
         case .folder: return app.bundleIdentifier == "com.apple.finder"
         case .app(let path):
-            let url = URL(fileURLWithPath: path).standardizedFileURL
-            if app.bundleURL?.standardizedFileURL.path == url.path { return true }
-            guard let id = app.bundleIdentifier else { return false }
-            return Bundle(url: url)?.bundleIdentifier == id
+            let url = URL(fileURLWithPath: path)
+            return isSameApp(path: app.bundleURL?.path, id: app.bundleIdentifier, asPath: path) { Bundle(url: url)?.bundleIdentifier }
         }
+    }
+
+    static func isSameApp(path running: String?, id: String?, asPath path: String, wantedID: () -> String?) -> Bool {
+        func real(_ p: String) -> String { URL(fileURLWithPath: p).resolvingSymlinksInPath().standardizedFileURL.path }
+        if let running, real(running) == real(path) { return true }
+        guard let id else { return false }
+        return wantedID()?.lowercased() == id.lowercased()
     }
 
     static func frontIs(_ target: OpenTarget) -> Bool { Apps.frontmost.map { isRunning($0, target) } ?? false }
@@ -662,7 +746,7 @@ public final class Executor {
     func isTargetApp(_ path: String) -> Bool {
         guard let t = targetApp?.lowercased() else { return true }
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        if let running = Apps.find(t)?.bundleURL?.standardizedFileURL, running == url { return true }
+        if let running = Apps.find(t), Self.isRunning(running, .app(path: path)) { return true }
         if url.deletingPathExtension().lastPathComponent.lowercased() == t { return true }
         return Bundle(url: url)?.bundleIdentifier?.lowercased() == t
     }
@@ -680,6 +764,13 @@ public final class Executor {
     /// brain gets back is the kind (app or folder), never another app's name.
     func open(_ name: String) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
+        // Until the app is found, the next keys belong to no app, least of all the one before.
+        if mode == .background, targetApp == nil {
+            releaseAll()
+            lastPID = nil
+            lastFocused = nil
+            openedNothing = true
+        }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
         guard let target = resolveOpen(name) else { return fail("open_not_found") }
@@ -707,14 +798,24 @@ public final class Executor {
         }
         if mode == .background {
             // The app opened behind the user's: the next keys belong to it.
-            let pid: pid_t?
-            switch target {
-            case .app(let path): pid = pidOfOpenedApp(path)
-            case .folder: pid = Apps.find("com.apple.finder")?.processIdentifier
+            func find() -> pid_t? {
+                switch target {
+                case .app(let path): return pidOfOpenedApp(path)
+                case .folder: return Apps.find("com.apple.finder")?.processIdentifier
+                }
+            }
+            var pid = find()
+            let deadline = Date().addingTimeInterval(openFrontWait)
+            while pid == nil, Date() < deadline, !stopped {  // still starting
+                usleep(20_000)
+                pid = find()
             }
             if let pid, pid != ownPID {
                 if !held.isEmpty && lastPID != pid { releaseAll() }
                 lastPID = pid
+                openedNothing = false
+            } else {
+                observed["running"] = "no"  // openedNothing: the next keys are refused
             }
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
@@ -728,7 +829,8 @@ public final class Executor {
     /// Dry-run only re-reads it. Otherwise the AX action comes first; when the
     /// element has none, the command falls back to a click or typed keys at
     /// the element (the same path, and checks, as pixel commands).
-    public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?) -> ExecOutcome {
+    /// `frame` is the frame the line was written for: it tells one turn from the next.
+    public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?, frame: UInt32? = nil) -> ExecOutcome {
         func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
@@ -756,11 +858,23 @@ public final class Executor {
         lastPID = pid
         let app = AXNode.application(pid: pid)
         let t = clock.now()
+        // A second `type #N` for this field in the same turn: long text in parts.
+        var goesOn = false
+        if case .typeElement = cmd, let last = typedLast { goesOn = last.frame == frame && CFEqual(last.node.element, node.element) }
+        typedLast = nil
+        replaceOnType = nil
 
         func focus() -> Bool {
+            if goesOn, let f = focusedNode(pid), CFEqual(f.element, node.element) { return true }  // focusing again could select the text
             guard node.set(kAXFocusedAttribute, kCFBooleanTrue) else { return false }
             lastFocused = node
+            if !goesOn { replaceNext(in: node) }
             return true
+        }
+        func click() -> ExecOutcome {
+            let out = atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            if out.ok { if goesOn { replaceOnType = nil } else { replaceNext(in: node) } }
+            return out
         }
         // The pixel path at the element's centre, for elements without the AX action.
         func atCenter(_ c: Command) -> ExecOutcome {
@@ -781,15 +895,14 @@ public final class Executor {
             } else if preferAX, node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center)
             }
-            return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            return click()
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             // A click focuses a text field, but it presses anything else, and
             // the brain lets focus through without a safety check.
             guard node.isText else { return fail("bad_command: that element cannot take focus") }
-            return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            return click()
         case .typeElement(_, let text):
-            let click = { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) }
             let body = AXNode.singleLineRoles.contains(node.role) ? Self.beforeReturn(text) : nil
             let typed = body ?? text
             var out = typeIntoElement(typed, pid: pid, mapping: mapping, focus: focus,
@@ -799,6 +912,8 @@ public final class Executor {
                                           return node.isText ? self.axType(typed, into: node, planned: []) : self.axType(typed, app: app, planned: [])
                                       },
                                       clickCenter: click)
+            replaceOnType = nil
+            if out.ok, !typed.isEmpty, body == nil { typedLast = (node, frame) }
             if out.ok, body != nil { out = returnInElement(after: out, pid: pid, mapping: mapping, clickCenter: click) }
             if out.ok { out.cursor = center }
             return out
