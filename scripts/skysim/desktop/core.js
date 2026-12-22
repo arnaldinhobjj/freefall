@@ -1,5 +1,8 @@
 // The simulated desktop: windows, dock, dialogs, menus. Everything a check needs is on window.state.
 window.state = { log: [], apps: {} };
+// append() takes lists and gaps, as h() does
+const append0 = Element.prototype.append;
+Element.prototype.append = function (...kids) { append0.apply(this, kids.flat(9).filter(k => k != null && k !== false)); };
 const Sim = {
   today: new Date(2026, 11, 22), apps: {}, order: [], shown: {}, focusApp: 'Finder', tables: {},
   log(kind, data) { state.log.push({ t: Date.now(), kind, ...data }); },

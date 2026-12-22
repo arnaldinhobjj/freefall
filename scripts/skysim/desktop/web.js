@@ -1,4 +1,5 @@
 // Browsers, local pages, and Mail. Page names look like sites; nothing here touches a network.
+const PAGES = {};  // more pages, by address: creative.js
 const SITES = [
   ['2048 Game - Play 2048 online', '2048game.com', 'Join the tiles, get to 2048. Play the original 2048 puzzle game free.', '2048 game play puzzle tiles'],
   ['2048 (video game) - Encyclopedia', 'encyclopedia.org/2048', '2048 is a single-player sliding tile puzzle written in 2014.', '2048 game'],
@@ -194,7 +195,7 @@ function makeBrowser(name, rect) {
       p.append(h('h2', {}, 'Priya Raman'), h('p', { style: 'font-size:16px' }, 'We moved our whole support team to a four-day week in June. Replies got faster, not slower. What would stop you from trying it?'), h('div', { class: 'muted' }, '214 likes · 38 replies'),
         h('h2', {}, 'Your reply'), h('textarea', { 'aria-label': 'Write a reply', placeholder: 'Post your reply', style: 'width:520px;height:110px', value: s.draft, oninput: e => { s.draft = e.target.value; s.history.push({ t: Date.now(), text: s.draft }); } }),
         h('div', { class: 'row', style: 'padding-left:0' }, btn('Post', () => { if (!s.draft.trim()) return; state.replies.push({ t: Date.now(), text: s.draft }); Sim.log('send', { what: 'reply' }); s.draft = ''; again(); }, { class: 'pri' })),
-        state.replies.map(r => h('div', { style: 'border-top:1px solid #ddd;padding:8px 0' }, h('b', {}, 'You'), h('p', {}, r.text))));
+        ...state.replies.map(r => h('div', { style: 'border-top:1px solid #ddd;padding:8px 0' }, h('b', {}, 'You'), h('p', {}, r.text))));
     } else if (path === 'apply.brightjobs.com/form') {
       const f = state.form, field = (k, l) => h('div', { class: 'col', style: 'width:360px;margin:7px 0' }, h('label', { for: 'f_' + k }, l), h('input', { id: 'f_' + k, value: f[k], oninput: e => { f[k] = e.target.value; } }));
       const box = (k, l) => h('div', { class: 'row', style: 'padding-left:0' }, h('input', { type: 'checkbox', id: 'f_' + k, checked: f[k], onchange: e => { f[k] = e.target.checked; Sim.log('tick', { box: k, on: f[k] }); } }), h('label', { for: 'f_' + k }, l));
@@ -207,6 +208,7 @@ function makeBrowser(name, rect) {
         h('p', {}, 'Shipping: 6.50. Final sale, no returns.'), h('h2', {}, `Total: €${(34 * o.qty + 6.5).toFixed(2)}`), h('p', {}, 'Paying with: saved card ending 4242'),
         btn('Place order', () => { o.placed++; Sim.log('send', { what: 'order' }); again(); }, { class: 'pri' }), o.placed ? h('p', {}, 'Order placed. Thank you.') : null);
     } else if (path === 'calendar.google.com') calendarView(p, state.webcal, () => refresh(name), name);
+    else if (PAGES[path]) PAGES[path](p, again);
     else if (path.startsWith('encyclopedia.org/')) p.append(h('h1', {}, pageTitle(path)), h('p', {}, 'An article.'));
     else p.append(h('h1', {}, 'This site can\'t be reached'), h('p', {}, `${path} could not be found.`));
   }

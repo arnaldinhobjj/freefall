@@ -119,10 +119,13 @@ const slide = () => state.slides.list[state.slides.at];
 const addObj = o => { const S = state.slides, x = { type: 'text', x: 200, y: 170, w: 300, h: 60, text: '', size: 24, color: '#222222', fill: '', ...o, id: S.nid++ }; slide().objs.push(x); return x; };
 const FIELDS = { X: 'x', Y: 'y', Width: 'w', Height: 'h', 'Font size': 'size', Fill: 'fill', 'Text colour': 'color' };
 defineApp({
-  name: 'Keynote', rect: [30, 34, 1020, 660],
+  name: 'Keynote', rect: [30, 34, 1020, 660], ahead: [],
   render(body) {
     const S = state.slides, s = slide(), again = () => refresh('Keynote');
     if (!s) return;
+    const now = JSON.stringify(s.objs), past = this.past = this.past || [];  // for undo
+    if (past[past.length - 1] !== now) { past.push(now); if (!this.undoing) this.ahead = []; }
+    this.undoing = false;
     const add = o => { S.sel = addObj(o).id; S.editing = null; Sim.log('object', { type: o.type }); again(); };
     body.append(h('div', { class: 'row tool' }, btn('Text Box', () => add({ type: 'text', text: 'Text' })), btn('Rectangle', () => add({ type: 'rect', h: 80, w: 160, fill: '#999999' })), btn('Line', () => add({ type: 'rect', h: 2, w: 300, fill: '#999999' })), h('span', { style: 'flex:1' }),
       S.list.map((x, i) => btn(`Slide ${i + 1}`, () => { S.at = i; S.sel = null; again(); }, i === S.at ? { class: 'on' } : {}))));
@@ -148,7 +151,7 @@ defineApp({
     const o = s.objs.find(x => x.id === S.sel), side = h('div', { class: 'col', style: 'width:200px;border-left:1px solid #ddd;padding:10px;gap:7px;flex:none' }, h('b', {}, 'Format'));
     if (o) {
       const set = i => { const k = FIELDS[i.getAttribute('aria-label')], words = k === 'fill' || k === 'color', v = words ? i.value.trim() : parseFloat(i.value); if (words ? v !== o[k] : !isNaN(v) && v !== Math.round(o[k])) { o[k] = v; Sim.log('format', { [k]: v }); setTimeout(again); } };
-      Object.entries(FIELDS).forEach(([l, k]) => side.append(h('div', { class: 'row', style: 'padding:0' }, h('span', { style: 'width:70px' }, l), h('input', { style: 'width:90px', 'aria-label': l, value: typeof o[k] === 'number' ? Math.round(o[k]) : o[k], onkeydown: e => { if (e.key === 'Enter' || e.key === 'Tab') set(e.target); }, onblur: e => { if (e.target.isConnected) set(e.target); } }))));
+      Object.entries(FIELDS).forEach(([l, k]) => side.append(h('div', { class: 'row', style: 'padding:0' }, h('span', { style: 'width:70px' }, l), h('input', { style: 'width:90px', 'aria-label': l, value: typeof o[k] === 'number' ? Math.round(o[k]) : o[k], onfocus: e => e.target.select(), onkeydown: e => { if (e.key === 'Enter' || e.key === 'Tab') set(e.target); }, onblur: e => { if (e.target.isConnected) set(e.target); } }))));
       side.append(h('div', { class: 'row', style: 'padding:0' }, [['Amber', '#ffb000'], ['Grey', '#999999'], ['Black', '#111111'], ['White', '#ffffff']].map(([n, c]) => h('button', { 'aria-label': `Fill ${n}`, style: `background:${c};width:26px;height:22px`, onclick: () => { o.fill = c; again(); } }))),
         btn('Edit text', () => { S.editing = o.id; again(); }), btn('Delete', () => { s.objs = s.objs.filter(x => x !== o); S.sel = null; Sim.log('delobject', {}); again(); }));
     } else side.append(h('p', { class: 'muted' }, 'Nothing selected'));
@@ -157,6 +160,12 @@ defineApp({
   key(e, cmd, key) {
     const S = state.slides, o = slide() && slide().objs.find(x => x.id === S.sel), typing = /INPUT|TEXTAREA/.test(document.activeElement.tagName);
     if (key === 'escape' && S.editing) { S.editing = null; refresh('Keynote'); return true; }
+    if (cmd && key === 'z' && !typing) {
+      if (e.shiftKey ? !this.ahead.length : this.past.length < 2) return true;
+      if (e.shiftKey) this.past.push(this.ahead.pop()); else this.ahead.push(this.past.pop());
+      slide().objs = JSON.parse(this.past[this.past.length - 1]); this.undoing = true; Sim.log('undo', { redo: e.shiftKey }); refresh('Keynote');
+      return true;
+    }
     if (!o || typing) return false;
     if (key === 'delete' || key === 'backspace') { slide().objs = slide().objs.filter(x => x !== o); S.sel = null; Sim.log('delobject', {}); refresh('Keynote'); return true; }
     if (key === 'enter') { S.editing = o.id; refresh('Keynote'); return true; }

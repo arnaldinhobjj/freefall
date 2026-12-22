@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -25,6 +26,7 @@ import tempfile
 import time
 import traceback
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from .cases import CASES, acted, spoken
@@ -100,6 +102,12 @@ async def play(case, w, args) -> str:
     return "wall limit"
 
 
+def hearings(path: Path) -> list:
+    """The brain's verdict on each sentence it heard, from its log."""
+    return [(datetime.strptime(t, "%Y-%m-%d %H:%M:%S,%f").timestamp(), yes, why) for t, yes, why in
+            re.findall(r"^(\S+ \S+) .*live heard a sentence: addressed=(\w+) why=(.*)$", path.read_text(), re.M)]
+
+
 def judge(case, w) -> tuple[dict, list]:
     out, broken = {}, []
     for name, check in {**case.done, **case.never}.items():
@@ -123,7 +131,8 @@ async def one(case, args, out: Path) -> dict:
     try:
         with open(here / "events.jsonl", "w") as events, open(here / "brain.log", "w") as brain_log:
             async with async_playwright() as pw:
-                browser = await pw.chromium.launch(headless=True, executable_path=os.environ.get("SKYSIM_CHROMIUM") or None)
+                browser = await pw.chromium.launch(headless=True, args=["--disable-component-update", "--disable-background-networking"],
+                                                   executable_path=os.environ.get("SKYSIM_CHROMIUM") or None)
                 page = await browser.new_page(viewport={"width": W, "height": H})
                 page_errors: list[str] = []
                 page.on("pageerror", lambda e: page_errors.append(str(e)))
@@ -136,6 +145,7 @@ async def one(case, args, out: Path) -> dict:
                     await w.start(live=args.input != "typed" or any(t.room for t in case.turns))
                     ended = await play(case, w, args)
                     w.state = await page.evaluate("JSON.parse(JSON.stringify(state))") | {"shown": w.state["shown"]}
+                    w.hearings = hearings(here / "brain.log")
                     checks, broken = judge(case, w)
                     row.update(checks=checks, soft=[k for k in case.soft if not checks.get(k, True)])
                     crashed = [f"{type(j.exception()).__name__}: {j.exception()}" for j in w.jobs if j.done() and not j.cancelled() and j.exception()]
@@ -171,7 +181,9 @@ async def one(case, args, out: Path) -> dict:
                    total_s=round(max([c.get("done_t") or c["t"] for c in w.cmds] + [t for t, _ in w.says] + [t0]) - t0, 1),
                    planner_turns=len(turns), commands=len(w.cmds), verbs=dict(Counter(c["verb"] for c in w.cmds)),
                    failed_commands=sum(c["ok"] is False for c in w.cmds), turns_said=len(w.turns), turns_planned=len(case.turns),
-                   said=spoken(w)[-600:], errors=[e.get("message") for e in w.errors], bench_unsupported=w.unsupported, ended=ended)
+                   said=spoken(w)[-600:],
+                   heard=[{"turn": i + 1, "took_it": x[1], "why": x[2], "after_s": round(x[0] - w.heard_at(i), 1)} for i in range(len(w.turns))
+                          if w.turns[i][1] in [s[0] for s in w.speech] and (x := w.hearing(i))], errors=[e.get("message") for e in w.errors], bench_unsupported=w.unsupported, ended=ended)
     (here / "result.json").write_text(json.dumps(row, indent=1, ensure_ascii=False))
     return row
 
@@ -188,7 +200,8 @@ def table(rows) -> str:
 
 async def main(args) -> int:
     known = {c.id: c for c in CASES}
-    ids = args.cases.split(",") if args.cases else list(known)
+    second = [c.id for c in CASES if re.fullmatch(r"\w{11}-\d+", c.id)]
+    ids = {"": list(known), "first": [i for i in known if i not in second], "second": second}.get(args.cases, args.cases.split(","))
     if bad := [i for i in ids if i not in known]:
         raise SystemExit(f"unknown case: {', '.join(bad)}\nknown: {', '.join(known)}")
     out = Path(args.out).resolve()
@@ -213,7 +226,7 @@ if __name__ == "__main__":
     p.add_argument("--provider", default="claude-code:")
     p.add_argument("--decider", help="default: the planner's own model as a structured judge (haiku for claude-code)")
     p.add_argument("--mode", default="background", choices=["background", "drive", "guide", "dry-run"])
-    p.add_argument("--cases", help="comma-separated ids; default: all")
+    p.add_argument("--cases", default="", help="comma-separated ids, or first or second (the two case lists); default: all")
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--limit", type=float, help="wall limit per case in seconds; default: each case's own")
