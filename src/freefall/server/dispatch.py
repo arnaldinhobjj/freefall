@@ -476,6 +476,9 @@ class SessionBrain(Brain):
             return
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
+        if timing.line_start_t is not None and timing.line_done_t is not None:
+            s.mark("first_token", at=timing.line_start_t)
+            s.mark("first_line", at=timing.line_done_t)
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
         await s.emit("computer.safety.started", cmd_id=s.cmd_id)
@@ -537,6 +540,11 @@ class SessionBrain(Brain):
             ):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
+
+    def _turn_request(self, turn, frames, frame, table):
+        request = super()._turn_request(turn, frames, frame, table)
+        self.executor.s.mark("planner_request")
+        return request
 
     async def _turn(self, turn):
         result = await super()._turn(turn)

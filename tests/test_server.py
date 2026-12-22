@@ -816,6 +816,10 @@ def test_request_to_first_action_is_logged(monkeypatch, tmp_path):
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
             firsts = [kw for kind, kw in events if kind == "first_action"]
             assert len(firsts) == 1 and firsts[0]["source"] == "text" and firsts[0]["ms"] >= 0
+            # Where the wait went, in order, each in ms since the request.
+            stages = firsts[0]["stages"]
+            assert list(stages) == ["started", "planner_request", "first_token", "first_line"]
+            assert sorted(stages.values()) == list(stages.values()) and stages["first_line"] <= firsts[0]["ms"]
 
     asyncio.run(run())
 

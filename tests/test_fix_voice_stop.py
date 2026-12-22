@@ -102,7 +102,7 @@ def test_a_typed_stop_drops_speech_too():
         s = hands_free_session("yes")
         backend = LocalLiveBackend(SlowSTT())
         s.live = LiveAgent(s, backend, Resolver(None, None, s.ring.newest), None)
-        backend.utterances.put_nowait(tone(0.5))
+        backend.utterances.put_nowait((tone(0.5), None))
         s.job = asyncio.create_task(asyncio.sleep(10))
         assert await s.steer_job("stop", always=True)
         assert backend.utterances.empty()

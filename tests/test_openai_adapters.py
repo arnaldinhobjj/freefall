@@ -24,10 +24,10 @@ QUESTIONS = [
 @contextmanager
 def mock_http(handler):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    # Decisions uses the pooled client from providers._http; Jev opens its own.
-    with patch("httpx.AsyncClient", return_value=client), patch(
+    # All of them use the pooled client from providers._http.
+    with patch("freefall.providers.openai_responses.client", return_value=client), patch(
         "freefall.decide.openai_decisions.client", return_value=client
-    ):
+    ), patch("freefall.decide.jev.client", return_value=client):
         yield client
 
 

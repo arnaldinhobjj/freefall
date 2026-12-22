@@ -256,3 +256,23 @@ def test_cli_learn_report_and_reset(tmp_path, monkeypatch, capsys):
     assert cli.main(["learn", "--reset"]) == 0
     assert "forgot everything learned" in capsys.readouterr().out
     assert not (tmp_path / "learning" / "experience.jsonl").exists()
+
+
+def test_lessons_are_read_once_until_the_file_changes(tmp_path, monkeypatch):
+    parsed = []
+    real = learn.Experience.from_dict.__func__
+    monkeypatch.setattr(learn.Experience, "from_dict", classmethod(lambda cls, d: parsed.append(1) or real(cls, d)))
+
+    def task(name):
+        return learn.Experience(1.0, name, "Mail", "done", 0.9, 1, 1.0, steps=[learn.Step("open", 'open "Mail"')])
+
+    a, b = learn.Learner(tmp_path / "e.jsonl"), learn.Learner(tmp_path / "e.jsonl")
+    a.record(task("open mail"))
+    assert len(parsed) == 1  # read when the task ended...
+    assert a.lessons("open mail") and a.lessons("open mail") and len(parsed) == 1  # ...not when the next one starts
+    b.record(task("open the calendar"))  # another process
+    assert [e.task for e in a.load()] == ["open mail", "open the calendar"]
+    a.load().clear()
+    assert len(a.load()) == 2
+    a.reset()
+    assert a.load() == []

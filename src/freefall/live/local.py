@@ -32,6 +32,11 @@ from .base import LiveEvent
 RATE = 24_000  # what the client sends
 MIN_UTTERANCE_S = 0.12  # less voice than this (a click, a tap) is not transcribed; a quick "stop" has ~0.2 s
 MIN_SILENCE_MS = 700
+# After this much quiet, transcribe what was said while the rest of the pause
+# that ends a sentence (MIN_SILENCE_MS) is still running: the transcript is
+# then ready, or nearly, when the sentence is over. Nothing is handed over
+# before that, and it is dropped when the user goes on talking.
+EARLY_STT_MS = 300
 FLOOR_WINDOW_S = 3.0  # always listening: a fan or AC must not keep the detector open
 log = logging.getLogger("freefall.live")  # hands free in a room: allow a breath mid-sentence
 
@@ -50,7 +55,9 @@ class LocalLiveBackend:
         self.vad = EnergyVAD(rate=RATE, hangover_ms=max(MIN_SILENCE_MS, int(silence_ms or 0)),
                              max_utterance_s=max_utterance_s, floor_window_s=FLOOR_WINDOW_S)
         self.q: asyncio.Queue[LiveEvent] = asyncio.Queue()
-        self.utterances: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=8)
+        # (audio, its transcription when one was started during the closing pause)
+        self.utterances: asyncio.Queue[tuple[bytes, asyncio.Task | None] | None] = asyncio.Queue(maxsize=8)
+        self._early: asyncio.Task | None = None
         self.worker: asyncio.Task | None = None
         self.frames_sent = 0
         self.reconnects = 0
@@ -85,20 +92,65 @@ class LocalLiveBackend:
                 await self.q.put(LiveEvent("activity", active=True))
             elif ev.kind == "speech":
                 self._maybe_partial(ev.pcm)
+                self._maybe_early(ev.pcm)
             elif ev.kind == "end":
                 self.ended = self.utt
                 await self.q.put(LiveEvent("activity", active=False))
                 # Voiced time, not the cut: the cut also holds the pause
                 # that ended it and the lead-in before it.
                 seconds = self.vad.last_voiced_s
+                early, self._early = self._early, None
                 if seconds < MIN_UTTERANCE_S:
+                    self._drop(early)
                     log.info("live dropped a sound: too short (%.2f s of voice)", seconds)
                     continue
                 try:
-                    self.utterances.put_nowait(ev.pcm)
+                    self.utterances.put_nowait((ev.pcm, early))
                 except asyncio.QueueFull:
+                    self._drop(early)
                     self.dropped += 1  # transcription far behind: keep the mic loop moving
                     log.warning("live dropped a sentence: speech-to-text is %d sentences behind", self.utterances.qsize())
+
+    @staticmethod
+    def _drop(task: asyncio.Task | None) -> None:
+        if task is not None:
+            task.cancel()
+
+    def _forget_early(self) -> None:
+        self._drop(self._early)
+        self._early = None
+
+    def _maybe_early(self, pcm: bytes) -> None:
+        """Start (or drop) the transcription that overlaps the closing pause."""
+        vad = self.vad
+        quiet_ms = vad._silent_samples * 1000 / vad.rate
+        if quiet_ms < EARLY_STT_MS:
+            if self._early is not None and quiet_ms == 0:
+                self._forget_early()  # still talking
+            return
+        if self._early is None:
+            # A short sound is not transcribed at all; a sentence behind
+            # another one waits its turn.
+            if vad._utt_voiced / vad.rate >= MIN_UTTERANCE_S and self.utterances.empty():
+                self._early = asyncio.get_running_loop().create_task(self.stt.transcribe(pcm, RATE))
+                self._early.add_done_callback(lambda t: t.cancelled() or t.exception())  # _text_of tries again
+        elif not self._still():
+            # Too soft to count as speech, too loud for silence: perhaps the
+            # end of the sentence. Transcribe all of it when it is over.
+            self._drop(self._early)
+
+    def _still(self) -> bool:
+        """The newest chunk is well below what counts as speech here."""
+        vad = self.vad
+        floor = max(vad.noise_db, min(db for _, db in vad._recent))
+        return vad._recent[-1][1] <= max(vad.min_db, floor + vad.margin_db) - 6
+
+    async def _text_of(self, pcm: bytes, early: asyncio.Task | None) -> str:
+        if early is not None:
+            await asyncio.wait({early})
+            if not early.cancelled() and early.exception() is None:
+                return early.result().strip()
+        return (await self.stt.transcribe(pcm, RATE)).strip()
 
     @property
     def hearing(self) -> bool:
@@ -109,14 +161,18 @@ class LocalLiveBackend:
         """The user pressed Stop: forget speech that has not become a request
         yet (still open, waiting, or being transcribed), as push to talk does."""
         self.epoch += 1
+        self._forget_early()
         while not self.utterances.empty():
-            self.utterances.get_nowait()
+            item = self.utterances.get_nowait()
+            if item is not None:
+                self._drop(item[1])
         if self.vad.flush():
             self.q.put_nowait(LiveEvent("activity", active=False))
         self.ended = self.utt  # a partial still being transcribed is too late
 
     async def drop_audio(self) -> None:
         self.vad.drop()
+        self._forget_early()
         if self.ended < self.utt:  # mid-sentence; a partial still being transcribed is now too late
             self.ended = self.utt
             log.info("live dropped a sentence: muted before it ended")
@@ -158,14 +214,16 @@ class LocalLiveBackend:
     async def _transcribe_loop(self) -> None:
         """One utterance at a time, in the order spoken."""
         while True:
-            pcm = await self.utterances.get()
-            if pcm is None:
+            item = await self.utterances.get()
+            if item is None:
                 return
+            pcm, early = item
             epoch = self.epoch
             self.transcribing = True
             try:
-                text = (await self.stt.transcribe(pcm, RATE)).strip()
+                text = await self._text_of(pcm, early)
             except asyncio.CancelledError:
+                self._drop(early)
                 raise
             except Exception as exc:
                 log.warning("live speech-to-text %s failed: %s", self.stt_name, type(exc).__name__)
@@ -204,6 +262,7 @@ class LocalLiveBackend:
         if self.closed:
             return
         self.closed = True
+        self._drop(self._early)
         if self._partial is not None and not self._partial.done():
             self._partial.cancel()
             await asyncio.gather(self._partial, return_exceptions=True)

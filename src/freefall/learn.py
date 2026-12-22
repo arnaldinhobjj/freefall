@@ -244,11 +244,17 @@ class Learner:
     def __init__(self, path: str | Path | None, *, examples: int = 2):
         self.path = Path(path) if path else None
         self.examples = max(0, examples)
+        self._cached: tuple[tuple[int, int, int], list[Experience]] | None = None  # (file state, its records)
 
     # ---------------------------------------------------------------- storage
     def load(self) -> list[Experience]:
         if self.path is None or not self.path.exists() or not _trusted(self.path):
             return []
+        # Read right before the planner's first request: parsing the whole
+        # file again for each task would hold that request up.
+        state = self._state()
+        if self._cached is not None and state is not None and self._cached[0] == state:
+            return list(self._cached[1])
         out = []
         try:
             with self.path.open(encoding="utf-8", errors="replace") as f:
@@ -261,7 +267,18 @@ class Learner:
                         out.append(e)
         except OSError:
             return []
-        return out[-MAX_RECORDS:]
+        out = out[-MAX_RECORDS:]
+        # Not cached when the file changed while it was read.
+        self._cached = (state, out) if state is not None and state == self._state() else None
+        return list(out)
+
+    def _state(self) -> tuple[int, int, int] | None:
+        """Which version of the file this is; it changes with every write."""
+        try:
+            st = self.path.stat() if self.path is not None else None
+        except OSError:
+            return None
+        return (st.st_ino, st.st_size, st.st_mtime_ns) if st is not None else None
 
     def record(self, exp: Experience) -> None:
         """Append one finished task. Best effort: never fails a task."""
@@ -281,6 +298,7 @@ class Learner:
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(line)
             self._prune()
+            self.load()  # the task is over: read it now, not when the next one starts
         except OSError:
             pass
 
