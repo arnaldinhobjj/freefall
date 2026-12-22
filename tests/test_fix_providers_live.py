@@ -73,6 +73,31 @@ def test_gemini_microphone_survives_a_dropped_socket():
     assert "audio" in got[1][2]["realtimeInput"]
 
 
+def test_stopping_a_gemini_live_turn_leaves_no_tasks():
+    async def server(ws):
+        await ws.recv()
+        await ws.send(json.dumps({"setupComplete": {}}))
+        await ws.wait_closed()
+
+    async def go():
+        async with serve(server, "127.0.0.1", 0) as srv:
+            port = next(iter(srv.sockets)).getsockname()[1]
+            p = GeminiLiveProvider(api_key="k", base_url=f"http://127.0.0.1:{port}/v1beta")
+
+            async def turn():
+                async for _ in p.stream([Message("user", "hi")]):
+                    pass
+
+            t = asyncio.create_task(turn())
+            await asyncio.sleep(0.3)
+            t.cancel()
+            await asyncio.gather(t, return_exceptions=True)
+            names = [x.get_coro().__qualname__ for x in asyncio.all_tasks()]
+            return [n for n in names if n in ("Event.wait", "Connection.recv")]
+
+    assert asyncio.run(go()) == []
+
+
 class StubSocket:
     def __init__(self):
         self.sent: list[dict] = []
