@@ -494,6 +494,8 @@ public final class ClientSession {
         if frames.count > history.capacity, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
         events.frame(f)
+        latestSeq = f.seq
+        if emptyReads >= 4 { emptyReads = 0 }
         refreshElements(seq: f.seq, mapping: f.mapping)
     }
 
@@ -502,17 +504,22 @@ public final class ClientSession {
     var tables = ElementTableStore<AXNode>()
     var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
     var readingElements = false
+    var emptyReads = 0  // in a row, on the whole screen
+    var latestSeq: UInt32 = 0
     var pendingElements: (seq: UInt32, mapping: Mapping)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
 
     /// After each frame, read the target app's element table for it and send
     /// it when it changed (else a short `unchanged` note, so the brain knows
-    /// the table it has still holds for this frame). Only with a target app:
-    /// the table holds that app's elements and nothing else (in Private mode,
-    /// of the process instance the capture is bound to). One read at a time;
-    /// the newest frame waiting goes next.
+    /// the table it has still holds for this frame). With a target app the
+    /// table holds that app's elements and nothing else (in Private mode, of
+    /// the process instance the capture is bound to). On the whole screen it
+    /// is the app in front, as far as the frame shows it: from the picture
+    /// alone a local model missed the Format menu and Calculator's keys (Mac
+    /// test). One read at a time; the newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+        let front = config.targetApp == nil
+        guard !stopped, !(front && config.captureMode == .app) else { return }
         let bound = capturer?.bound
         if config.isPrivate && bound == nil { return }
         if readingElements {
@@ -521,10 +528,15 @@ public final class ClientSession {
         }
         readingElements = true
         let target = config.targetApp
-        axWork.async { [weak self] in
+        let own = ProcessInfo.processInfo.processIdentifier
+        // Watching costs little: without a task, a read rests three times as long as it took.
+        let rest = front && runningTask == nil ? min(2, 3 * (elementReads.last ?? 0) / 1000) : 0
+        axWork.asyncAfter(deadline: .now() + rest) { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            var (entries, truncated) = ElementReader.table(of: app, mapping: mapping, limit: front ? 100 : ElementOrdering.defaultLimit, front: front)
+            // Another app came forward during the read: this table is not what the frame shows.
+            if front, let now = Apps.frontmost?.processIdentifier, now != own, now != app?.processIdentifier { (entries, truncated) = ([], false) }
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -535,7 +547,15 @@ public final class ClientSession {
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
+                } else if front, entries.isEmpty, self.emptyReads < 4 {
+                    // An app that just opened answers late, and a still screen sends no new frame.
+                    self.emptyReads += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                        guard let self, !self.readingElements, self.latestSeq == seq else { return }
+                        self.refreshElements(seq: seq, mapping: mapping)
+                    }
                 }
+                if !entries.isEmpty { self.emptyReads = 0 }
             }
         }
     }

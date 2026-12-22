@@ -4,8 +4,9 @@ import FreefallCore
 /// Reads the target app's element table (`ax.elements`) with the same walk
 /// `ax.query` uses (`AXSearch`), and re-reads one element before acting.
 ///
-/// Privacy: only the app the capture is bound to (pid plus start time) is
-/// read, never another app; password fields and what is under them are never
+/// Privacy: in Private mode only the app the capture is bound to (pid plus
+/// start time) is read, never another app. When the whole screen is shared
+/// (`front`) it is the app in front, and only what the frame shows of it. Password fields and what is under them are never
 /// listed; elements whose top-left is not on the frame are skipped.
 public enum ElementReader {
     /// Roles the model acts on directly (listed first).
@@ -20,10 +21,10 @@ public enum ElementReader {
     }
 
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
-    public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit)
+    public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit, front: Bool = false)
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
-        let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000)
+        let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: front ? 2500 : 4000, front: front)
         let entries: [ElementEntry<AXNode>] = found.compactMap { node, info in
             guard let snap = snapshot(node) else { return nil }
             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)

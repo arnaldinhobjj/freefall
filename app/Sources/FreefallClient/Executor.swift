@@ -830,7 +830,8 @@ public final class Executor {
     // MARK: element commands (press #N, type #N "...", focus #N)
 
     /// Act on an element of an `ax.elements` table. Refuses an element that
-    /// is not in the target app (`off_target_element`) and one whose role,
+    /// is not in the target app, or on the whole screen not in the app in
+    /// front (`off_target_element`), and one whose role,
     /// name or frame changed since the table was sent (`stale_target`).
     /// Dry-run only re-reads it. Otherwise the AX action comes first; when the
     /// element has none, the command falls back to a click or typed keys at
@@ -841,8 +842,11 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        let found = targetApp == nil ? frontmostPID() : targetApp.flatMap { Apps.find($0)?.processIdentifier }
+        guard let pid = found else { return fail("no_target_app") }
+        guard expected.pid == pid, node.pid == pid else {
+            return fail("off_target_element", targetApp == nil ? "another app is in front now" : nil)
+        }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }

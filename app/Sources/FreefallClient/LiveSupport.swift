@@ -42,17 +42,33 @@ public enum AXSearch {
 
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+    ///
+    /// `front`: the whole screen is shared and this is the app in front. Only
+    /// what the frame shows then counts: its focused window and its menu bar
+    /// (with an open menu), without elements another app's window covers.
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
+                        front: Bool = false) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
-        let root = AXNode.application(pid: a.processIdentifier)
+        let pid = a.processIdentifier
+        let root = AXNode.application(pid: pid)
         var out: [(AXNode, AXElementInfo)] = []
-        var stack = root.allWindows
+        var stack = front ? frontRoots(root) : root.allWindows
+        let windows = front ? layerZeroWindows() : []
         var seen = 0
         while let n = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
             let role = n.role
             if isSecure(role: role, subrole: n.subrole) { continue }  // and nothing under it
+            if role == "AXMenuBarItem", front, (n.attr(kAXSelectedAttribute) as? Bool) != true {
+                // A closed menu: its name is on screen, its items are not.
+                if let f = n.frame, f.width > 1, f.height > 1, let p = m.toShot(f.minX, f.minY), let q = m.toShot(f.maxX - 0.5, f.maxY - 0.5),
+                   let title = n.title.nilIfEmpty {
+                    out.append((n, AXElementInfo(role: role, title: title, x: p.x, y: p.y, w: max(1, q.x - p.x), h: max(1, q.y - p.y))))
+                }
+                continue
+            }
             if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
+               !front || visible(CGPoint(x: f.midX, y: f.midY), pid: pid, windows: windows),
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
@@ -69,6 +85,34 @@ public enum AXSearch {
             if !AXNode.textRoles.contains(role) { stack.append(contentsOf: n.children.reversed()) }
         }
         return (a.localizedName, out)
+    }
+
+    /// Where the walk of the front app starts, last first (it is a stack):
+    /// the menu bar, then the window that has the keyboard. Without one (the
+    /// desktop, for Finder) every window, or what the app has instead.
+    static func frontRoots(_ app: AXNode) -> [AXNode] {
+        let main = [app.node(kAXFocusedWindowAttribute), app.node(kAXMainWindowAttribute)].compactMap { $0 }.first
+        var roots = main.map { [$0] } ?? Array(app.allWindows.reversed())
+        if roots.isEmpty { roots = app.children.filter { $0.role != "AXMenuBar" } }
+        if let bar = app.node(kAXMenuBarAttribute) { roots.append(bar) }
+        return roots
+    }
+
+    /// Ordinary windows on screen, front to back, without Freefall's own.
+    static func layerZeroWindows() -> [(pid: pid_t, frame: CGRect)] {
+        let own = ProcessInfo.processInfo.processIdentifier
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return info.compactMap { w in
+            guard (w[kCGWindowLayer as String] as? Int) == 0, let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != own,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
+            return (pid, CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0))
+        }
+    }
+
+    /// Whether the app `pid` shows this point: false when another app's window is on top there.
+    static func visible(_ p: CGPoint, pid: pid_t, windows: [(pid: pid_t, frame: CGRect)]) -> Bool {
+        guard let top = windows.first(where: { $0.frame.contains(p) }) else { return true }  // the desktop, or a menu
+        return top.pid == pid
     }
 
     /// The app's on-screen window rectangles in frame pixels (the same
