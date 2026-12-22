@@ -23,10 +23,18 @@ cask "freefall" do
 
   app "Freefall.app"
 
+  # A menu-bar app with no Dock icon is usually running: quit it (and with it
+  # its brain) before its files go.
+  uninstall quit: "ai.freefall.app"
+
   zap trash: [
     "~/.freefall",
     "~/Library/Application Support/Freefall",
+    "~/Library/Caches/ai.freefall.app",
     "~/Library/Caches/Freefall",
+    "~/Library/HTTPStorages/ai.freefall.app",
     "~/Library/Logs/Freefall",
+    "~/Library/Preferences/ai.freefall.app.plist",
+    "~/Library/Saved Application State/ai.freefall.app.savedState",
   ]
 end
