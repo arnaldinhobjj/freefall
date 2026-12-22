@@ -559,6 +559,22 @@ fn redirects_are_not_followed() {
     }
 }
 
+/// httpx's `read=60` limits the wait for each piece of the body, so a server
+/// that goes quiet mid-reply fails instead of hanging the task for good.
+#[test]
+fn a_stalled_stream_times_out() {
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 5000\r\n\r\n";
+    let (port, _rx) = serve_raw(vec![Some(format!("{head}data: {{\"choices\":[{{\"delta\":{{\"content\":\"a\"}}}}]}}\n\n"))]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let http = Http::new(std::time::Duration::from_millis(300));
+        let _ = tx.send(run(&mut provider_at("ollama:m", "ollama", port, http)));
+    });
+    let (text, err) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("still waiting on a silent server");
+    assert_eq!(text, "a");
+    assert!(err.unwrap().contains("timeout"));
+}
+
 /// The same for speech to text, whose Gemini key goes in `x-goog-api-key`.
 #[test]
 fn transcription_does_not_follow_redirects() {

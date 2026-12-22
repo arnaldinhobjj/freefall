@@ -772,6 +772,9 @@ fn agent(proxy: bool, read_timeout: Duration) -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_body(None)
         .timeout_recv_response(Some(read_timeout))
+        // The wait for each piece, not the whole reply: a server that goes
+        // quiet mid-stream fails instead of blocking the caller for good.
+        .timeout_per_read(Some(read_timeout))
         .timeout_send_body(Some(Duration::from_secs(30)))
         .max_idle_age(KEEPALIVE)
         .max_idle_connections(100)
