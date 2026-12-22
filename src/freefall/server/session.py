@@ -249,6 +249,7 @@ class Session:
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.conversation = []  # other modes: (when, request, outcome), oldest first
+        self.last_turn: tuple[float, bool, str] | None = None  # (when, ended on a question, what it was about)
         self.guard_refresh = None
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -335,6 +336,13 @@ class Session:
                 if c.changed:
                     live_log.info("speech check: changed a callout (%s)", ", ".join(sorted(set(c.reasons))))
                     data = {**data, "params": {**data["params"], key: c.text}}
+            p = data["params"]
+            if isinstance(p.get("title"), str) and isinstance(p.get("text"), str) \
+                    and speech.check(f"{p['title']}: {p['text']}").text != f"{p['title']}: {p['text']}" \
+                    and speech.check(p["title"]).text == p["title"] and speech.check(p["text"]).text == p["text"]:
+                # A panel titled "Password" with the password under it.
+                live_log.info("speech check: hid a panel's text")
+                data = {**data, "params": {**p, "text": speech.HIDDEN}}
         elif kind == "task.updated" and isinstance(data.get("notes"), list):
             notes = [speech.check(n).text if isinstance(n, str) else n for n in data["notes"]]
             if notes != data["notes"]:
@@ -998,6 +1006,25 @@ class Session:
         now = self.clock.now()
         return [(q, a) for t, q, a in self.conversation[-CONVERSATION:] if now - t <= CONVERSATION_S]
 
+    # "yes", "go ahead", "do it": says nothing itself about what will happen.
+    AGREES = re.compile(r"^(?:yes|yeah|yep|sure|ok|okay|go ahead|do it|please do|go on|that one|confirm)\b", re.I)
+
+    def gate_extra(self, text):
+        """What the safety gate must know besides the request itself. An
+        answer to Freefall's question ("yes") belongs to the task that asked:
+        without it the click that places the order would look harmless."""
+        parts = []
+        if self.last_turn and self.clock.now() - self.last_turn[0] <= CONVERSATION_S \
+                and (self.last_turn[1] or self.AGREES.match(text.strip()) or steer.is_steer(text)):
+            parts.append(self.last_turn[2])
+        parts += instructions.risky(self.instructions)
+        return "; ".join(parts)
+
+    def knows_rule(self, rule):
+        """Is there a rule that "forget that ..." means? If not it is a task."""
+        self.reload_instructions()
+        return bool(instructions.matching(self.instructions, rule.text))
+
     def remember_turn(self, request, outcome):
         self.conversation.append((self.clock.now(), request[:300], (outcome or "(nothing)")[:400]))
         del self.conversation[:-CONVERSATION]
@@ -1069,7 +1096,8 @@ class Session:
         # always planned by the model.
         if key is None and provider is None and (change := overlay_style.parse(text)) is not None:
             return self.start_restyle(text, change)
-        if key is None and provider is None and (rule := instructions.parse(text)) is not None:
+        if key is None and provider is None and ask and (rule := instructions.parse(text)) is not None \
+                and not (rule.kind == "remove" and not self.knows_rule(rule)):
             return self.start_instruction(text, rule)
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
@@ -1102,6 +1130,7 @@ class Session:
         self.current = t.id
         live_log.info("task %s started: mode=%s provider=%s%s", t.id, self.mode, provider or self.cfg.provider,
                       " (from a partial transcript)" if partial else "")
+        b.gate_extra = self.gate_extra(text)
         self.job = asyncio.create_task(self.plan(b, t, ask=ask))
         self.job_brain = b
         return self.describe(t)
@@ -1215,6 +1244,9 @@ class Session:
                 if result.status == "asked":
                     outcome = f"you asked the user: {outcome}"
                 self.remember_turn(t.title, outcome)
+                asks = result.status == "asked" or outcome.rstrip().endswith("?")
+                self.last_turn = (self.clock.now(), asks, "; ".join(
+                    x for x in (getattr(b, "gate_extra", ""), getattr(b, "task", "") or t.title, outcome) if x)[-1200:])
             self.tasks.note(result.summary or result.status, t.id)
             live_log.info("task %s ended: %s", t.id, result.status)
             # "asked": the model put a question to the user (spoken as a say
@@ -1330,14 +1362,14 @@ class Session:
         return self.describe(t)
 
     def reload_instructions(self):
-        """Read the file again: Settings or an editor may have changed it."""
-        saved = instructions.path(self.cfg)
-        if saved is not None and saved.exists():
+        """Read the file again: Settings or an editor may have changed or
+        deleted it. Under zero retention nothing is written, so what this
+        session was told since it started is only in memory."""
+        if instructions.path(self.cfg) is not None and not getattr(self.cfg, "zero_retention", False):
             self.instructions = instructions.load(self.cfg)
 
     async def run_instruction(self, t, change):
-        if not getattr(self.cfg, "zero_retention", False):
-            self.reload_instructions()  # else a rule saved in Settings would be overwritten
+        self.reload_instructions()  # else a rule saved in Settings would be overwritten
         self.instructions, line = instructions.apply(self.instructions, change)
         if change.kind != "show":
             try:
