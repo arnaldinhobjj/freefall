@@ -301,3 +301,46 @@ fn removing_text_in_an_editor_asks() {
     assert!(v.reason.starts_with("deletes"));
     assert!(gate.rule_check(&code).is_none());
 }
+
+#[test]
+fn a_held_modifier_and_a_held_key_are_checked_like_a_press() {
+    let g = |front: &'static str| SafetyGate {
+        platform: Platform::MacOs,
+        frontmost: Some(Box::new(move || Some(front.to_string()))),
+        ..Default::default()
+    };
+    let mut f = g("Finder");
+    f.check(&cmd("hold cmd"), None, "");
+    assert_eq!(f.check(&cmd("press backspace"), None, "").reason, "deletes: cmd+delete");
+    f.check(&cmd("release cmd"), None, "");
+    assert_eq!(f.check(&cmd("press backspace"), None, "").reason, "");
+    assert_eq!(g("Terminal").check(&cmd("hold return"), None, "").action, Action::Confirm);
+    assert_eq!(g("Terminal").check(&cmd("press control+m"), None, "").action, Action::Confirm);
+    assert_eq!(g("Notes").check(&cmd("press control+m"), None, "").action, Action::Allow);
+    assert_eq!(g("1Password").check(&cmd("hold a"), None, "").action, Action::Deny);
+}
+
+#[test]
+fn a_line_break_does_not_rename_a_removal_and_any_removal_forgets_the_path() {
+    let home = scratch("forget");
+    let mut g = terminal_gate(&home, false);
+    let mine = home.join("mine").to_string_lossy().into_owned();
+    let v = g.rule_check(&typed(&format!("rm -r {mine}\n"))).unwrap();
+    assert!(v.reason.starts_with("deletes"), "{}", v.reason);
+    for line in [format!("rmdir {mine}"), format!("mv {mine} {mine}2"), format!("rm '{mine}'")] {
+        g.created.insert(mine.clone());
+        g.record_created(&line);
+        assert!(g.created.is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn basic_as_a_word_is_not_a_credential() {
+    use freefall_brain_core::redact::{MARK, redact_with};
+    assert_eq!(redact_with("the basic settings", &[], &[]), "the basic settings");
+    assert_eq!(redact_with(&format!("Basic {}{}", "dXNl", "cjpw"), &[], &[]), format!("Basic {MARK}"));
+    assert_eq!(
+        redact_with(&format!("Authorization: Basic {}{}", "abc", "defgh"), &[], &[]),
+        format!("Authorization: Basic {MARK}")
+    );
+}

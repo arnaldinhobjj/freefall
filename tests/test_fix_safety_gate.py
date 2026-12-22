@@ -1,7 +1,6 @@
 """Ways an acting step used to reach the computer without the question the
 safety gate should have asked, and the state the gate keeps between steps."""
 import asyncio
-import json
 import sys
 
 import pytest
