@@ -195,7 +195,7 @@ def test_drive_consent_omitted_from_planner_hints():
         async with client() as (ws, s):
             await send(ws, "client.state", drive_consent=False, frontmost_app="Notes")
             await asyncio.sleep(0.05)
-            hints = "\n".join(s.brain(planning=False).hints)
+            hints = "\n".join(s.brain(planning=False).live_hints())
             assert "drive_consent" not in hints
             assert "Notes" in hints
 
@@ -874,3 +874,12 @@ def test_an_agent_acting_through_mcp_is_announced(monkeypatch):
             assert (await until(ws, "agent.notice")) == {"op": "act", "text": "click 1 1; wait 1"}
 
     asyncio.run(run())
+
+
+def test_each_turn_is_told_the_app_in_front_now_not_the_one_at_the_start():
+    s = Session(Config(provider="fake:scripted", decider="local"))
+    s.state = {"frontmost_app": "TextEdit", "pointer": {"x": 1, "y": 2}, "drive_consent": True}
+    b = s.brain(planning=True)
+    s.state.update(frontmost_app="Safari")
+    assert "Safari" in b.live_hints()[0] and "TextEdit" not in "".join(b.live_hints() + b.hints)
+    assert "drive_consent" not in b.live_hints()[0]

@@ -1196,9 +1196,7 @@ class Session:
                 redact_pii=getattr(cfg, "redact_pii", False),
             ),
         )
-        state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
-        if state_hint:
-            b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
+        b.live_hints = self.state_hint
         if guide and self.guide_history:
             b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
@@ -1213,6 +1211,13 @@ class Session:
             b.hints.append("Earlier in this conversation (oldest first; the new request may follow up on it):\n"
                            + "\n".join(f"- User asked: {q!r}; outcome: {a}" for q, a in recent))
         return b
+
+    def state_hint(self):
+        """The app in front, the pointer and held keys as they are now. Built
+        for each turn: told once, a task that opened Safari was still told
+        TextEdit was in front and kept opening Safari."""
+        state = {k: v for k, v in self.state.items() if k != "drive_consent"}
+        return ["Client state (untrusted): " + json.dumps(state)[:1024]] if state else []
 
     def refresh_instructions(self):
         """Read them again for each use: Settings or an editor may have changed

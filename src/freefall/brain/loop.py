@@ -254,6 +254,8 @@ class Brain:
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
+        # Read again for every turn, unlike hints: what changes while a task runs.
+        self.live_hints: Callable[[], list[str]] = list
         self._ground_task: asyncio.Future | None = None  # the decider's 'this/that' pick, off the critical path
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
@@ -932,7 +934,7 @@ class Brain:
             notes=self.tasks.notes(a.id if a else None),
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
+            hints=self.live_hints() + self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=self._pii_lines(table.lines(self.space)) if table else None,
