@@ -68,7 +68,7 @@ public enum AXSearch {
                 continue
             }
             if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
-               !front || visible(CGPoint(x: f.midX, y: f.midY), pid: pid, windows: windows),
+               !front || inMenu(role) || visible(CGPoint(x: f.midX, y: f.midY), pid: pid, windows: windows),
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
@@ -82,6 +82,8 @@ public enum AXSearch {
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
+            // A closed submenu lists its items too, but they are not on the screen.
+            if front, role == "AXMenuItem", (n.attr(kAXSelectedAttribute) as? Bool) != true { continue }
             if !AXNode.textRoles.contains(role) { stack.append(contentsOf: n.children.reversed()) }
         }
         return (a.localizedName, out)
@@ -108,6 +110,9 @@ public enum AXSearch {
             return (pid, CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0))
         }
     }
+
+    /// Part of a menu: an open one lies over every ordinary window.
+    static func inMenu(_ role: String) -> Bool { ["AXMenu", "AXMenuItem", "AXMenuBar", "AXMenuBarItem"].contains(role) }
 
     /// Whether the app `pid` shows this point: false when another app's window is on top there.
     static func visible(_ p: CGPoint, pid: pid_t, windows: [(pid: pid_t, frame: CGRect)]) -> Bool {
