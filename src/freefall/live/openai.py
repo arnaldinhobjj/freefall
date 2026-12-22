@@ -77,6 +77,10 @@ class OpenAIRealtimeBackend:
         self.frames_sent = 0
         self.reconnects = 0
         self._last_audio = 0
+        # The server runs one response at a time and refuses `response.create`
+        # while one is open.
+        self._response = ""  # "" none, "asked" we sent response.create, "open" the server confirmed one
+        self._create_waiting = False
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
@@ -114,6 +118,7 @@ class OpenAIRealtimeBackend:
             max_size=16 << 20,
         )
         self._ws = await self._cm.__aenter__()
+        self._response, self._create_waiting = "", False
         await self._send(self.session_update(system, tools))
         self._images.clear()
         self._crops_since_full = 0
@@ -124,6 +129,23 @@ class OpenAIRealtimeBackend:
             raise ProviderError("Realtime WebSocket is not connected")
         async with self._lock:
             await self._ws.send(json.dumps(payload))
+
+    async def _create_response(self) -> None:
+        """Ask for a reply now, or once the open response is done."""
+        if self._response:
+            self._create_waiting = True
+            return
+        self._response = "asked"
+        await self._send({"type": "response.create"})
+
+    async def _response_done(self, status: str | None) -> None:
+        waiting, self._create_waiting, self._response = self._create_waiting, False, ""
+        # Cancelled: the user spoke, and server VAD answers the new words itself.
+        if waiting and status != "cancelled":
+            try:
+                await self._create_response()
+            except ConnectionClosed:
+                pass  # the next read reports it
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         from .base import resample_pcm16
@@ -167,7 +189,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._create_response()
 
     async def send_tool_result(self, call_id: str, name: str, result: dict) -> None:
         await self._send(
@@ -176,7 +198,7 @@ class OpenAIRealtimeBackend:
                 "item": {"type": "function_call_output", "call_id": call_id, "output": json.dumps(result)},
             }
         )
-        await self._send({"type": "response.create"})
+        await self._create_response()
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         while True:
@@ -207,8 +229,11 @@ class OpenAIRealtimeBackend:
                 except ValueError:
                     args = {"_raw": ev.get("arguments")}
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
+            elif kind == "response.created":
+                self._response = "open"
             elif kind == "response.done":
                 resp = ev.get("response") or {}
+                await self._response_done(resp.get("status"))
                 if resp.get("status") == "cancelled":
                     yield LiveEvent("interrupted")
                 if resp.get("usage"):
@@ -216,6 +241,11 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}
+                if err.get("code") == "conversation_already_has_active_response":
+                    # The server had just started one by itself: ask again after it.
+                    self._response, self._create_waiting = "open", True
+                elif self._response == "asked":
+                    self._response = ""  # perhaps our request was refused: do not wait for it
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
 
     async def close(self) -> None:

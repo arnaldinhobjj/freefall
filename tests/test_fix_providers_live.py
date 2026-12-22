@@ -130,3 +130,57 @@ async def attach(backend):
             await asyncio.sleep(0)
 
     return ws, seen, feed, task
+
+
+def test_openai_waits_for_the_running_response_before_asking_for_the_next():
+    """A quick tool answers while the response that called it is still open;
+    the server refuses a second response then, and the model went silent."""
+    async def go():
+        b = OpenAIRealtimeBackend(api_key="k")
+        ws, _, feed, task = await attach(b)
+        await feed({"type": "response.created", "response": {}},
+                   {"type": "response.function_call_arguments.done", "call_id": "c1", "name": "say", "arguments": "{}"})
+        await b.send_tool_result("c1", "say", {"ok": True})
+        await b.send_tool_result("c2", "say", {"ok": True})
+        early = ws.creates()
+        await feed({"type": "response.done", "response": {"status": "completed"}})
+        after = ws.creates()
+        await feed({"type": "response.created"}, {"type": "response.done", "response": {"status": "completed"}})
+        idle = ws.creates()
+        await b.send_text("next")
+        task.cancel()
+        return early, after, idle, ws.creates()
+
+    assert asyncio.run(go()) == (0, 1, 1, 2)
+
+
+def test_openai_asks_again_when_the_server_was_already_answering():
+    async def go():
+        b = OpenAIRealtimeBackend(api_key="k")
+        ws, _, feed, task = await attach(b)
+        await b.send_tool_result("c1", "say", {"ok": True})
+        await feed({"type": "error", "error": {"code": "conversation_already_has_active_response"}})
+        early = ws.creates()
+        await feed({"type": "response.done", "response": {"status": "completed"}})
+        late = ws.creates()
+        # Another refused request must not block every later one.
+        await feed({"type": "error", "error": {"code": "invalid_value"}})
+        await b.send_text("next")
+        task.cancel()
+        return early, late, ws.creates()
+
+    assert asyncio.run(go()) == (1, 2, 3)
+
+
+def test_openai_a_barge_in_drops_the_waiting_request():
+    """The server answers the user's new words by itself (server VAD)."""
+    async def go():
+        b = OpenAIRealtimeBackend(api_key="k")
+        ws, _, feed, task = await attach(b)
+        await feed({"type": "response.created"})
+        await b.send_tool_result("c1", "say", {"ok": True})
+        await feed({"type": "response.done", "response": {"status": "cancelled"}})
+        task.cancel()
+        return ws.creates()
+
+    assert asyncio.run(go()) == 0
