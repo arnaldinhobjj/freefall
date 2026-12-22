@@ -190,8 +190,8 @@ public final class ClientSession {
             DispatchQueue.main.async { self?.escapePressed() }
         }
         if !t.start() {
-            if config.mode == .drive {
-                events.disconnected("Drive requires Input Monitoring")
+            if Self.needsInputTap(config.mode) {  // it acts for real: Esc must be able to stop it
+                events.disconnected("Allow Accessibility or Input Monitoring for Freefall in System Settings, so Esc can stop it")
                 return
             }
             events.log("input tap unavailable; user takeover detection is off")
@@ -205,6 +205,10 @@ public final class ClientSession {
         }
         installCrashRelease()
     }
+
+    /// Modes that act on the Mac never run without the Esc stop. Guide and
+    /// Dry-run act on nothing, so they may.
+    static func needsInputTap(_ mode: InputMode) -> Bool { mode == .drive || mode == .background }
 
     public func close() {
         stopped = true
