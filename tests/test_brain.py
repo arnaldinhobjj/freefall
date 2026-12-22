@@ -495,3 +495,31 @@ def test_a_retry_after_a_failed_step_is_not_a_runaway():
     result = asyncio.run(brain.run("search the web in Safari"))
     # Turn 2 retries the failed click; turn 3 repeats a turn that worked: that one ends it.
     assert result.status == "runaway" and len(provider.calls) == 3
+
+
+def test_open_is_skipped_when_that_app_is_already_in_front():
+    """Mac test: the planner sent open "Safari" before every step."""
+    brain, provider, backend, _ = make(['open "Safari"\nclick 10 10\ndone "x"\n'], dry_run=False,
+                                       app_response_timeout_s=0.01, early_done_threshold=None)
+    brain.frontmost_app = lambda: "Safari"
+    sent = []
+    real = brain.executor.execute
+
+    async def execute(cmd, frame):
+        sent.append(cmd.verb)
+        return await real(cmd, frame)
+
+    brain.executor.execute = execute
+    asyncio.run(brain.run("search the web in Safari"))
+    assert "open" not in sent and "click" in sent
+    assert any("already open and in front" in c for c in brain.confirmed)
+
+
+def test_open_still_runs_when_another_app_is_in_front():
+    from freefall.brain.loop import Brain as B
+
+    brain, *_ = make(['done "x"\n'])
+    for front, name, skip in [("Finder", "Safari", False), ("TextEdit", "Safari", False),
+                              ("Google Chrome", "Chrome", True), ("Safari", "safari.app", True), (None, "Safari", False)]:
+        brain.frontmost_app = lambda f=front: f
+        assert B._already_in_front(brain, name) is skip, (front, name)

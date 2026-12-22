@@ -439,6 +439,18 @@ class Brain:
             self._shown_t = self.clock.now()
         if cmd.verb == "inspect":
             self._inspected = True
+        if cmd.verb == "open" and not self.cfg.dry_run and self._already_in_front(cmd.args.get("text") or ""):
+            # Mac test: the planner sent open "Safari" before every step while
+            # Safari was already in front. Opening again does nothing useful.
+            if assessment is not None:
+                assessment.cancel()
+            timing.dispatched_t = self.clock.now()
+            self._opened = cmd.args["text"]
+            self.confirmed.append(f"{cmd.as_written} (ok: already open and in front)")
+            self.feedback.append(f'{cmd.as_written}: it is already open and in front; do not open it again, '
+                                 "go on with the next step")
+            self._finish_timing(timing)
+            return
         cmd = self._snap(cmd)
         if cmd.verb == "wait_until":
             if assessment is not None:
@@ -1109,6 +1121,14 @@ class Brain:
     def target_app(self) -> str | None:
         """The app this session's input goes to, when it has one."""
         return None
+
+    def _already_in_front(self, name: str) -> bool:
+        """`open "name"` would change nothing: that app is already in front.
+        Strict, unlike same_app: Finder in front does not count for an app."""
+        front = self.frontmost_app()
+        a = name.strip().lower().removesuffix(".app").strip()
+        b = (front or "").strip().lower().removesuffix(".app").strip()
+        return bool(a and b) and (a == b or (len(a) >= 3 and a in b))
 
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.
