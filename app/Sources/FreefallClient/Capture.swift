@@ -178,7 +178,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         try await s.startCapture()
         stream = s
         lastRegionCheck = clock.now()
-        queue.async { [weak self] in self?.startHeartbeat() }
+        queue.async { [self] in startHeartbeat() }
         if stopped { stop() }  // stop() raced the asynchronous start
     }
 
