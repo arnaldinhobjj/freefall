@@ -166,16 +166,25 @@ pub struct AxNode {
 }
 
 pub const MAX_ELEMENTS: usize = 150;
+/// Characters of an element's value that are sent, as in the Swift client: a
+/// text area's value is the whole document.
+const MAX_VALUE_CHARS: usize = 120;
+/// Pixels: a thinner element is collapsed or hidden.
+const MIN_SIDE: i64 = 2;
 const CONTROLS: [&str; 11] =
     ["button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider"];
 const CONTENT: [&str; 2] = ["text", "image"];
 
 /// Build the numbered element table of the bound target: enabled controls,
-/// then disabled ones, then text and images, each in reading order; at most
-/// 150 (`truncated` when more). Nodes of other processes, secure fields and
-/// their subtrees, and nodes whose centre is outside the frame are dropped.
+/// then disabled ones, then text and images, each in reading order (rows of 8
+/// pixels); at most 150 (`truncated` when more). Nodes of other processes,
+/// secure fields and their subtrees, nodes whose centre is outside the frame,
+/// slivers, and text or images without any text are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
     let mut found: Vec<(u8, &AxNode)> = Vec::new();
+    fn has_text(n: &AxNode) -> bool {
+        [&n.title, &n.label, &n.placeholder, &n.id, &n.value].into_iter().flatten().any(|s| !s.is_empty())
+    }
     fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<(u8, &'a AxNode)>) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
@@ -184,12 +193,13 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         let group = if CONTROLS.contains(&n.role.as_str()) {
             Some(if n.enabled { 0 } else { 1 })
-        } else if CONTENT.contains(&n.role.as_str()) {
+        } else if CONTENT.contains(&n.role.as_str()) && has_text(n) {
             Some(2)
         } else {
             None
         };
-        if let (Some(g), true) = (group, inside) {
+        let visible = n.rect[2] >= MIN_SIDE && n.rect[3] >= MIN_SIDE;
+        if let (Some(g), true) = (group, inside && visible) {
             out.push((g, n));
         }
         for c in &n.children {
@@ -199,7 +209,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     for r in roots {
         walk(r, binding, frame, &mut found);
     }
-    found.sort_by_key(|(g, n)| (*g, n.rect[1], n.rect[0]));
+    found.sort_by_key(|(g, n)| (*g, n.rect[1] / 8, n.rect[0]));
     let truncated = found.len() > MAX_ELEMENTS;
     let table = found
         .into_iter()
@@ -212,7 +222,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             label: n.label.clone(),
             placeholder: n.placeholder.clone(),
             id: n.id.clone(),
-            value: n.value.clone(),
+            value: n.value.as_ref().map(|v| v.chars().take(MAX_VALUE_CHARS).collect()),
             enabled: (!n.enabled).then_some(false),
             x: n.rect[0],
             y: n.rect[1],
@@ -323,7 +333,7 @@ mod tests {
             ]
         );
         assert!(!truncated);
-        let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
+        let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 2, 2])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
     }
@@ -333,5 +343,33 @@ mod tests {
         assert_eq!(frontmost_for_wire(Some(APP), &private()), Some("FixtureApp".into()));
         assert_eq!(frontmost_for_wire(Some(OTHER), &private()), None);
         assert_eq!(frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }), None);
+    }
+
+    #[test]
+    fn hidden_and_nameless_nodes_do_not_take_the_place_of_real_controls() {
+        // 150 collapsed buttons above the only one the user can see.
+        let mut nodes: Vec<AxNode> = (0..150).map(|i| node("button", "hidden", APP, [i, 0, 0, 0])).collect();
+        nodes.push(node("button", "Send", APP, [100, 100, 60, 20]));
+        let mut nameless = node("text", "", APP, [10, 10, 50, 10]);
+        nameless.title = None;
+        nodes.push(nameless);
+        let (table, truncated) = element_table(&nodes, APP, [400, 300]);
+        assert_eq!(table.iter().map(|e| e.title.as_deref()).collect::<Vec<_>>(), [Some("Send")]);
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn controls_of_one_row_are_listed_left_to_right_despite_a_pixel_of_jitter() {
+        let row = [node("button", "C", APP, [200, 40, 40, 20]), node("button", "A", APP, [0, 42, 40, 20])];
+        let (table, _) = element_table(&row, APP, [400, 300]);
+        assert_eq!(table.iter().map(|e| e.title.as_deref()).collect::<Vec<_>>(), [Some("A"), Some("C")]);
+    }
+
+    #[test]
+    fn a_document_sends_only_the_start_of_its_text() {
+        let mut doc = node("field", "Document", APP, [0, 0, 400, 300]);
+        doc.value = Some("é".repeat(9_000_000)); // the brain closes the socket on a frame over 8 MiB
+        let (table, _) = element_table(&[doc], APP, [400, 300]);
+        assert_eq!(table[0].value.as_ref().unwrap().chars().count(), 120);
     }
 }
