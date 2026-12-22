@@ -570,6 +570,7 @@ async def _run_async(args, cfg: Config) -> int:
 
     task_text = args.text
     voice_task = None
+    own_task = None
     try:
         if args.voice or args.voice_file:
             try:
@@ -585,12 +586,17 @@ async def _run_async(args, cfg: Config) -> int:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
         out(f"task: {task_text}")
+        # The store is kept between runs: without a task of its own this run
+        # would carry on under the first request ever made.
+        own_task = tasks.add(task_text, activate=True)
         result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
     finally:
         executor.release_all()
+        if own_task:
+            tasks.done(own_task.id)  # a run is one request: nothing resumes it
         capturer.stop()
         if monitor:
             monitor.stop()
