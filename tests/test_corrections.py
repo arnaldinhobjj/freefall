@@ -223,8 +223,8 @@ def test_a_sentence_over_the_last_steps_of_a_task_is_judged_after_it():
 
 def test_a_long_answer_is_shown_from_its_start_not_as_done():
     short = Session.short_result
-    assert short("No, it is over budget. " + "word " * 40 + ".") == "No, it is over budget."
-    assert short("word " * 40) == "" == short("verified complete by step_done") == short("")
+    assert short("No, it is over budget. " + "word " * 70 + ".") == "No, it is over budget."
+    assert short("word " * 70) == "" == short("verified complete by step_done") == short("")
     assert short("Booked for 3 p.m. on Monday.") == "Booked for 3 p.m. on Monday."
 
 
