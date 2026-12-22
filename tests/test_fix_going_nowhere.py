@@ -1,0 +1,117 @@
+"""Found with scripts/skysim: tasks that worked but were called loops, and
+tasks that ended without saying what went wrong."""
+import asyncio
+import time
+
+import pytest
+from test_brain import DISPLAY
+from test_task_flow import ended, live, task
+
+from freefall.act.executor import ExecResult
+from freefall.brain import loop
+from freefall.brain.loop import key_limit
+from freefall.commands import parse_line
+from freefall.live import addressee
+from freefall.types import Frame
+
+
+def frame(brain, changed=True):
+    brain.ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, brain.clock.now(), changed=changed, display=DISPLAY))
+
+
+@pytest.mark.parametrize("moves", [True, False])
+def test_a_change_before_the_acknowledgement_counts(moves):
+    """An accessibility press returns after the app handled it: "Next week"
+    twice was "repeating the same actions", and every turn waited 1.5 s."""
+    brain, provider, _, _ = live("click 700 500\n", "click 700 500\n", 'done "x"\n', max_turns=9, app_response_timeout_s=1.0)
+
+    async def execute(cmd, f):
+        if cmd.verb == "click":
+            frame(brain, changed=moves)
+            await asyncio.sleep(0.02)
+        return ExecResult(cmd, posted_t=brain.clock.now())
+
+    brain.executor.execute = execute
+    t0 = time.monotonic()
+    result = asyncio.run(brain.run("go two weeks on"))
+    assert result.status == ("done" if moves else "runaway")
+    if moves:
+        assert time.monotonic() - t0 < 2.0  # only the done claim waits it out
+
+
+def test_circling_is_pointed_out_before_it_ends_the_task():
+    brain, provider, _, _ = live("double 10 10\n", "click 20 20\n", "double 10 10\n", "click 20 20\n", 'done "sorted"\n', max_turns=9)
+    result = asyncio.run(brain.run("sort my files"))
+    assert result.status == "done"
+    told = [c["messages"][1].content for c in provider.calls]
+    assert loop.CIRCLING in told[4] and not any(loop.CIRCLING in t for t in told[:4])
+
+
+@pytest.mark.parametrize("line, limit", [
+    ("press return", 2), ("press enter", 2), ("press cmd+s", 2), ("press cmd+v", 2), ("press cmd+shift+n", 2), ("press ctrl+return", 2),
+    ("press down", 20), ("press shift+tab", 20), ("press delete", 20), ("press pagedown", 20), ("press a", 20), ("press cmd+z", 20), ("press cmd+=", 20)])
+def test_the_same_key_stops_sooner_when_it_submits_or_creates(line, limit):
+    assert key_limit(parse_line(line, width=100, height=100).args["keys"]) == limit
+
+
+def test_return_twenty_times_in_one_reply_runs_twice():
+    brain, provider, backend, _ = live("press return\n" * 20 + "press down\n" * 5, 'done "x"\n', max_turns=9)
+    result = asyncio.run(brain.run("add a line"))
+    sent = [t.command for t in result.timings if t.extra.get("verdict") == "allow"]
+    assert sent.count("press return") == 2 and sent.count("press down") == 5
+    told = provider.calls[1]["messages"][1].content
+    assert told.count("press return was skipped: it had just run 2 times") == 1
+
+
+def test_return_after_each_typed_line_is_not_a_repeat():
+    brain, _, _, _ = live("".join(f'type "row {i}"\npress return\n' for i in range(5)), 'done "x"\n', max_turns=9)
+    result = asyncio.run(brain.run("fill five rows"))
+    assert [t.command for t in result.timings if t.extra.get("verdict") == "allow"].count("press return") == 5
+
+
+@pytest.mark.parametrize("words, shown", [
+    ("The project was not saved: the disk is read-only.", "Not finished: save the project. The project was not saved: the disk is read-only."),
+    ("", "Not finished: save the project. A step failed in 4 turns in a row; the last error was: click failed (element disabled).")])
+def test_an_unfinished_task_says_what_failed(monkeypatch, words, shown):
+    async def run():
+        errors = {f"click {i} 1": "element_disabled" for i in range(1, 9)}
+        scripts = [f"click {i} 1\n" for i in range(1, 5)] + [words]
+        async with task(monkeypatch, scripts, errors=errors) as (ws, s, app, planner):
+            real, errs = s.emit, []
+
+            async def emit(type_, **data):
+                if type_ == "error":
+                    errs.append(data["message"])
+                await real(type_, **data)
+
+            s.emit = emit
+            await s.start("save the project")
+            await ended(s)
+            asked = planner.calls[4]["messages"][1].content
+            assert "click failed (element disabled)" in asked and "save the project" in asked
+            assert errs == [shown]
+
+    asyncio.run(run())
+
+
+def test_the_judge_is_told_about_questions_to_the_assistant():
+    assert "can you hear me?" in addressee.SYSTEM and "a call" in addressee.SYSTEM
+
+
+@pytest.mark.parametrize("script, judged", [('say "Yes, I can hear you."\ndone "answered"\n', True), ('click 5 5\nsay "Opened."\ndone "opened"\n', False)])
+def test_an_answer_in_words_is_judged_by_the_words(script, judged):
+    brain, _, _, decider = live(script, max_turns=9, early_done_threshold=None)
+    asked = []
+
+    class Judge:
+        name = "judge"
+
+        async def decide(self, questions, **kw):
+            asked.extend((q.name, q.instructions, kw.get("text", "")) for q in questions)
+            return await decider.decide(questions, **kw)
+
+    brain.decider = Judge()
+    assert asyncio.run(brain.run("can you hear me?")).status == "done"
+    done = [(i, t) for n, i, t in asked if n == "step_done"]
+    assert len(done) == 1 and (done[0][0] == loop.ANSWERED) is judged
+    assert ("Yes, I can hear you." in done[0][1]) is judged

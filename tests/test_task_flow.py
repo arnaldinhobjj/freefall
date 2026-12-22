@@ -530,7 +530,9 @@ def test_a_step_that_keeps_failing_ends_the_task(monkeypatch, scripts):
         async with task(monkeypatch, (scripts * 12)[:12], errors=errors, max_turns=25) as (ws, s, app, planner):
             await s.start("tick every box on the page")
             await ended(s)
-            assert len(planner.calls) == 4 and app.codes == ["runaway"]
+            # Four planner turns, then one question: what is left undone, and why.
+            assert len(planner.calls) == 5 and app.codes == ["runaway"]
+            assert "stopped before it finished" in planner.calls[4]["messages"][0].content
 
     asyncio.run(run())
 
