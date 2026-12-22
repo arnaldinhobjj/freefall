@@ -266,6 +266,7 @@ class Session:
         self.partial_watch = None  # task transcribing the audio so far (start_on_partial)
         self.early_brain = None  # the brain started from a partial transcript
         self.early_text = ""  # the partial transcript it started from
+        self.early_t: float | None = None  # when it started (brain clock)
         self.prewarming = None  # planner cache warm-up for the current push to talk
         self.telemetry = None  # also set by the bench for planner runs
         # Local Live mode (hands free): what Freefall said lately (the mic
@@ -627,6 +628,7 @@ class Session:
 
         if not text or not self.live_early_start_allowed():
             return skip("off")
+        self.drop_stale_early()
         if (self.job and not self.job.done()) or self.readback is not None or self.early_brain is not None \
                 or self.guard_tripped():
             return skip("busy")
@@ -664,10 +666,21 @@ class Session:
         r = await self.start(request, ask=True, partial=True)
         return {"ok": True, "heard": "partial", "started": True, "task_id": r.get("task_id")}
 
+    EARLY_FINAL_S = 60.0  # a live sentence is cut at 30 s, plus time to transcribe it
+
+    def drop_stale_early(self):
+        """The end of the sentence a task started on never arrived (speech-to-
+        text failed or heard no words): stop waiting for it, or the next
+        request that starts with the same words is taken for it."""
+        if self.early_brain is not None and self.early_t is not None \
+                and self.clock.now() - self.early_t > self.EARLY_FINAL_S:
+            self.early_brain = None
+
     def finish_early(self, text):
         """The final transcript of a sentence a task already started on:
         True when it was handed over (the task takes the whole request, or
         only what was added runs after it). False: not the same sentence."""
+        self.drop_stale_early()
         early = self.early_brain
         if early is None:
             return False
@@ -1114,6 +1127,7 @@ class Session:
             b.task_from_partial = True
             self.early_brain = b
             self.early_text = text
+            self.early_t = self.clock.now()
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if t is None:
             self.mode = previous

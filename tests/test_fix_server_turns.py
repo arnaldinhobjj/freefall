@@ -130,3 +130,27 @@ def test_the_rest_of_a_sentence_that_names_freefall_runs_after_an_early_start():
         s.start.assert_awaited_once_with("and search for the invoice", ask=True)
 
     asyncio.run(run())
+
+
+def test_an_early_start_whose_final_never_came_does_not_swallow_the_next_request():
+    """Speech-to-text failed on the end of a sentence a task had started on;
+    that task is over. The same request a minute later is a new request."""
+    async def run():
+        s = session()
+        s.live = SimpleNamespace(backend=SimpleNamespace(name="local"), cancel_tools=lambda: None)
+        s.addressee = SimpleNamespace(judge=AsyncMock(
+            return_value=SimpleNamespace(addressed=True, why="named", ms=0.0)))
+        s.plan = AsyncMock()
+        await s.start("find the invoice in Mail", ask=True, partial=True)
+        await s.job
+        # Seconds later it may still be the end of that same sentence.
+        assert s.finish_early("find the invoice in Mail") and s.early_brain is None
+        await s.start("find the invoice in Mail", ask=True, partial=True)
+        await s.job
+        s.early_t -= 90
+        s.start = AsyncMock(return_value={"task_id": 2})
+        r = await s.hear("Freefall, find the invoice in Mail")
+        assert r["heard"] == "request" and "early" not in r
+        s.start.assert_awaited_once()
+
+    asyncio.run(run())
