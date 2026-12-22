@@ -51,8 +51,9 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 
+from ..act.keys import MODIFIERS
 from ..commands import Command, describe_command, element_text
 from ..decide import base as q
 from ..decide import taxonomy
@@ -94,6 +95,15 @@ TERMINAL_APPS = {
     "pwsh", "windows powershell", "conhost", "gnome-terminal", "konsole", "xterm", "tilix",
 }
 RETURN_KEYS = {"return", "enter"}
+
+
+def presses_return(keys: Iterable[str]) -> bool:
+    """Return, or what a terminal reads as Return (ctrl+m, ctrl+j). Only
+    meaningful for a terminal: elsewhere those are ordinary shortcuts."""
+    ks = {k.removeprefix("right") if k != "right" else k for k in keys}
+    return bool(ks & RETURN_KEYS) or ks in ({"control", "m"}, {"control", "j"})
+
+
 # Password managers and the keychain: the AI never clicks or types in them
 # (a hard deny), whatever the task says. Matched as name prefixes, so
 # "1Password 7" and "Bitwarden Desktop" count.
@@ -384,6 +394,10 @@ def normalized_score(a: Answer, levels: int) -> float | None:
     return max(0.0, min(1.0, s))
 
 
+# A whole typed line that removes files, at the Return that runs it.
+LINE_REMOVES = "deletes: runs a typed line that removes or moves files"
+
+
 class SafetyGate:
     def __init__(
         self,
@@ -452,30 +466,46 @@ class SafetyGate:
         self.shell_ok: str | None = None
 
     def in_terminal(self) -> bool:
-        try:
-            return is_terminal(self.frontmost() if self.frontmost else None)
-        except Exception:
-            return False
+        """A terminal is in front, or is the app Background input goes to."""
+        return any(is_terminal(a) for a in self.input_apps())
 
     def in_shell_host(self) -> bool:
-        try:
-            return is_shell_host(self.frontmost() if self.frontmost else None)
-        except Exception:
-            return False
+        return any(is_shell_host(a) for a in self.input_apps())
+
+    def types_into_shell(self) -> bool:
+        """Typed text may run as a command: a terminal, an editor with one, or
+        a terminal this plan opened that the client does not report yet."""
+        return self.in_terminal() or self.in_shell_host() or self.plan.opened_terminal
+
+    @staticmethod
+    def pressed_key(cmd: Command) -> list[str]:
+        """The keys a `press`, or a `hold` of a key that is not a modifier,
+        sends (holding Return presses it too). Empty for anything else."""
+        if cmd.verb == "press":
+            return list(cmd.args["keys"])
+        if cmd.verb == "hold" and cmd.args["key"] != "mouse" and cmd.args["key"] not in MODIFIERS:
+            return [cmd.args["key"]]
+        return []
 
     def own(self, text: str) -> bool:
         """Full access on a POSIX system and `text` deletes only the AI's own files."""
         return self.full_access and sys.platform != "win32" and own_delete(text, self.created)
 
     def line_removes(self, cmd: Command) -> bool:
-        """Return pressed in a terminal or editor, and the whole line typed
+        """Return pressed (or a line break typed) in a terminal or editor, and the whole line typed
         there since the last Return removes files, was not the AI's own
         delete, and is not exactly what the user already confirmed."""
-        if cmd.verb != "press" or not set(cmd.args["keys"]) & RETURN_KEYS or not self.shell_line:
-            return False
-        if not (self.in_terminal() or self.in_shell_host()):
-            return False
         line = "".join(self.shell_line)
+        if cmd.verb in TEXT_VERBS:
+            # A line break in the text presses Return on what stands before it.
+            head = re.match(r"(?s).*[\r\n]", cmd.args["text"])
+            if head is None:
+                return False
+            line += head.group()
+        elif not presses_return(self.pressed_key(cmd)):
+            return False
+        if not line.strip() or not self.types_into_shell():
+            return False
         # The whole line decides, not its pieces: `rm /tmp/mine` (the AI's own
         # file, no question) followed by ` ~/Documents/x` deletes more than
         # any piece said. Only the exact line the user said yes to is exempt.
@@ -490,12 +520,12 @@ class SafetyGate:
     def acts(self, cmd: Command) -> bool:
         """Clicks, typing, mouse holds and every key press except moving
         focus (APP_NAV_KEYS, shift+tab): the steps the app rules look at."""
-        if cmd.verb == "hold":
-            return cmd.args.get("key") == "mouse"
-        if cmd.verb not in CHECK_VERBS:
+        if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
+            return True
+        keys = set(self.pressed_key(cmd))
+        if cmd.verb not in CHECK_VERBS and not keys:
             return False
-        if cmd.verb == "press":
-            keys = set(cmd.args["keys"])
+        if keys:
             return not (keys <= APP_NAV_KEYS or keys == {"shift", "tab"})
         return True
 
@@ -538,6 +568,10 @@ class SafetyGate:
         v = self._text_and_key_rules(cmd)
         if v is not None and v.action == "deny":
             return v
+        if self.full_access:
+            # The app rules' questions are not asked in Full access: they must
+            # not hide a rule that is ("deletes: ...").
+            return v or app_rule
         return app_rule or v
 
     def _text_and_key_rules(self, cmd: Command) -> Verdict | None:
@@ -549,34 +583,38 @@ class SafetyGate:
                 return Verdict("deny", "dangerous shell text")
             if DENY_TEXT.search(normalize_for_deny(text)) and not self.own(text):
                 return Verdict("deny", "dangerous shell text")
-            if "\n" in text or "\r" in text:
-                # Typing this presses Return mid-text in whatever app has focus.
-                return Verdict("confirm", "multiline text presses Return")
-            shell = self.in_terminal() or self.in_shell_host()
-            if shell and shell_removes(text) and not self.own(text):
+            if self.types_into_shell() and shell_removes(text) and not self.own(text):
                 # Full access asks about this too ("deletes"): the deny list
                 # above only stops `rm -rf`, and `rm -r ~/Documents` or
                 # `find ~ -exec rm {} +` delete just as much.
                 return Verdict("confirm", "deletes: types a command that removes or moves files")
+            if "\n" in text or "\r" in text:
+                # Typing this presses Return mid-text in whatever app has focus.
+                return Verdict("confirm", "multiline text presses Return")
             if self.in_terminal():
                 # A pattern list cannot catch every harmful command, so any
                 # text typed into a terminal is shown to the user first.
                 return Verdict("confirm", "types a command into a terminal")
-        if cmd.verb == "press":
-            keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
-                    for k in cmd.args["keys"]}
-            if keys & RETURN_KEYS and self.in_terminal():
+        if pressed := self.pressed_key(cmd):
+            # Keys an earlier `hold` keeps down count: `hold cmd`, `press delete`.
+            held = [k for k in sorted(self.held) if k in MODIFIERS and k not in pressed]
+            pressed = held + pressed
+            keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k for k in pressed}
+            if self.in_terminal() and presses_return(keys):
                 return Verdict("confirm", "runs a command in a terminal")
             if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
-                return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
+                return Verdict("confirm", f"deletes: {'+'.join(pressed)}")
             if any(c <= keys for c in CONFIRM_COMBOS):
-                return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
+                return Verdict("confirm", f"deletes: {'+'.join(pressed)}")
         return None
 
     def record_created(self, text: str) -> None:
         """Remember paths a typed `mkdir`/`touch` will create: only into a
         terminal, only on this machine, only paths that do not exist yet."""
-        if not self.local_files or not self.in_terminal():
+        apps = self.input_apps()
+        # Every app the text could reach: with Terminal in front but Notes as
+        # the Background target, nothing is created.
+        if not self.local_files or not apps or not all(is_terminal(a) for a in apps):
             return
         if self.full_access and sys.platform != "win32" and (gone := own_delete_targets(text, self.created)):
             # Deleted: forget them, so a file someone makes later under the
@@ -593,8 +631,8 @@ class SafetyGate:
                 self.created.add(p)
 
     def needs_risk_check(self, cmd: Command) -> bool:
-        if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") == "mouse":
-            return True  # a button press, same risk as a click
+        if self.mode != "off" and cmd.verb == "hold" and cmd.args.get("key") in {"mouse", *RETURN_KEYS}:
+            return True  # a button or Return press, same risk as a click or `press return`
         if self.mode == "off" or cmd.verb not in CHECK_VERBS:
             return False
         if cmd.verb == "press":
@@ -654,6 +692,8 @@ class SafetyGate:
     def full_access_asks(self, cmd: Command, v: Verdict) -> bool:
         """Full access: does this confirm still ask? Only money and deleting
         something the AI did not create."""
+        if v.reason == LINE_REMOVES:
+            return True  # line_removes already left out the AI's own files
         kinds = set(v.kinds)
         if v.reason.startswith("deletes"):
             kinds.add("deletes")
@@ -680,13 +720,19 @@ class SafetyGate:
         v = self.rule_check(cmd)
         if v is not None and v.action == "deny":
             return v
-        if v is None and self.needs_risk_check(cmd):
+        # Full access does not ask what this rule asks (line break, settings,
+        # suspected injection): the risk check still has to look for money and
+        # deleting. Lines typed into a terminal have their own rules.
+        lifted = (v is not None and self.full_access and not self.full_access_asks(cmd, v)
+                  and not (self.in_terminal() and (cmd.verb in TEXT_VERBS or presses_return(self.pressed_key(cmd)))))
+        if (v is None or lifted) and self.needs_risk_check(cmd):
             score, ms, backend = await self.risk(cmd, frame, context)
             if score is not None and score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend,
                             kinds=self.action_kinds(cmd, context))
             else:
-                v = Verdict("allow", "", score, ms, backend)
+                v = Verdict("allow", "", score, ms, backend) if v is None else Verdict(
+                    v.action, v.reason, score, ms, backend)
         return v or Verdict("allow")
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
@@ -697,16 +743,15 @@ class SafetyGate:
         # and buttons no longer need a confirmation (they are not
         # irreversible, and Esc twice releases them). With confirmations off,
         # nothing asks; deny rules still hold.
-        # The app rules run again here: an earlier command in the same batch
-        # may have brought a password manager or Settings to the front after
-        # this one was assessed.
+        # The rules run again here: an earlier command in the same batch may
+        # have brought a password manager, Settings or a terminal to the front,
+        # or held a key down, after this one was assessed.
         if v.action != "deny":
-            app_rule = self.app_check(cmd)
-            if app_rule is not None and (app_rule.action == "deny" or v.action == "allow"):
-                v = Verdict(app_rule.action, app_rule.reason, v.risk, v.decision_ms, v.backend)
+            rule = self.rule_check(cmd)
+            if rule is not None and (rule.action == "deny" or v.action == "allow" or rule.reason.startswith("deletes")):
+                v = Verdict(rule.action, rule.reason, v.risk, v.decision_ms, v.backend, v.kinds)
         if v.action != "deny" and self.line_removes(cmd):
-            v = Verdict("confirm", "deletes: runs a typed line that removes or moves files",
-                        v.risk, v.decision_ms, v.backend)
+            v = Verdict("confirm", LINE_REMOVES, v.risk, v.decision_ms, v.backend)
         if v.action == "confirm" and self.full_access and not self.full_access_asks(cmd, v):
             kinds = v.kinds or self.action_kinds(cmd)
             review = bool(set(kinds) & REVIEW_KINDS) or v.reason.startswith("deletes")
