@@ -320,11 +320,14 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
                      "only to the brain it starts, not to this terminal. To try it with no model at all: "
                      "freefall run --provider fake:demo --text hi")
     elif not _vendor_has_key(cfg, cfg.provider):
-        env = KEY_ENV_FOR.get(vendor, f"the {vendor} key")
+        env = KEY_ENV_FOR.get(_key_vendor(cfg.provider) or "", f"the {vendor} key")
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
         fixes.append(f"The configured model {cfg.provider} needs {env}, which is not set. "
                      f"Set {env} in your environment{hint}.")
+    elif vendor in ("ollama", "lmstudio", "vllm") and vendor not in local_up:
+        fixes.append(f"The configured model {cfg.provider} runs on a local {vendor} server, which does not answer. "
+                     "Start it, or pick another model with --provider.")
     return fixes
 
 
