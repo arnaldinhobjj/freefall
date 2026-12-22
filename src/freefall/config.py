@@ -232,6 +232,9 @@ class Config:
     # "changes": only changed frames, small changes as crops (fewer tokens).
     live_video: str = "continuous"
 
+    # Live keeps the microphone on: remind you every so many minutes. 0 = never.
+    live_reminder_min: float = 60.0
+
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual
     # install folders, then absolute PATH folders; else an absolute path. Never

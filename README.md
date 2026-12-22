@@ -148,7 +148,7 @@ freefall replay                                                        # timing 
 
 ## Live mode (preview)
 
-Live mode is hands free: you turn it on once and then just talk. It is separate from the `--live` flag, which only turns off dry-run. There are two kinds.
+Live mode is hands free: you turn it on once and then just talk. It is separate from the `--live` flag, which only turns off dry-run. There are two kinds. After an hour, and every hour after that, it reminds you that it is still listening (`live_reminder_min`, 0 turns that off).
 
 **Local Live (default, no key).** `live_provider = "local"`. The microphone stays open and nothing leaves the Mac for listening:
 

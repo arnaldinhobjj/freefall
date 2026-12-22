@@ -84,6 +84,12 @@ checked just before it leaves the brain (`safety/speech.py`):
   step, and the model is told not to try it again. `review_pause_s` in your
   config sets the length (0 turns it off; a config file inside a project
   folder cannot change it).
+- **Buying.** Freefall is told to say the total, shipping and "no returns"
+  before the step that pays, and the approval card repeats that line when it
+  names an amount ("Read on screen: ..."). At a checkout it is told to ask
+  before it submits saved personal details you did not mention. Both are
+  instructions to the model, not blocks: the approval before paying is the
+  block, so check the amount on the page.
 - **Confirmations off** (Settings > Safety) turns every "ask first" into
   "run it". Hard blocks still hold.
 - **Guide** and **Dry-run** never act, so they never ask.

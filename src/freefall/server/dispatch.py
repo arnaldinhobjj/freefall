@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+import re
 import uuid
 from io import BytesIO
 
@@ -13,9 +14,15 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..decide import taxonomy
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..safety import speech
 from ..safety.gate import SafetyGate
 from . import bgverify
 from .. import overlay_style
+
+
+# An amount of money: $12.99, 12,50 €, EUR 40, 1200 yen.
+_CUR = r"(?:[$€£¥₹]|\b(?:usd|eur|gbp|chf|jpy|inr|cad|aud|dollars?|euros?|pounds?|yen)\b)"
+AMOUNT = re.compile(rf"{_CUR}\s*\d|\d\s*{_CUR}", re.I)
 
 
 def target(cmd, frame):
@@ -120,6 +127,16 @@ class WireGate(SafetyGate):
         notes = self.kinds(cmd) + (["held: " + ", ".join(sorted(self.held))] if self.held else [])
         return describe_command(cmd) + (f" in {app}" if app else "") + (f" ({'; '.join(notes)})" if notes else "")
 
+    def cost_said(self, cmd) -> str:
+        """The planner's last line, when it names an amount and this step
+        pays: the card then shows the cost next to the step. The planner read
+        it off the screen, so the card says so."""
+        if "pays or buys" not in self.kinds(cmd):
+            return ""
+        said = getattr(getattr(self.s, "job_brain", None), "said", None) or []
+        line = speech.check(said[-1]).text.strip() if said else ""
+        return f". Read on screen: {line[:200]}" if AMOUNT.search(line) else ""
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
@@ -130,7 +147,7 @@ class WireGate(SafetyGate):
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=self.summary(cmd),
+            summary=self.summary(cmd) + self.cost_said(cmd),
             app=self.target_name(),
             kinds=self.kinds(cmd),
             countdown_s=60,

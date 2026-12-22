@@ -1455,6 +1455,7 @@ class Session:
             loop = asyncio.get_running_loop()
             self.live_watch = [loop.create_task(self.watch_first_frame()),
                                loop.create_task(self.judge().warm())]
+        self.live_watch.append(asyncio.get_running_loop().create_task(self.remind_live()))
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
@@ -1556,6 +1557,25 @@ class Session:
         if await self.ring.wait_first(timeout=wait_s) is None and self.live is not None:
             live_log.warning("live: no screen frame %.0f s after start: Screen Recording is off?", wait_s)
             await self.no_screen()
+
+    async def remind_live(self):
+        """Every `live_reminder_min` minutes: the microphone is still on. A
+        running task is not interrupted; the line waits for it."""
+        every = float(getattr(self.cfg, "live_reminder_min", 0) or 0) * 60
+        if not (math.isfinite(every) and every > 0):
+            return
+        began = self.clock.now()
+        while True:
+            await asyncio.sleep(every)
+            while self.job is not None and not self.job.done():
+                await asyncio.sleep(min(5.0, every))
+            if self.live is None:
+                return
+            mins = max(1, round((self.clock.now() - began) / 60))
+            span = f"{mins} minute{'s' if mins != 1 else ''}" if mins < 120 else f"{mins // 60} hours"
+            live_log.info("live: reminder after %d min", mins)
+            # Never the word "stop": hands free it would hear itself.
+            await self.emit("say", text=f"Still listening after {span}. Turn Live off if you're done.")
 
     async def hear(self, text):
         """Local Live mode: one utterance the microphone heard, transcribed.
