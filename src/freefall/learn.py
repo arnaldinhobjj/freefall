@@ -399,7 +399,7 @@ class Learner:
         if len(same) < 2:
             return []
         last = same[-2:]
-        if any(e.succeeded for e in last):
+        if any(e.succeeded or e.status == "done" for e in last):  # done, unsure verdict: not a failure
             return []
         how = ", ".join(sorted({e.status for e in last}))
         return [f"This same request ended without success the last {len(last)} times ({how}): try a different "
