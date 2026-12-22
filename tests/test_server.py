@@ -757,17 +757,17 @@ def test_repeat_refusal_does_not_stop_the_session(monkeypatch):
     # not trip the kill switch the way a safety denial does.
     class Planner(FakeProvider):
         async def stream(self, *a, **kw):
-            yield "click 4 6\n" * 4 + 'done "ok"\n'
+            yield "click 4 6\n" * 3 + 'done "ok"\n'
 
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: Planner())
 
     async def run():
         async with client() as (ws, s):
             await send(ws, "input.text.append", text="test")
-            for _ in range(3):
+            for _ in range(2):
                 await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
             blocked = await until(ws, "computer.safety.finished", outcome="block")
-            assert blocked["reason"] == "same click 4 times in a row"
+            assert blocked["reason"] == "same spot 3 times on one screenshot"
             # The run goes on: the done line after the refusal still reaches the app.
             nxt = (await until(ws, "computer.commands"))["cmds"][0]
             assert nxt["line"] == 'done "ok"'

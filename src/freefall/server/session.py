@@ -33,7 +33,7 @@ from ..live.addressee import LEADING_WAKE, name_only, strip_wake
 from ..live.addressee import words as addressee_words
 from ..providers import get_provider
 from ..redact import redact
-from ..safety import speech
+from ..safety import send_hold, speech
 from ..safety.created import FILENAME as CREATED_FILE, CreatedPaths
 from ..tasks import TaskStore
 from ..elements import ElementStore
@@ -325,6 +325,12 @@ class Session:
         # in Live): one that does says so with the capability `live.speaks`.
         self.speaks = True
         self.review_t = 0.0  # when that countdown began
+        self.card_sends = False  # the approval card is about a send, and nothing that pays or deletes
+        self.send_hold = False  # the user held a send: sending asks on a card (safety/send_hold.py)
+        self.send_hold_app = ""  # where the draft is; "" while not known
+        self.send_released = False  # the held send was approved: the next task starts without the hold
+        self.sent = False  # this task's last send ran its countdown and went out
+        self.finding = False  # typing goes into an address or search field
         self.held_t: float | None = None  # when a sentence that may cancel it began (hear_partial)
         self.cmd_id: str | None = None  # the command being judged or run
         self.withdrawn = ""  # cmd id of a step the user cancelled or corrected before it ran
@@ -892,6 +898,7 @@ class Session:
         already counting down was planned without the rest: drop it."""
         if plain_words(text) != plain_words(self.early_text):
             self.withdraw()
+            self.note_send(text)
         early.add_utterance(text)
 
     def withdraw(self):
@@ -899,11 +906,13 @@ class Session:
         approval: that step must not run. True when there was one."""
         if self.card_waiting():
             self.withdrawn = self.cmd_id or ""
+            self.hold_sends()
             self.resolve(self.card, False)
             return True
         cancel = self.review_cancel
         if cancel is None or cancel.done():
             return False
+        self.hold_sends()
         cancel.set_result(None)
         return True
 
@@ -1112,10 +1121,10 @@ class Session:
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
-                # Only from a client bound to one target app: its tables hold
-                # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
-                    raise ValueError("element tables need a client with a target app")
+                # The target app's elements and nothing else, or, when the
+                # whole screen is shared, those the app in front shows.
+                if self.local:
+                    raise ValueError("element tables need a client")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
@@ -1196,7 +1205,7 @@ class Session:
             gate=WireGate(self, decision),
             printer=_trace,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=None if self.local else self.elements,
             telemetry=self.telemetry,
             learner=self.learner,
             config=BrainConfig(
@@ -1280,8 +1289,17 @@ class Session:
         self.refresh_instructions()
         return bool(instructions.matching(self.instructions, rule.text))
 
+    @staticmethod
+    def shown_by(b, outcome):
+        """Freefall's own words and marks in a task: what "that" and "it" in
+        the next request ("write that in red", "make it bigger") point to."""
+        said = [s for s in (getattr(b, "said", None) or [])[-2:] if s not in outcome]
+        marks = getattr(b, "marks", None) or []
+        return (f"; you said: {' / '.join(said)[:300]!r}" if said else "") + (
+            f"; you drew, still on screen: {'; '.join(marks)[:300]}" if marks else "")
+
     def remember_turn(self, request, outcome):
-        self.conversation.append((self.clock.now(), request[:300], (outcome or "(nothing)")[:400]))
+        self.conversation.append((self.clock.now(), request[:300], (outcome or "(nothing)")[:900]))
         del self.conversation[:-CONVERSATION]
 
     def keep_undone(self, b, t, held):
@@ -1319,6 +1337,26 @@ class Session:
         self.resolve(key, is_yes(text))
         return True
 
+    def app_name(self):
+        """The app the work is in, "" if unknown."""
+        name = self.state.get("frontmost_app") if self.local else self.target_app or self.state.get("frontmost_app")
+        return name.strip() if isinstance(name, str) and name.strip().lower() != "unknown" else ""
+
+    def hold_sends(self, app=True):
+        self.send_hold, self.send_released = True, False
+        if app:
+            self.send_hold_app = self.app_name()
+
+    def note_send(self, text, *, may_release=True):
+        """The user's words about a send: "don't post it yet" holds every
+        later one, "okay, send it" ends that."""
+        if send_hold.holds_send(text):
+            if not self.send_hold:
+                self.hold_sends(app=False)
+                self.send_hold_app = ""  # the draft may not be open yet
+        elif may_release and send_hold.asks_to_send(text):
+            self.send_hold = self.send_released = False
+
     def counting(self):
         """A send or delete counts down and nothing has decided it yet."""
         return self.review_cancel is not None and not self.review_cancel.done()
@@ -1343,6 +1381,10 @@ class Session:
     def card_waiting(self):
         return self.card is not None and self.card in self.pending and not self.pending[self.card].done()
 
+    def says_send(self, text):
+        """A complete go-ahead naming the send the card is about: "yes, post it"."""
+        return self.card_sends and confirms(text) and bool({"send", "post", "submit"} & set(plain_words(text)))
+
     async def answer_card(self, text, *, voice=False, heard_at=None):
         """Typed or spoken words while an approval card is up. A plain no
         declines it. A yes approves it only when it is nothing but a yes, came
@@ -1361,11 +1403,13 @@ class Session:
         if is_no(request):
             self.resolve(key, False)
             return "no"
-        if approves(WAKE.sub(" ", text)):
+        # "Yes, send it" says what it approves, so it needs no name.
+        sends = self.says_send(request)
+        if approves(WAKE.sub(" ", text)) or sends:
             shown = (time.monotonic() if heard_at is None else heard_at) - self.asked_at.get(key, math.inf)
-            if voice and (not WAKE.search(text) or self.echo_of_said(text)):
+            if voice and (not (sends or WAKE.search(text)) or self.echo_of_said(text)):
                 hint = "Start with my name to answer that by voice, or use the card."
-            elif shown < (self.CARD_HEARD_S if voice else self.CARD_READ_S):
+            elif shown < (self.CARD_HEARD_S if voice and not sends else self.CARD_READ_S):
                 hint = "Have a look at the card first, then answer again."
             else:
                 self.resolve(key, True)
@@ -1437,6 +1481,12 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        if self.send_released:
+            self.send_hold = self.send_released = False
+        elif self.send_hold and not self.send_hold_app:
+            self.send_hold_app = self.app_name()
+        self.finding = self.sent = False
+        self.note_send(text, may_release=not partial)
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -1476,8 +1526,9 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, partial=partial)
         self.stopped.discard(t.id)
         self.current = t.id
-        live_log.info("task %s started: mode=%s provider=%s%s", t.id, self.mode, provider or self.cfg.provider,
-                      " (from a partial transcript)" if partial else "")
+        live_log.info("task %s started: mode=%s model=%s judge=%s%s", t.id, self.mode,
+                      getattr(b.provider, "name", "") or provider or self.cfg.provider,
+                      getattr(b.decider, "name", None) or "none", " (from a partial transcript)" if partial else "")
         b.gate_extra = self.gate_extra(text)
         undone = self.carry_on(text)
         if key is not None:
@@ -1578,6 +1629,7 @@ class Session:
                 # A clear yes sends at once, but not one typed before the
                 # line could be read; "okay" lets the countdown run on.
                 if confirms(request) and self.clock.now() - self.review_t >= self.CARD_READ_S:
+                    self.send_hold = False
                     cancel.set_result(True)
                 return True
             if is_no(request) or (always and not steers):
@@ -1589,6 +1641,7 @@ class Session:
             return False
         # A question changes nothing: a card that waits stays up.
         withdrew = not question and self.withdraw()
+        self.note_send(request, may_release=not question)
         b.steer(request, question=True) if question else b.steer(request)
         if withdrew:
             await self.emit("say", text="Okay, I'll change that.")
@@ -1653,7 +1706,7 @@ class Session:
                 outcome = result.summary or result.status
                 if result.status == "asked":
                     outcome = f"you asked the user: {outcome}"
-                self.remember_turn(t.title, outcome)
+                self.remember_turn(t.title, outcome + self.shown_by(b, outcome))
                 asks = result.status == "asked" or outcome.rstrip().endswith("?")
                 self.last_turn = (self.clock.now(), asks, "; ".join(
                     x for x in (getattr(b, "gate_extra", ""), getattr(b, "task", "") or t.title, outcome) if x)[-1200:])
@@ -1721,6 +1774,19 @@ class Session:
         title = title if len(title) <= 80 else title[:79].rstrip() + "…"
         return f"Not finished: {title}. {(why or 'It was getting nowhere').rstrip('.')}."
 
+    @staticmethod
+    def short_result(summary, limit=60):
+        """As many whole sentences of a result as fit in `limit` words: the
+        answer comes first. "" when there is nothing to show."""
+        if not summary or summary.startswith("verified complete"):
+            return ""
+        out = ""
+        for part in re.split(r"(?<=[.!?])\s+", summary.strip().split("\n")[0]):
+            if len(f"{out} {part}".split()) > limit:
+                break
+            out = f"{out} {part}".strip()
+        return out
+
     async def speak_outcome(self, status, summary="", said=False):
         """Hands free there is no screen to glance at: say how a task ended,
         as Skydive does. Nothing when the planner already spoke this task,
@@ -1731,9 +1797,7 @@ class Session:
             await self.emit("say", text=summary)
             return
         if status == "done":
-            words = (summary or "").split()
-            short = summary and "\n" not in summary and len(words) <= 30 and not summary.startswith("verified complete")
-            await self.emit("say", text=summary.strip() if short else "Done.")
+            await self.emit("say", text=self.short_result(summary) or ("Sent." if self.sent else "Done."))
             return
         await self.emit("say", text=self.OUTCOME_LINES.get(status, self.OUTCOME_LINES["error"]))
 
@@ -2178,6 +2242,8 @@ class Session:
         if short and self.STOP_WORDS & words:
             self.spoken_stops += 1
         stops = self.spoken_stops
+        if not self.echo_of_said(text):
+            self.note_send(text, may_release=False)  # whoever it was for: a wrong hold costs one card
         busy = bool(self.job and not self.job.done())
         # Before the echo check: "yes, go ahead" shares words with "Should I
         # go ahead?" and must not be taken for Freefall's own voice.
@@ -2218,7 +2284,7 @@ class Session:
             # "Make it sound more human" is also the next instruction.
             recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
             r = await self.hear_correction(text, recent) if busy and not self.echo_of_said(text) else {"heard": "busy"}
-            return {"ok": True, "heard": "cancel"} if r["heard"] == "busy" else r
+            return {"ok": True, "heard": "cancel"} if r["heard"] in ("busy", "ended") else r
         # "Turn Live off" needs no name: nobody says that to anyone else. The
         # reminder's own words go on after it. "Stop listening" does.
         off = bool(LIVE_OFF.match(strip_wake(text))) and ("stop" not in words or LEADING_WAKE.match(text) is not None)
@@ -2254,7 +2320,7 @@ class Session:
             # An approval card is up: a no, a change or a sentence with the
             # name is about it. Unnamed talk never approves it.
             if is_no(said) or (not self.echo_of_said(text) and (
-                    WAKE.search(text) or objects(text) or steer.is_steer(said))):
+                    WAKE.search(text) or objects(text) or steer.is_steer(said) or self.says_send(said))):
                 did = await self.answer_card(text, voice=True)
                 live_log.info("live heard a sentence: addressed=yes why=card-%s", did)
                 return {"ok": True, "heard": {"yes": "answer", "no": "answer"}.get(did, did or "busy")}
@@ -2266,15 +2332,26 @@ class Session:
             return {"ok": True, "heard": "echo"}
         recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
         named = bool(WAKE.search(text))
+        meant = None
+        if busy and self.job_brain is None:
+            busy = not await self.job_ended()  # its last steps, or an instant command: judged as said after it
         if busy and self.readback is None and not named:
             # A task is running: "stop", a sentence that names Freefall or a
             # clear correction reaches it; talk around the Mac cannot.
-            return await self.hear_correction(text, recent)
+            r = await self.hear_correction(text, recent)
+            if r["heard"] != "ended":
+                return r
+            # For Freefall, but the task ended meanwhile: the next request.
+            meant, busy = Verdict(True, "model"), not await self.job_ended()
+            if busy or self.spoken_stops != stops:
+                return {"ok": True, "heard": "busy" if busy else "stopped"}
         if not answer and self.repeat_of_last_request(words):
             live_log.info("live heard a sentence: addressed=no why=repeat")
             return {"ok": True, "heard": "repeat"}
         last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
-        if self.awaiting_reply() and (answer or addressee_rule(text) is None or (self.asked_yes_no() and is_yes(text))):
+        if meant is not None:
+            verdict = meant
+        elif self.awaiting_reply() and (answer or addressee_rule(text) is None or (self.asked_yes_no() and is_yes(text))):
             # Freefall just asked the user something: the next real sentence
             # is the answer, as in a conversation. No model call needed.
             # "Yeah" and "okay" are fillers, except after a yes or no question.
@@ -2350,6 +2427,12 @@ class Session:
             title = "the last task"  # hands free, "stop" heard back would end the new one
         await self.emit("say", text=f"Left unfinished: {title + '.' if len(title) <= 60 else title[:59].rstrip() + '…'}")
 
+    async def job_ended(self, wait_s=2.0):
+        """Wait a moment for a task that is ending; True once none runs."""
+        if self.job and not self.job.done():
+            await asyncio.wait({self.job}, timeout=wait_s)
+        return not (self.job and not self.job.done())
+
     async def hear_correction(self, text, recent):
         """Hands free, a sentence without the name while a task runs. The
         judge says whether it changes the task ("the second one"), asks
@@ -2365,9 +2448,10 @@ class Session:
                 text, task=getattr(b, "task", "") or getattr(task, "title", "") or "", last_said=last_said, recent=recent)
             if self.telemetry:
                 self.telemetry.event("live_heard", addressed=verdict.addressed, why=verdict.why, ms=round(verdict.ms, 1))
-        # The task may have ended, or another begun, while the judge thought.
-        if self.job is not job or self.job_brain is not b:
-            kind = "no"
+        if self.job is not job:
+            kind = "no"  # another task began while the judge thought
+        elif self.job_brain is not b and kind != "no":
+            return {"ok": True, "heard": "busy" if kind == "stop" else "ended"}
         if kind == "stop":
             live_log.info("live heard a sentence: addressed=yes why=stop judge_ms=%.0f", verdict.ms)
             self.withdraw()

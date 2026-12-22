@@ -52,6 +52,9 @@ REPEAT_VERBS = {"click", "double", "el_press"}
 # (arrows, tab, delete, plain letters, undo, zoom, back) after MAX_STEP_REPEATS.
 MAX_KEY_REPEATS = 2
 KEY_WORDS = {"cmd", "command", "ctrl", "control", "shift", "option", "alt", "enter", "return", "esc", "escape", "tab", "backspace"}
+# The same spot, clicked again within one turn: the planner has not seen what
+# the first click did (Mac: three clicks on a heading in Finder).
+MAX_BLIND_CLICKS = 2
 MAX_REFUSED = 3  # refused repeats in a row before the rest of the turn is dropped
 # The same click, select all, delete (up to MAX_GROUP lines) this often ends the task.
 GROUP_TIMES = 4
@@ -67,6 +70,10 @@ MAX_FAILED_TURNS = 4
 MAX_IDLE_TURNS = 6
 # Turns in a row refused for typing or sending the previous turn's lines again.
 MAX_REPLAYS = 2
+# "Can you open Safari?" is a request; "can you tell me if ..." is a question.
+ASKS = re.compile(r"(?:(?:and|so|but|okay|ok|wait|sorry|hey|hm+),?\s+)*(?:(?:what|who|whose|when|where|which|why|how|is|are|was|were|am|"
+                  r"do|does|did|has|have|will it|would it|should)\b|"
+                  r"(?:can|could|would|will) you (?:please |just |also )*(?:tell|confirm|check|see|say|explain|hear|read)\b)", re.I)
 # The same turn again is fine while the screen changes (next, next...), this
 # many times, and never when it types, sends or submits.
 MAX_SAME_TURNS = 10
@@ -326,6 +333,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self.marks: list[str] = []  # the marks and panels still up from this task, as written
         self._marked = False  # this task drew on the overlay (SHOW_VERBS)
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
@@ -341,6 +349,7 @@ class Brain:
         self._step_failed = False  # any line failed this turn, acting or not
         self._failed_turns = 0  # turns in a row with a failed line
         self._last_key, self._key_repeats = "", 0  # the same key press in a row, this turn
+        self._turn_clicks = 0  # the same click in a row, this turn
         self._before: Frame | None = None  # the screen when the task started
         self._turn_ran = False  # a line of this turn was handed on to run
         self._closing: asyncio.Future | None = None  # the text of `done` when an overlapped turn begins with it
@@ -635,6 +644,14 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} was refused: that would write the word {key!r} into the app. "
                                  f"To press a key, write press KEY or press KEY+KEY (press {key}).")
             self._log("key_as_text")
+        elif advice := getattr(self.gate, "advice", lambda _: "")(cmd):
+            assessment.cancel()
+            verdict = Verdict("deny", "a line break could send it")
+            timing.extra["recoverable"] = True
+            self._step_failed = True
+            self.feedback.append(f"{cmd.as_written} was refused: {advice}")
+            self.interrupt("command rejected")  # what follows was planned with it
+            self._log("line_break_held")
         elif repeat := self._repeat_check(cmd):
             # Refused before the gate, so the user is never asked about it.
             assessment.cancel()
@@ -647,7 +664,7 @@ class Brain:
                    if cmd.verb == "press" else
                    "was refused: it already ran {n} times in a row without the task moving on. "
                    "Try another way, or say what is blocking you.")
-            n = key_limit(cmd.args["keys"]) if cmd.verb == "press" else self.cfg.max_repeats
+            n = key_limit(cmd.args["keys"]) if cmd.verb == "press" else min(self._repeats - 1, self.cfg.max_repeats)
             skipped = f"{cmd.as_written} {why.format(n=n)}"
             if skipped not in self.feedback:
                 self.feedback.append(skipped)
@@ -748,6 +765,7 @@ class Brain:
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         if cmd.verb in SHOW_VERBS and res.error is None:
             self._marked = True
+            self.marks = [] if cmd.verb == "clear" else [*self.marks, cmd.as_written][-4:]
         self._finish_timing(timing)
 
     def _skip(self, cmd: Command, timing: ActionTiming) -> None:
@@ -885,7 +903,10 @@ class Brain:
             return ""
         key = self._act_key(cmd)
         self._repeats = self._repeats + 1 if key == self._last_act else 1
+        self._turn_clicks = self._turn_clicks + 1 if key == self._last_act else 1
         self._last_act = key
+        if cmd.verb != "el_press" and self._turn_clicks > MAX_BLIND_CLICKS:
+            return f"same spot {self._turn_clicks} times on one screenshot"
         if self._repeats > self.cfg.max_repeats:
             return f"same click {self._repeats} times in a row"
         return ""
@@ -1563,6 +1584,8 @@ class Brain:
         """Nothing but opening apps, waiting and scrolling so far. A small judge
         called "find a free slot and book it" done once Calendar was open, so
         the planner, which is already looking at the frame, says when it is."""
+        if self.confirmed and self.confirmed[-1].startswith(("press cmd+a ", "press ctrl+a ")):
+            return True  # the old text is selected and the new text not yet typed: "Done." in mid edit
         return all(c.startswith(("open ", "wait ", "scroll ", "say ", "note ", "task ")) for c in self.confirmed)
 
     async def _early_done(self) -> float | None:
@@ -1595,11 +1618,11 @@ class Brain:
         if frame is None:
             return None
         question, effect = dq.step_done(), summary
-        if self._actions == 0 and self.said and not self._marked:
+        if self._actions == 0 and (self.said or asks_only(self.task)) and not self._marked:
             # "Can you hear me?": it only spoke, so the screen shows no effect.
             # Judge the words, or the answer is given twice and then doubted.
             question.instructions = ANSWERED
-            effect = f"{summary}\nThe assistant did nothing on the computer. It told the user: {' / '.join(self.said[-3:])[:600]}"
+            effect = f"{summary}\nThe assistant did nothing on the computer. It told the user: {' / '.join(self.said[-3:] or [summary])[:600]}"
         images, compare = self._before_after(frame)
         answers = await self._decide(
             [question],
@@ -1648,6 +1671,7 @@ class Brain:
         self._lessons(task)
         result = RunResult("max_turns")
         turn = 0
+        pointed = False  # the turn before only showed something, and nothing has been done yet
         last_talk: tuple[str, ...] = ()  # what the turn before said, when it did nothing else
         rejected = 0  # done claims the verifier turned down
         coaching = self.cfg.guide and self.cfg.coach
@@ -1705,6 +1729,7 @@ class Brain:
             self._step_failed = self._turn_commits = self._replayed = False
             self._last_turn = [] if previous_failed else previous_acts
             self._last_key, self._key_repeats = "", 0
+            self._turn_clicks = 0
             self._refused_in_a_row = 0
             closing: asyncio.Future = asyncio.get_running_loop().create_future()
             self._closing = closing if early is not None else None
@@ -1811,6 +1836,12 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
+            again, pointed = pointed, (not stopped and self._actions == 0 and bool(self._turn_verbs & SHOW_VERBS)
+                                       and self._turn_verbs <= SHOW_VERBS | TALK_VERBS)
+            if again and pointed and self._done_summary is None:
+                # "Show me where it is": shown, and shown again. The mark stays on screen.
+                result.status, result.summary = "done", " ".join(self.said[-1:]) or "It's marked on the screen."
+                break
             # Only said something: a malformed line next to it gets one more
             # try. The same words again mean another turn would not help.
             talk = tuple(self.said[said_before:]) if not stopped and self._turn_verbs <= TALK_VERBS else ()
@@ -1882,6 +1913,12 @@ class Brain:
         self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
         self._remember(self.task, start_app, result, self.clock.now() - start)
         return result
+
+
+def asks_only(task: str) -> bool:
+    """The whole task is a question to answer, not something to do."""
+    task = task.strip()
+    return "\n" not in task and task.endswith("?") and ASKS.match(task) is not None
 
 
 def commits(cmd: Command) -> bool:

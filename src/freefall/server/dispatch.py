@@ -14,8 +14,8 @@ from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..decide import taxonomy
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, SHOW_VERBS, Command, describe_command, parse_line
-from ..safety import speech
-from ..safety.gate import SafetyGate
+from ..safety import send_hold, speech
+from ..safety.gate import SafetyGate, Verdict
 from . import bgverify
 from .. import overlay_style
 
@@ -84,6 +84,9 @@ FATAL_ERRORS = re.compile(
 
 ack_log = logging.getLogger("freefall.live")
 
+HELD_SEND = "you asked not to send yet"
+
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -114,9 +117,7 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
-        # The user cancelled a step in the review pause: from then on this
-        # task asks (a card) instead of counting down.
-        self.refused = False
+        self.cancelled = False  # the user cancelled a step in the review pause
 
     def target_name(self) -> str:
         """The app the input goes to, as the client named it ("" if unknown)."""
@@ -167,6 +168,8 @@ class WireGate(SafetyGate):
         await s.label("Waiting for you")
         t0 = s.clock.now()
         s.extend_deadline(self.CARD_S)  # reading the card is not the task's time
+        s.card_sends = set(self.kinds(cmd)) == {"sends a message or posts"} or (
+            verdict is not None and set(verdict.kinds) == {"sends a message or posts"})
         s.card = key  # a typed or spoken answer finds it here (Session.answer_card)
         try:
             approved = await s.request(
@@ -180,6 +183,9 @@ class WireGate(SafetyGate):
                 kinds=self.kinds(cmd),
                 countdown_s=self.CARD_S,
             )
+        except asyncio.CancelledError:
+            s.hold_sends()  # "stop" while it asked
+            raise
         finally:
             s.card = None
             s.extend_deadline(-self.CARD_S)
@@ -189,7 +195,42 @@ class WireGate(SafetyGate):
             else:
                 s.extend_deadline(waited)  # an instant command: no planner keeps its time
         await s.label("Working")
+        if "sends a message or posts" in self.kinds(cmd) or (verdict is not None and verdict.reason == HELD_SEND):
+            if approved is True:
+                s.send_released = True  # this yes was for this step: the next task starts without the hold
+            elif getattr(s, "withdrawn", "") != s.cmd_id:  # else withdraw() did, and "send it" may have ended it since
+                s.hold_sends()
         return approved is True
+
+    def acts_on(self, cmd) -> dict | None:
+        """The element a step acts on, None when that is not known."""
+        if (el := cmd.args.get("element")) is not None:
+            return el
+        if cmd.verb not in ("click", "double"):
+            return None
+        frame = self.s.ring.newest()
+        table = self.s.elements.for_frame(frame.width, frame.height) if frame is not None else None
+        return None if table is None else send_hold.element_at(list(table.elements.values()), cmd.args["x"], cmd.args["y"])
+
+    def held_send(self, cmd) -> bool:
+        """The user held a send and this step could send it some other way."""
+        s = self.s
+        if not self.live or not s.send_hold:
+            return False
+        app = self.target_name()
+        if s.send_hold_app and app and app != s.send_hold_app:
+            return False  # a known send elsewhere still asks (pause_for_review)
+        table = s.elements.latest
+        mail = table is not None and send_hold.composes_mail(list(table.elements.values()))
+        return send_hold.could_send(cmd, self.acts_on(cmd), finding=s.finding, mail=mail)
+
+    def advice(self, cmd) -> str:
+        """While a send is held, text with a line break is not worth a card:
+        the planner writes it without one."""
+        if cmd.verb not in ("type", "el_type") or not self.held_send(cmd):
+            return ""
+        return ("the user asked not to send yet, and in many apps a line break sends. Write the text without line breaks "
+                "(one paragraph, none at the end), or type each paragraph and write press shift+return between them.")
 
     HOLD_S = 8.0  # a correction still being said holds the step this long at most
 
@@ -201,7 +242,7 @@ class WireGate(SafetyGate):
         typed or spoken, cancels just this step and the task goes on. The line
         never says "stop": hands free, Freefall would hear its own voice."""
         s = self.s
-        if self.refused:
+        if s.send_hold:
             return await self.ask(cmd, verdict)
         secs = float(getattr(s.cfg, "review_pause_s", 0) or 0)
         if secs <= 0:
@@ -228,14 +269,19 @@ class WireGate(SafetyGate):
                         go = False  # the sentence never ended: when unsure, do not send
                         break
                     wait = 0.05
+        except asyncio.CancelledError:
+            s.hold_sends()  # "stop" while it counted down
+            raise
         finally:
             s.review_cancel = s.held_t = None
             if not cancel.done():
                 cancel.cancel()
+        s.sent = go is True and what == "Sending"
         if not go:
             s.withdrawn = s.cmd_id
             if go is False:  # None: corrected, and steer_job says so
-                self.refused = True
+                self.cancelled = True
+                s.hold_sends()
                 await s.emit("say", text="Okay, I won't.")
         await s.label("Working")
         return bool(go)
@@ -244,6 +290,10 @@ class WireGate(SafetyGate):
         # The plan check runs before the event, so the app shows a plan block.
         v = self.planned_verdict(cmd, v)
         s = self.s
+        if v.review and set(v.kinds) <= {"sends a message or posts"} and send_hold.only_fills(cmd, self.acts_on(cmd)):
+            v.review = False  # writing the post is not posting it
+        if v.action == "allow" and not v.review and self.held_send(cmd):
+            v = Verdict("confirm", HELD_SEND, v.risk, v.decision_ms, v.backend, ("sends a message or posts",))
         await s.emit(
             "computer.safety.finished",
             cmd_id=s.cmd_id,
@@ -252,11 +302,13 @@ class WireGate(SafetyGate):
             reason=v.reason,
         )
         v = await self.settle(cmd, v)
-        if v.action == "deny" and getattr(s, "withdrawn", "") == s.cmd_id and not self.refused:
+        if v.action == "deny" and getattr(s, "withdrawn", "") == s.cmd_id and not self.cancelled:
             v.reason = "not run: the user changed the task first"
         # The sink may repeat a press that changed nothing (bgverify): only
         # one this verdict allowed outright.
         self.s.last_verdict = v
+        if v.action != "deny":
+            s.finding = send_hold.finds(cmd, self.acts_on(cmd), s.finding)
         self.s.last_gate = self
         return v
 
