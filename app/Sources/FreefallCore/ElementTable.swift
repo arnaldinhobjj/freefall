@@ -13,6 +13,9 @@ public struct ElementSnapshot: Equatable, Sendable {
     public var frame: [Double]
     public var enabled: Bool
     public var pid: Int32
+    /// The app whose table listed it, when known. A page in Safari can belong
+    /// to WebKit's own process (`pid`) while the app is Safari.
+    public var owner: Int32?
 
     public init(role: String, name: String, frame: [Double], enabled: Bool, pid: Int32) {
         self.role = role
