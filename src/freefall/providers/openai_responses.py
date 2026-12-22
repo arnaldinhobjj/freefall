@@ -11,6 +11,9 @@ from ._http import sse_lines
 from .base import Frame, Message, ProviderError, StreamTiming
 
 
+MIN_OUTPUT_TOKENS = 16  # the API answers HTTP 400 to a smaller max_output_tokens
+
+
 def image_part(frame: Frame):
     data = base64.b64encode(frame.jpeg).decode("ascii")
     return {"type": "input_image", "image_url": "data:image/jpeg;base64," + data}
@@ -48,7 +51,7 @@ class OpenAIResponses:
             "input": inputs(messages, images),
             "stream": True,
             "store": False,
-            "max_output_tokens": max_tokens,
+            "max_output_tokens": max(MIN_OUTPUT_TOKENS, max_tokens),
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
@@ -82,6 +85,15 @@ class OpenAIResponses:
                         usage = event["response"].get("usage") or {}
                         self.timing.input_tokens = usage.get("input_tokens")
                         self.timing.output_tokens = usage.get("output_tokens")
+                        return
+                    elif (
+                        kind == "response.incomplete"
+                        and max_tokens < MIN_OUTPUT_TOKENS
+                        and ((event.get("response") or {}).get("incomplete_details") or {}).get("reason")
+                        == "max_output_tokens"
+                    ):
+                        # Only the first words were asked for (cache warm-up, yes or no).
+                        self.timing.mark_done()
                         return
                     elif kind in (
                         "error",

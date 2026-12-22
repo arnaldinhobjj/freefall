@@ -190,6 +190,25 @@ fn stopping_a_stream_early_ends_the_request() {
 }
 
 #[test]
+fn openai_replies_shorter_than_the_api_minimum_are_not_errors() {
+    let body = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"yes\"}\n\n\
+                data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n";
+    let port = serve(200, body.into());
+    let config = ProviderConfig {
+        env: vec![("OPENAI_API_KEY".into(), "k".into())],
+        base_urls: vec![("openai".into(), format!("http://127.0.0.1:{port}/v1"))],
+        ..Default::default()
+    };
+    let mut p = providers::get_provider("openai:gpt", &config, Http::default()).unwrap();
+    let m = [Message::new("user", "go")];
+    assert_eq!(p.request(&m, &[], 8).1["max_output_tokens"], 16);
+    assert_eq!(p.request(&m, &[], 600).1["max_output_tokens"], 600);
+    p.stream(&m, &[], 8, &mut |_| Flow::Continue).unwrap();
+    let err = p.stream(&m, &[], 600, &mut |_| Flow::Continue).unwrap_err();
+    assert_eq!(err.0, "OpenAI Responses: response.incomplete");
+}
+
+#[test]
 fn unported_vendors_and_missing_keys_are_refused() {
     let config = ProviderConfig::default();
     assert!(providers::get_provider("chatgpt:x", &config, Http::default()).is_err());

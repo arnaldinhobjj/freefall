@@ -432,13 +432,16 @@ pub fn responses_inputs(messages: &[Message], images: &[&Frame]) -> Value {
     Value::Array(items)
 }
 
+/// The Responses API answers HTTP 400 to a smaller `max_output_tokens`.
+pub const RESPONSES_MIN_TOKENS: u32 = 16;
+
 pub fn responses_payload(model: &str, messages: &[Message], images: &[&Frame], max_tokens: u32) -> Value {
     json!({
         "model": model,
         "input": responses_inputs(messages, images),
         "stream": true,
         "store": false,
-        "max_output_tokens": max_tokens,
+        "max_output_tokens": max_tokens.max(RESPONSES_MIN_TOKENS),
     })
 }
 
@@ -740,6 +743,13 @@ pub fn gemini_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderError>
         out.push(Step::OutputTokens(int(usage.get("candidatesTokenCount"))));
     }
     Ok(out)
+}
+
+/// The reply stopped at `max_output_tokens`.
+fn responses_hit_limit(ev: &Map<String, Value>) -> bool {
+    let details = obj(ev.get("response")).and_then(|r| obj(r.get("incomplete_details")));
+    ev.get("type").and_then(Value::as_str) == Some("response.incomplete")
+        && details.and_then(|d| d.get("reason")).and_then(Value::as_str) == Some("max_output_tokens")
 }
 
 /// OpenAI Responses stream event.
@@ -1206,6 +1216,11 @@ impl HttpProvider {
         let result = {
             let timing = &mut timing;
             let mut on_event = |ev: Map<String, Value>| -> Result<Flow, ProviderError> {
+                if self.kind == Kind::Responses && max_tokens < RESPONSES_MIN_TOKENS && responses_hit_limit(&ev) {
+                    // Only the first words were asked for (cache warm-up, yes or no).
+                    done = true;
+                    return Ok(Flow::Stop);
+                }
                 for step in self.handle(&ev)? {
                     match step {
                         Step::Text(t) => {

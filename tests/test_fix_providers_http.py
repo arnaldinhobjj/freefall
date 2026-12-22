@@ -98,3 +98,16 @@ def test_a_length_limited_reply_still_ends_normally(run):
 def test_an_answer_that_is_no_stream_is_an_error(run, answer):
     with pytest.raises(ProviderError, match="base URL"):
         run("openrouter", answer)
+
+
+def test_openai_asks_for_at_least_16_tokens(run):
+    """The Responses API rejects max_output_tokens < 16; the cache warm-up
+    asks for 1 and the hands-free yes/no judge for 8."""
+    seen = []
+    answer = sse({"type": "response.output_text.delta", "delta": "yes"},
+                 {"type": "response.incomplete", "response": {"incomplete_details": {"reason": "max_output_tokens"}}})
+    assert run("openai", answer, max_tokens=8, seen=seen) == "yes"
+    assert seen[0]["max_output_tokens"] == 16
+    with pytest.raises(ProviderError, match="incomplete"):  # a planner reply cut short still fails closed
+        run("openai", answer, max_tokens=600, seen=seen)
+    assert seen[1]["max_output_tokens"] == 600
