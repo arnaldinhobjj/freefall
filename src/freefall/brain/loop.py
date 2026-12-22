@@ -1219,7 +1219,7 @@ class Brain:
                     continue
                 p = press_by_name(p, table)
                 blind = opened and (("#" in p.raw.split('"')[0]) if isinstance(p, Rejected) else p.verb in ELEMENT_VERBS)
-                if blind or acts >= MAX_TURN_ACTS:
+                if (blind or acts >= MAX_TURN_ACTS) and not self.cfg.guide:  # Guide refuses every acting line anyway
                     # Numbers after `open` come from the list of the app before
                     # it (Mac: #1 for every key of Calculator).
                     full = ("numbers written before the app was open are not its elements. Use the new list"
