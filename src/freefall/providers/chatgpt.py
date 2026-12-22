@@ -44,7 +44,7 @@ from collections import deque
 from glob import glob
 from pathlib import Path
 from typing import Any
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 
 from .. import __version__
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
@@ -176,31 +176,40 @@ def _path_dirs(env: Mapping[str, str]) -> list[str]:
     return out
 
 
-def find_codex(config: Any = None, env: Mapping[str, str] | None = None, home: Path | None = None) -> str | None:
-    """Absolute path to the user's Codex CLI, or None. Looks only; never installs.
+def find_cli(name: str, explicit: str = "", env: Mapping[str, str] | None = None, home: Path | None = None,
+             extra_dirs: Sequence[str] = ()) -> str | None:
+    """Absolute path to a CLI the user installed, or None. Looks only; never
+    installs.
 
-    An explicit `codex_bin` / FREEFALL_CODEX_BIN must be an absolute path to
-    a trusted executable, and nothing else is tried. Otherwise the usual install
+    `explicit` (a config value) must be an absolute path to a trusted
+    executable, and nothing else is tried. Otherwise the usual install
     folders come first, then absolute PATH folders (empty, relative and
     current-folder entries are skipped). Every candidate must pass
     `trusted_executable`. Callers keep the returned path and use it for every
-    Codex command they run."""
+    command they run."""
     if ownership_issue():
         return None
     env = os.environ if env is None else env
-    explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
     if explicit:
         p = os.path.expanduser(explicit)
         return trusted_executable(p) if os.path.isabs(p) else None
     seen: set[str] = set()
-    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
+    for folder in [*_candidate_dirs(home or Path.home()), *extra_dirs, *_path_dirs(env)]:
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
+        found = trusted_executable(os.path.join(folder, name))
         if found:
             return found
     return None
+
+
+def find_codex(config: Any = None, env: Mapping[str, str] | None = None, home: Path | None = None) -> str | None:
+    """The user's Codex CLI (`find_cli`), or what `codex_bin` /
+    FREEFALL_CODEX_BIN names."""
+    env = os.environ if env is None else env
+    explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
+    return find_cli("codex", explicit, env, home)
 
 
 # Environment the Codex CLI gets: what it needs to run and reach the network,
@@ -210,12 +219,13 @@ _ENV_KEEP = {"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "CODE
              "no_proxy", "all_proxy", "__CF_USER_TEXT_ENCODING"}
 
 
-def child_env(codex: str, env: Mapping[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
-    """A trimmed environment for Codex. PATH holds only trusted folders: where
+def child_env(codex: str, env: Mapping[str, str] | None = None, home: Path | None = None,
+              keep: Collection[str] = frozenset(_ENV_KEEP)) -> dict[str, str]:
+    """A trimmed environment for the CLI. PATH holds only trusted folders: where
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    out = {k: v for k, v in env.items() if k in keep or k.startswith("LC_")}
     folders = [os.path.dirname(codex), os.path.dirname(os.path.realpath(codex)),
                *_candidate_dirs(home or Path.home()), *_SYSTEM_PATH]
     path: list[str] = []

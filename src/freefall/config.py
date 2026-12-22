@@ -62,7 +62,7 @@ CONFIG_PATHS = [
 ]
 # A config file in the working directory can ride along with a cloned repo.
 # It may not reroute API traffic or screen frames, pick which env vars are
-# read as keys, weaken the safety check, or choose a program to run (codex_bin).
+# read as keys, weaken the safety check, or choose a program to run (codex_bin, claude_bin).
 # The user config and an explicit --config path keep full trust; environment
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
@@ -73,7 +73,7 @@ CWD_CONFIG_UNTRUSTED = frozenset({
     # data_dir holds your standing instructions and the list of files Full access
     # may delete without asking: a checkout must not supply its own.
     "data_dir", "resume_after_takeover", "live_reminder_min", "notes_stay",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin", "claude_bin",
 })
 # It may turn these on (or off, for learn) but never undo your choice.
 CWD_CONFIG_KEEP = {"offline": True, "redact_pii": True, "learn": False}
@@ -250,6 +250,9 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+    # Claude plan (provider "claude-code:"): runs the user's own Claude Code
+    # CLI, with the same rules as codex_bin ("" = find a trusted `claude`).
+    claude_bin: str = ""
 
     # storage
     # Run logs hold typed text and prompts: owner-only, under ~/.freefall by
