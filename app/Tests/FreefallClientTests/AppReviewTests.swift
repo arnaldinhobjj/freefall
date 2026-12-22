@@ -100,6 +100,17 @@ import Testing
         s.userStop()
     }
 
+    // MARK: Voice player
+
+    @Test func theVoicePlayerIsSafeWhileItsEngineIsStopped() {
+        // As after a device change: these must not reach node.play().
+        let p = VoicePlayer()
+        p.flush()
+        p.stop()
+        p.flush()
+        #expect(!p.engine.isRunning)
+    }
+
     // MARK: Live is silent, its words show
 
     @Test func liveIsSilentUnlessAskedFor() {
