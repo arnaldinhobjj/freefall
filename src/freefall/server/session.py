@@ -1674,9 +1674,10 @@ class Session:
             live_log.info("live heard a sentence: addressed=no why=repeat")
             return {"ok": True, "heard": "repeat"}
         last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
-        if self.awaiting_reply() and addressee_rule(text) is None:
+        if self.awaiting_reply() and (addressee_rule(text) is None or is_yes(text)):
             # Freefall just asked the user something: the next real sentence
             # is the answer, as in a conversation. No model call needed.
+            # "Yeah" and "okay" are fillers otherwise, but here they mean yes.
             verdict = Verdict(True, "reply")
         else:
             self.judging += 1

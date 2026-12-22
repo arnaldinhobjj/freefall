@@ -89,3 +89,26 @@ def test_a_request_heard_twice_while_judging_starts_once(permissions):
         await s.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("answer", ["Yeah.", "okay", "right", "yes"])
+def test_a_short_yes_answers_the_question_freefall_asked(answer):
+    async def run():
+        s = session()
+        s.addressee.go.set()
+        await said(s, answer)
+        assert s.planned == ([] if answer != "yes" else ["yes"])  # nothing was asked: a filler stays one
+        if s.job:
+            await s.stop(False)
+        s.planned.clear()
+        s.said = [(s.clock.now(), "Do you want the March one?")]
+        s.last_heard_request = None
+        await said(s, answer)
+        assert s.planned == [answer]
+        await s.stop(False)
+        s.said = [(s.clock.now(), "Do you want the March one?")]
+        await said(s, "uh, um")
+        assert s.planned == [answer]
+        await s.close()
+
+    asyncio.run(run())
