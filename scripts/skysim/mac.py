@@ -93,6 +93,7 @@ class SimMac:
         self.closed: str | None = None
         self.jobs: list[asyncio.Task] = []
         self.spots: dict = {}
+        self.hearings: list[tuple[float, str, str]] = []
         self.last_jpeg = b""
 
     def note(self, kind, **data):
@@ -518,6 +519,16 @@ class SimMac:
         """What Freefall said or wrote on screen since the user last spoke."""
         t = self.last_turn()
         return " | ".join([s for at, s in self.says if at >= t] + [m["text"] for m in self.ink_log if m["t"] >= t and m["text"]])
+
+    def hearing(self, i):
+        """What the brain's log says it did with spoken turn i: (time, "yes" or "no", why)."""
+        t = self.heard_at(i)
+        return next((x for x in self.hearings if x[0] >= t), None)
+
+    def heeded(self, i) -> bool:
+        """The brain took turn i as meant for it; a typed one always is."""
+        x = self.hearing(i)
+        return self.turns[i][1] not in [s[0] for s in self.speech] or x is not None and x[1] == "yes"
 
     def first_draft(self) -> str:
         """The reply as it was when the user asked for another one (their third turn)."""

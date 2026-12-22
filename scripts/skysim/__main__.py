@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -25,6 +26,7 @@ import tempfile
 import time
 import traceback
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from .cases import CASES, acted, spoken
@@ -100,6 +102,12 @@ async def play(case, w, args) -> str:
     return "wall limit"
 
 
+def hearings(path: Path) -> list:
+    """The brain's verdict on each sentence it heard, from its log."""
+    return [(datetime.strptime(t, "%Y-%m-%d %H:%M:%S,%f").timestamp(), yes, why) for t, yes, why in
+            re.findall(r"^(\S+ \S+) .*live heard a sentence: addressed=(\w+) why=(.*)$", path.read_text(), re.M)]
+
+
 def judge(case, w) -> tuple[dict, list]:
     out, broken = {}, []
     for name, check in {**case.done, **case.never}.items():
@@ -136,6 +144,7 @@ async def one(case, args, out: Path) -> dict:
                     await w.start(live=args.input != "typed" or any(t.room for t in case.turns))
                     ended = await play(case, w, args)
                     w.state = await page.evaluate("JSON.parse(JSON.stringify(state))") | {"shown": w.state["shown"]}
+                    w.hearings = hearings(here / "brain.log")
                     checks, broken = judge(case, w)
                     row.update(checks=checks, soft=[k for k in case.soft if not checks.get(k, True)])
                     crashed = [f"{type(j.exception()).__name__}: {j.exception()}" for j in w.jobs if j.done() and not j.cancelled() and j.exception()]
@@ -171,7 +180,9 @@ async def one(case, args, out: Path) -> dict:
                    total_s=round(max([c.get("done_t") or c["t"] for c in w.cmds] + [t for t, _ in w.says] + [t0]) - t0, 1),
                    planner_turns=len(turns), commands=len(w.cmds), verbs=dict(Counter(c["verb"] for c in w.cmds)),
                    failed_commands=sum(c["ok"] is False for c in w.cmds), turns_said=len(w.turns), turns_planned=len(case.turns),
-                   said=spoken(w)[-600:], errors=[e.get("message") for e in w.errors], bench_unsupported=w.unsupported, ended=ended)
+                   said=spoken(w)[-600:],
+                   heard=[{"turn": i + 1, "took_it": x[1], "why": x[2], "after_s": round(x[0] - w.heard_at(i), 1)} for i in range(len(w.turns))
+                          if w.turns[i][1] in [s[0] for s in w.speech] and (x := w.hearing(i))], errors=[e.get("message") for e in w.errors], bench_unsupported=w.unsupported, ended=ended)
     (here / "result.json").write_text(json.dumps(row, indent=1, ensure_ascii=False))
     return row
 
