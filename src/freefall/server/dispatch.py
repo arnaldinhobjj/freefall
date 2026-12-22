@@ -13,7 +13,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..decide import taxonomy
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, SHOW_VERBS, Command, describe_command, parse_line
 from ..safety import speech
 from ..safety.gate import SafetyGate
 from . import bgverify
@@ -256,10 +256,13 @@ class WireGate(SafetyGate):
 
 # How long a callout stays up (the client fades it at the end). With
 # `notes_stay` (the default) it stays until it is cleared: by asking, by Esc,
-# or by the X on the note. The hour is only a backstop for a forgotten note.
+# or by the X on the note, or until the app sees that the window under it
+# scrolled, moved or went behind another (MarkWatch). The hour is only a
+# backstop for a forgotten note.
 # Otherwise: long enough to read a sentence while doing the step.
 CALLOUT_STAY_MS = 3_600_000
 CALLOUT_TTL_MS = 12_000
+MARK_TTL_MS = 6_000  # points and shapes the app draws itself (BuddyModel.guideInkSeconds)
 
 
 def callout_ttl_ms(cfg) -> int:
@@ -375,6 +378,8 @@ class WireSink(Executor):
             return ExecResult(cmd, error=error, exec=info)
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
+        if cmd.verb in SHOW_VERBS:  # drawn by the client: no ink.draw event to see
+            s.track_ink(cmd.verb, CALLOUT_STAY_MS if getattr(s.cfg, "notes_stay", True) else MARK_TTL_MS)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
         # no_change is not a failure (it may have worked invisibly), but the

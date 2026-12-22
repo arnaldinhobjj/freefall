@@ -199,6 +199,9 @@ def test_yes_to_freefalls_question_is_not_read_back(planner):
             await ask(ws, "yes")
             await run_line(ws, 'done "ok"')  # `sent` fails on any other command; a read-back would hold this one
             await s.job
+            await ask(ws, "how do I export this?")  # nor is a question
+            await run_line(ws, 'done "ok"')
+            await s.job
             await ask(ws, "write a poem in Notes")  # a new request still is
             assert (await until(ws, "say"))["text"].startswith("You asked me to write a poem in Notes")
 
