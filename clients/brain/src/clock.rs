@@ -30,7 +30,10 @@ impl SessionClock {
     }
 
     pub fn from_instant(&self, i: Instant) -> f64 {
-        i.saturating_duration_since(self.t0).as_secs_f64()
+        match i.checked_duration_since(self.t0) {
+            Some(d) => d.as_secs_f64(),
+            None => -self.t0.duration_since(i).as_secs_f64(), // before the session, as in Python
+        }
     }
 }
 
