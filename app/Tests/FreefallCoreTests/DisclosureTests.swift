@@ -51,6 +51,11 @@ import Testing
                                                                           openAIKey: false)) == "Screen → OpenAI")
     }
 
+    /// The same for the Claude plan, through Claude Code.
+    @Test func claudePlanNamesAnthropicWithoutAKey() {
+        #expect(Disclosure.recipients(provider: ClaudePlan.providerName, liveProvider: nil, openAIKey: false) == ["Anthropic"])
+    }
+
     /// Turning Live on adds the Live model's company: the accepted set does
     /// not cover it, so the app asks again and names who is new.
     @Test func liveOnAddsGoogleAndAsks() {

@@ -51,20 +51,22 @@ public enum ChatGPTPlan {
         }
     }
 
-    /// The absolute path of the first trusted `codex`. An explicit choice
+    /// The absolute path of the first trusted `codex` (or another CLI, by
+    /// `name`; `extraDirs` are searched before PATH). An explicit choice
     /// (FREEFALL_CODEX_BIN) must be absolute and trusted, and nothing else
     /// is tried. `isTrusted` checks an absolute path (see `trustedExecutable`).
     public static func find(path: String?, home: String, explicit: String? = nil, nvmBins: [String] = [],
                             cwd: String? = FileManager.default.currentDirectoryPath,
+                            name: String = "codex", extraDirs: [String] = [],
                             isTrusted: (String) -> Bool) -> String? {
         if let explicit, !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
             let p = (explicit as NSString).expandingTildeInPath
             return p.hasPrefix("/") && isTrusted(p) ? p : nil
         }
         var seen = Set<String>()
-        for dir in candidateDirectories(home: home, nvmBins: nvmBins) + pathDirectories(path, cwd: cwd)
+        for dir in candidateDirectories(home: home, nvmBins: nvmBins) + extraDirs + pathDirectories(path, cwd: cwd)
         where dir.hasPrefix("/") && seen.insert(dir).inserted {
-            let candidate = (dir as NSString).appendingPathComponent("codex")
+            let candidate = (dir as NSString).appendingPathComponent(name)
             if isTrusted(candidate) { return candidate }
         }
         return nil
