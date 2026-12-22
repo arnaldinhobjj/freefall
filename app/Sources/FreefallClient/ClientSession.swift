@@ -215,6 +215,7 @@ public final class ClientSession {
         capturer?.stop()
         frameWindow.reset()
         tap?.stop()
+        overlay?.model.clearInk()  // Esc and "clear" cannot reach the marks any more
         stateTimer?.invalidate()
         connection.close()
     }
@@ -595,7 +596,7 @@ public final class ClientSession {
             overlay?.model.clearInk()
             return
         }
-        guard let o = overlay, let m = latest else { return }
+        guard !stopped, let o = overlay, let m = latest else { return }
         let life = Double(i.ttl_ms ?? 1200) / 1000, until = BuddyModel.now + life
         let stays = life >= BuddyModel.closableAfter
         if i.shape == "path" {
@@ -611,7 +612,12 @@ public final class ClientSession {
             return
         }
         if i.shape == "panel" {
-            o.model.draw(.init(shape: "panel", rect: Self.area(m), color: Self.inkColor(i.color) ?? Theme.Palette.canopy,
+            // The whole display, not the shared window: panels keep their place
+            // when the window moves.
+            let a = Self.area(m)
+            let d = Displays.containing(CGPoint(x: a.midX, y: a.midY)) ?? Displays.main
+            let whole = CGRect(x: d.x, y: d.y, width: d.widthPt, height: d.heightPt)
+            o.model.draw(.init(shape: "panel", rect: whole, color: Self.inkColor(i.color) ?? Theme.Palette.canopy,
                                until: until, text: i.params["text"]?.string, side: i.params["side"]?.string ?? "right",
                                closable: stays, title: i.params["title"]?.string))
             return
