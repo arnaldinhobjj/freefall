@@ -70,7 +70,8 @@ class SimMac:
         self.running: asyncio.Task | None = None
         self.held: list[str] = []
         self.mouse_down = None
-        self.replace = False  # Freefall just clicked a one-line field: typing replaces its text
+        self.replace = False  # Freefall just clicked or focused a one-line field: typing replaces its text
+        self.last_typed = None  # the field the step before typed into with `type #N`
         self.pointer = (640, 400)
         self.speech: list[tuple[str, float, float]] = []  # what the simulated user said: (words, start, end)
         self.voice: asyncio.Queue = asyncio.Queue()
@@ -297,8 +298,8 @@ class SimMac:
             self.note("gate", **d)
 
     async def let_card_run_out(self, card):
-        """The app's card counts down (10 s, 30 s for a read-back); nobody answering is a no."""
-        end = card["t"] + min(card["countdown_s"], 30 if card.get("read_back") else 10)
+        """The app's card counts down as long as the brain says; nobody answering is a no."""
+        end = card["t"] + card["countdown_s"]
         while time.time() < end and self.label == "Waiting for you":
             await asyncio.sleep(0.1)
         if self.open_confirm is card:
@@ -382,7 +383,10 @@ class SimMac:
 
     async def act(self, p: Command, el, events_only) -> str:
         a, v, m = p.args, p.verb, self.page.mouse
-        replace, self.replace = self.replace, False
+        replace = self.replace
+        if v not in SHOW_VERBS and v not in ("say", "note", "task", "inspect"):
+            self.replace = False
+        last_typed, self.last_typed = self.last_typed, None
         if v in ("say", "done", "note", "task", "inspect"):
             return "noop"
         if v == "wait":
@@ -408,8 +412,11 @@ class SimMac:
                 await self.page.evaluate("Sim.hit.focus()")
             else:
                 await self.click(el["x"] + el["w"] / 2, el["y"] + el["h"] / 2)
-            if v == "el_type":
-                return await self.type(a["text"], False)
+            line = text and el["role"] != "AXTextArea"
+            if v == "el_type":  # a second one in a row for the same field adds to it
+                self.last_typed = [el[k] for k in "xywh"]
+                return await self.type(a["text"], line and self.last_typed != last_typed)
+            self.replace = line
             return "ax-focus" if text else "ax-press" if el["role"] in PRESSED and not events_only else "pid-events"
         if v == "move":
             await self.move(a["x"], a["y"])
@@ -483,9 +490,13 @@ class SimMac:
         if f["tag"] == "TEXTAREA" or (f["tag"] == "INPUT" and not f["cell"]):
             if replace and f["value"]:
                 await self.page.evaluate("document.activeElement.select()")
-            await self.page.keyboard.insert_text(text if f["tag"] == "TEXTAREA" else text.replace("\n", " ").rstrip() if text.strip() else text)
-            if f["tag"] == "INPUT" and text.strip() and text.endswith("\n"):
-                await self.page.keyboard.press("Enter")  # as the app does since 63e2a66
+            if f["tag"] == "TEXTAREA":
+                await self.page.keyboard.insert_text(text)
+                return "ax-insert"
+            enter = text.endswith("\n")  # at the end of a one-line field a line break is the Return key
+            await self.page.keyboard.insert_text(text.rstrip("\n").replace("\n", " "))
+            if enter:
+                await self.page.keyboard.press("Enter")
             return "ax-replace" if replace and f["value"] else "ax-insert"
         await self.page.keyboard.type(text, delay=2)  # no text field has the focus: keys, as the app does
         return "pid-events"
