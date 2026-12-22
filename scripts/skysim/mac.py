@@ -383,7 +383,9 @@ class SimMac:
 
     async def act(self, p: Command, el, events_only) -> str:
         a, v, m = p.args, p.verb, self.page.mouse
-        replace, self.replace = self.replace, False
+        replace = self.replace
+        if v not in SHOW_VERBS and v not in ("say", "note", "task", "inspect"):
+            self.replace = False
         last_typed, self.last_typed = self.last_typed, None
         if v in ("say", "done", "note", "task", "inspect"):
             return "noop"
@@ -488,7 +490,13 @@ class SimMac:
         if f["tag"] == "TEXTAREA" or (f["tag"] == "INPUT" and not f["cell"]):
             if replace and f["value"]:
                 await self.page.evaluate("document.activeElement.select()")
-            await self.page.keyboard.insert_text(text if f["tag"] == "TEXTAREA" else text.replace("\n", " ").rstrip() if text.strip() else text)
+            if f["tag"] == "TEXTAREA":
+                await self.page.keyboard.insert_text(text)
+                return "ax-insert"
+            enter = text.endswith("\n")  # at the end of a one-line field a line break is the Return key
+            await self.page.keyboard.insert_text(text.rstrip("\n").replace("\n", " "))
+            if enter:
+                await self.page.keyboard.press("Enter")
             return "ax-replace" if replace and f["value"] else "ax-insert"
         await self.page.keyboard.type(text, delay=2)  # no text field has the focus: keys, as the app does
         return "pid-events"
