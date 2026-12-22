@@ -255,10 +255,15 @@ class Brain:
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         self._failures: dict[tuple[str, str], int] = {}  # (verb, error) -> times this task
+        self._turn_open: str | None = None  # the app this turn's plan opens
+        self._plan_base: Frame | None = None  # the screen this turn's plan was written for
+        self._waiting = False  # in `wait window` or `wait for`: a new window is what the plan wants
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self._user_acted = False  # guide coaching: the screen changed while waiting
         self._shown_t: float | None = None  # guide coaching: when this turn first showed a step
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        self._steers = 0  # times the user changed the task (steer)
+        self._turn_wrote: set[str] = set()  # verbs this turn wrote, malformed lines included
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -287,6 +292,7 @@ class Brain:
         self.task = f"{self.task}\nWhile you were working the user added: {text.strip()}"
         self.feedback.append(steer.note(text))
         self._turn_acts = []  # the next batch answers the user, it is not a repeat
+        self._steers += 1
         self.interrupted.set()
         self._log("steer")
 
@@ -469,7 +475,13 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()  # waiting changes nothing: no gate, no client
             timing.dispatched_t = self.clock.now()
-            outcome = await self._wait_until(cmd)
+            self._waiting = cmd.args["until"] in ("window", "element")
+            try:
+                outcome = await self._wait_until(cmd)
+            finally:
+                self._waiting = False
+            if outcome in ("a window opened", "a window closed", "found"):
+                self._plan_base = self.ring.newest()  # the change the plan waited for: not a surprise
             self.confirmed.append(f"{cmd.as_written} ({outcome})")
             timing.extra["wait"] = outcome
             self._finish_timing(timing)
@@ -525,6 +537,8 @@ class Brain:
         if cmd.verb in MUTATING:
             self._actions += 1
             self._turn_acts.append(cmd.as_written)
+            if cmd.verb == "open":
+                self._turn_open = cmd.args["text"]
         res = await self.executor.execute(cmd, frame)
         if res.exec:
             timing.extra["exec"] = res.exec
@@ -931,8 +945,10 @@ class Brain:
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    self._turn_wrote.update(p.raw.split()[:1])
                     continue
                 n_cmds += 1
+                self._turn_wrote.add(p.verb)
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
@@ -1015,23 +1031,29 @@ class Brain:
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
-        no pointing or inspecting, no done."""
-        return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+        no pointing or inspecting, no done. Lines it wrote that did not run
+        (malformed, or dropped when the screen changed) count too: it meant to act."""
+        return "say" in self._turn_verbs and self._turn_verbs | self._turn_wrote <= {"say", "note", "task"}
 
     async def _replan_watch(self, request_t: float) -> None:
         """Mid-stream stale-plan detection: an unexpected screen change (not
         right after our own action) triggers a `needs_replan` question."""
         checked_seq = 0
-        base = self.ring.newest()  # what the planner was shown
+        self._plan_base = self.ring.newest()  # what the planner was shown
         base_front = self.frontmost_app()
         while True:
             await asyncio.sleep(0.1)
             f = self.ring.newest()
-            if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
+            if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq or self._waiting:
                 continue
+            front = self.frontmost_app()
+            if self._turn_open and front and front != base_front and same_app(self._turn_open, front):
+                # The app this plan opened came to the front, however long it took to start.
+                self._plan_base, base_front = f, front
             if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
                 continue
             checked_seq = f.seq
+            base = self._plan_base
             shift = self._focus_shift(f, base, base_front)
             if shift:
                 # A dialog or another app took over on its own: the rest of
@@ -1087,14 +1109,24 @@ class Brain:
 
     async def _wait_for_user(self) -> float:
         """Coaching: wait until the screen changes (the user did the step),
-        then until it is still for a moment. Returns the seconds waited and
+        or says something, then until it is still for a moment. Returns the seconds waited and
         sets `_user_acted`."""
         t0 = self.clock.now()
         self._user_acted = False
         # Watch from when the step was shown, not from the end of the stream:
         # the user may already have done it while the turn was finishing.
         since = self._shown_t if self._shown_t is not None else t0
-        frame = await self.ring.wait_change_after(since, self.cfg.coach_wait_s)
+        steers = self._steers
+        change = asyncio.ensure_future(self.ring.wait_change_after(since, self.cfg.coach_wait_s))
+        try:
+            while not change.done() and self._steers == steers:
+                await asyncio.wait({change}, timeout=0.1)
+        finally:
+            if not change.done():
+                change.cancel()
+        if self._steers != steers:
+            return self.clock.now() - t0
+        frame = change.result()
         if frame is not None and not self.killswitch.stopped:
             self._user_acted = True
             # Let the app finish reacting (a menu opening, a page loading).
@@ -1141,7 +1173,7 @@ class Brain:
         front = self.frontmost_app()
         a = name.strip().lower().removesuffix(".app").strip()
         b = (front or "").strip().lower().removesuffix(".app").strip()
-        return bool(a and b) and (a == b or (len(a) >= 3 and a in b))
+        return bool(a and b) and (a == b or (len(a) >= 3 and re.search(rf"(?<!\w){re.escape(a)}(?!\w)", b) is not None))
 
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.
@@ -1248,6 +1280,7 @@ class Brain:
             turn += 1
             early = None
             hold = None
+            steers = self._steers  # more by the end of the turn: the user's words are still to be done
             threshold = self.cfg.early_done_threshold
             if (
                 self._turn_mutated
@@ -1263,6 +1296,8 @@ class Brain:
             self._inspected = self._showed = self._refused_turn = False
             self._shown_t = None
             self._turn_verbs = set()
+            self._turn_wrote = set()
+            self._turn_open = None
             previous_acts, self._turn_acts = self._turn_acts, []
             previous_failed, self._turn_failed = self._turn_failed, False
             turn_task = asyncio.create_task(self._turn(turn))
@@ -1273,7 +1308,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= threshold:
+                if p is not None and p >= threshold and self._steers == steers:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -1304,6 +1339,10 @@ class Brain:
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self._steers != steers:
+                self._done_summary = None  # done with the task as it was, not as it is now
+                await self._settle()
+                continue
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -1312,6 +1351,8 @@ class Brain:
                 if coaching and self._done_summary is None and turn < max_turns:
                     waited = await self._wait_for_user()
                     start += waited  # waiting for the user is not the model's time
+                    if self._steers != steers:
+                        continue  # they asked something instead of doing the step
                     if waited >= 0 and self._user_acted:
                         self.feedback.append(
                             "Coaching: the user did something; the screenshot shows the screen now. If the last "
@@ -1325,7 +1366,7 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
-            if self._done_summary is None and self._asked():
+            if self._done_summary is None and not stopped and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.
@@ -1335,6 +1376,9 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
+                if self._steers != steers:
+                    self._done_summary = None  # the user added something while the result was checked
+                    continue
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
