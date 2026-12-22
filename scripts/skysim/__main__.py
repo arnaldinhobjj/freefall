@@ -131,7 +131,8 @@ async def one(case, args, out: Path) -> dict:
     try:
         with open(here / "events.jsonl", "w") as events, open(here / "brain.log", "w") as brain_log:
             async with async_playwright() as pw:
-                browser = await pw.chromium.launch(headless=True, executable_path=os.environ.get("SKYSIM_CHROMIUM") or None)
+                browser = await pw.chromium.launch(headless=True, args=["--disable-component-update", "--disable-background-networking"],
+                                                   executable_path=os.environ.get("SKYSIM_CHROMIUM") or None)
                 page = await browser.new_page(viewport={"width": W, "height": H})
                 page_errors: list[str] = []
                 page.on("pageerror", lambda e: page_errors.append(str(e)))
@@ -199,7 +200,8 @@ def table(rows) -> str:
 
 async def main(args) -> int:
     known = {c.id: c for c in CASES}
-    ids = args.cases.split(",") if args.cases else list(known)
+    second = [c.id for c in CASES if re.fullmatch(r"\w{11}-\d+", c.id)]
+    ids = {"": list(known), "first": [i for i in known if i not in second], "second": second}.get(args.cases, args.cases.split(","))
     if bad := [i for i in ids if i not in known]:
         raise SystemExit(f"unknown case: {', '.join(bad)}\nknown: {', '.join(known)}")
     out = Path(args.out).resolve()
@@ -224,7 +226,7 @@ if __name__ == "__main__":
     p.add_argument("--provider", default="claude-code:")
     p.add_argument("--decider", help="default: the planner's own model as a structured judge (haiku for claude-code)")
     p.add_argument("--mode", default="background", choices=["background", "drive", "guide", "dry-run"])
-    p.add_argument("--cases", help="comma-separated ids; default: all")
+    p.add_argument("--cases", default="", help="comma-separated ids, or first or second (the two case lists); default: all")
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--limit", type=float, help="wall limit per case in seconds; default: each case's own")
