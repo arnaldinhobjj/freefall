@@ -47,14 +47,20 @@ public struct ObservedInput: Equatable, Sendable {
     /// Pointer location (Quartz global points) for mouse events, when known.
     public var x: Double?
     public var y: Double?
+    /// Scroll events: the distance, points.
+    public var dx: Double
+    public var dy: Double
 
-    public init(kind: Kind, keyCode: UInt16? = nil, userData: Int64 = 0, time: Double, x: Double? = nil, y: Double? = nil) {
+    public init(kind: Kind, keyCode: UInt16? = nil, userData: Int64 = 0, time: Double, x: Double? = nil, y: Double? = nil,
+                dx: Double = 0, dy: Double = 0) {
         self.kind = kind
         self.keyCode = keyCode
         self.userData = userData
         self.time = time
         self.x = x
         self.y = y
+        self.dx = dx
+        self.dy = dy
     }
 
     public var isOurs: Bool { userData == Freefall.eventTag }

@@ -10,6 +10,8 @@ public final class UserInputTap {
     public var onDecision: ((InputArbiter.Decision, ObservedInput) -> Void)?
     /// Every Esc the user presses (not ours): stops speech and clears ink.
     public var onEscape: (() -> Void)?
+    /// Every scroll by the user (not ours): marks on the scrolled window go.
+    public var onScroll: ((ObservedInput) -> Void)?
     /// Whether commands are in flight (user input interrupts only then).
     public var agentBusy: () -> Bool = { false }
     public private(set) var arbiter = InputArbiter()
@@ -43,8 +45,10 @@ public final class UserInputTap {
         let isKey = kind == .keyDown || kind == .keyUp || kind == .flagsChanged
         let code = (kind == .keyDown || kind == .keyUp) ? UInt16(event.getIntegerValueField(.keyboardEventKeycode)) : nil
         let p = isKey ? nil : Optional(event.location)
+        func distance(_ f: CGEventField) -> Double { kind == .scroll ? Double(event.getIntegerValueField(f)) : 0 }
         return ObservedInput(kind: kind, keyCode: code, userData: event.getIntegerValueField(.eventSourceUserData), time: time,
-                             x: p.map { Double($0.x) }, y: p.map { Double($0.y) })
+                             x: p.map { Double($0.x) }, y: p.map { Double($0.y) },
+                             dx: distance(.scrollWheelEventPointDeltaAxis2), dy: distance(.scrollWheelEventPointDeltaAxis1))
     }
 
     /// How much pointer motion counts as the user taking over.
@@ -56,6 +60,7 @@ public final class UserInputTap {
     @discardableResult
     public func handle(_ input: ObservedInput) -> InputArbiter.Decision {
         if input.kind == .keyDown, input.keyCode == 53, !input.isOurs { onEscape?() }
+        if input.kind == .scroll, !input.isOurs { onScroll?(input) }
         let d = arbiter.observe(input, agentBusy: agentBusy())
         if d != .ignore { onDecision?(d, input) }
         return d

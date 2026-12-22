@@ -229,6 +229,34 @@ final class FakeSink: PCMSink {
         #expect(b.inkClose?.id == b.ink[1].id)
     }
 
+    @MainActor @Test func aScrollFadesTheMarkAndItsLabelButNotAPanel() {
+        let o = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: o)
+        let until = BuddyModel.now + 3600, group = UUID(), at = CGRect(x: 100, y: 100, width: 40, height: 20)
+        for shape in ["label", "highlight"] {
+            o.model.draw(.init(shape: shape, rect: at, color: .blue, until: until, text: "Here", closable: true, group: group))
+        }
+        o.model.draw(.init(shape: "panel", rect: at, color: .blue, until: until, text: "Steps", side: "left", closable: true))
+        #expect(o.model.ink[2].place == nil)
+        // One of the two is enough: they were drawn together.
+        s.markWatch.drawn(o.model.ink[1].id, x: 120, y: 110, windows: [.init(id: 1, x: 0, y: 0, w: 500, h: 400)], now: s.clock.now())
+        s.marksScrolled(at: CGPoint(x: 300, y: 300), dx: 0, dy: -60, ours: false)
+        #expect(o.model.ink[0].until < until && o.model.ink[1].until < until && o.model.ink[2].until == until)
+        #expect(!o.model.ink[0].closable && o.model.ink[2].closable)
+    }
+
+    @Test func markWindowsLeavesOutMenusInvisibleAndClickThroughWindows() {
+        func row(_ id: Int, pid: Int32, layer: Int = 0, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowNumber as String: NSNumber(value: id), kCGWindowOwnerPID as String: NSNumber(value: pid),
+             kCGWindowLayer as String: NSNumber(value: layer), kCGWindowAlpha as String: NSNumber(value: alpha),
+             kCGWindowBounds as String: ["X": CGFloat(1), "Y": CGFloat(2), "Width": CGFloat(300), "Height": CGFloat(200)]]
+        }
+        let rows = [row(1, pid: 7, layer: 1000), row(2, pid: 7, layer: 27), row(3, pid: 8, layer: 101), row(4, pid: 8, alpha: 0), row(5, pid: 8)]
+        let got = MarkWindows.list(rows, own: 7, clickThrough: [1])
+        #expect(got.map(\.id) == [2, 5] && got.map(\.own) == [true, false])
+        #expect(got[1] == MarkWatch.Window(id: 5, x: 1, y: 2, w: 300, h: 200))
+    }
+
     @Test func aPanelReplacesTheOneOnItsSideAndAStrokeKeepsItsEnds() {
         let b = BuddyModel()
         let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), until = BuddyModel.now + 3600
