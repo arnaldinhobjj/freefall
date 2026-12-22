@@ -21,6 +21,9 @@
 //! `tests/golden.rs` checks every module against outputs recorded from the
 //! Python code (`fixtures/golden.json`, made by `scripts/gen_golden.py`).
 
+// Nested `if let` predates let chains (Rust 1.88); either form is fine here.
+#![allow(clippy::collapsible_if)]
+
 pub mod clock;
 pub mod commands;
 pub mod decide;
