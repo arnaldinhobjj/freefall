@@ -318,7 +318,7 @@ struct SettingsView: View {
                 LabeledContent("Push to talk") { Keycap(text: Freefall.talkShortcut) }
                 LabeledContent("Start or stop Freefall") { Keycap(text: "⌃⌥Space") }
                 LabeledContent("Stop and exit") { Keycap(text: "Esc Esc") }
-                LabeledContent("Confirm / cancel") { HStack { Keycap(text: "Return"); Keycap(text: "Esc") } }
+                LabeledContent("Confirm / cancel") { Text("Click Now or Cancel on the card").foregroundStyle(P.ink2) }
             }
         }
     }

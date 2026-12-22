@@ -192,7 +192,8 @@ public struct LabelPill: View {
     }
 }
 
-/// Countdown ring + summary + Cancel / Now. Replaces the label pill.
+/// Countdown ring + summary + Cancel / Now. Replaces the label pill. No
+/// keyboard shortcuts: Return typed elsewhere must never approve anything.
 public struct ConfirmPill: View {
     public let summary: String
     public let remaining: Double
@@ -234,10 +235,8 @@ public struct ConfirmPill: View {
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
-                .keyboardShortcut(.cancelAction)
             Button("Now", action: onApprove)
                 .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
-                .keyboardShortcut(.defaultAction)
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)

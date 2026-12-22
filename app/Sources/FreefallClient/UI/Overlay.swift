@@ -28,7 +28,9 @@ final class OverlayPanel: NSPanel {
     override var ignoresMouseEvents: Bool {
         didSet { OwnWindows.set(windowNumber, ignoresMouseEvents: ignoresMouseEvents) }
     }
-    override var canBecomeKey: Bool { true }  // Return / Esc on the confirmation pill
+    /// Never: with the keyboard here, a Return meant for the app in front could
+    /// approve a payment. The pill and a note's X take clicks without it.
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
@@ -337,6 +339,11 @@ struct PillContent: View {
     }
 }
 
+/// Takes the first click although its window never becomes key.
+final class OverlayHostingView: NSHostingView<OverlayRootView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Owns the overlay windows and steps the model at 60 Hz.
 public final class OverlayController {
     public let model: BuddyModel
@@ -391,7 +398,7 @@ public final class OverlayController {
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
             let b = CGDisplayBounds(id)
-            let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
+            let host = OverlayHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
             p.contentView = host
             p.orderFrontRegardless()
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
