@@ -333,7 +333,7 @@ struct SettingsView: View {
                     ForEach(LiveProviders.choices, id: \.spec) { c in Text(c.name).tag(c.spec) }
                 }
                 Text(LiveProviders.isLocal(state.liveProvider)
-                     ? "Hands free on this Mac: it listens all the time, works out whether you are talking to it or to someone else, and acts only on what is meant for it. Uses your speech-to-text and planner models; no key."
+                     ? "Hands free on this Mac: it listens all the time, works out whether you are talking to it or to someone else, and acts only on what is meant for it. Uses your speech-to-text and planner models. With an OpenAI key saved, what the microphone hears goes to OpenAI to be written down. Only a local planner can listen without a key."
                      : "Streams your voice and screen to the live model while Live is on. Needs its key.").font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Start in Live mode", isOn: $state.liveByDefault)
                 Text("Once you have turned Live on yourself, Freefall starts listening right away at launch instead of waiting for the talk keys (a cloud live model also needs its key saved).").font(T.callout).foregroundStyle(P.ink2)

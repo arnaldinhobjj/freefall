@@ -117,6 +117,11 @@ import Testing
         #expect(s.tookOverAt == nil)
     }
 
+    @Test func modesThatActNeedTheEscStop() {
+        #expect(ClientSession.needsInputTap(.drive) && ClientSession.needsInputTap(.background))
+        #expect(!ClientSession.needsInputTap(.dryRun) && !ClientSession.needsInputTap(.guide))
+    }
+
     @Test func framesFromAGoneLayoutAreRefused() {
         let s = session()
         s.frameSeq = 7

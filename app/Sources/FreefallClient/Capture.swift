@@ -178,7 +178,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         try await s.startCapture()
         stream = s
         lastRegionCheck = clock.now()
-        queue.async { [self] in startHeartbeat() }
+        scheduleHeartbeat()
         if stopped { stop() }  // stop() raced the asynchronous start
     }
 
@@ -313,6 +313,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// pixels while the screen is still, so the heartbeat repeats this one.
     private var lastFrame: (pb: CVPixelBuffer, area: DisplayGeometry)?
     private var heartbeat: DispatchSourceTimer?
+
+    /// Not inline in the async start: a synchronous hop needs no Sendable self.
+    private func scheduleHeartbeat() { queue.async { [weak self] in self?.startHeartbeat() } }
 
     private func startHeartbeat() {
         guard !stopped, heartbeat == nil else { return }
