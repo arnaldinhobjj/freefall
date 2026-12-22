@@ -305,6 +305,17 @@ final class Hotkey {
 // MARK: - Entry
 
 let argv = CommandLine.arguments
+// --permissions FILE: what macOS grants this app (a terminal's doctor sees the terminal's grants). Prompts for nothing.
+if let i = argv.firstIndex(of: "--permissions"), i + 1 < argv.count {
+    let mic = MicStreamer.permission
+    let rows = ["Screen Recording": CGPreflightScreenCaptureAccess(), "Accessibility": AXPermission.trusted,
+                "Post events": CGPreflightPostEventAccess(), "Input Monitoring": CGPreflightListenEventAccess(),
+                "Microphone": mic == .authorized]
+    let text = rows.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value ? "granted" : "missing")" }
+        + ["Microphone status code: \(mic.rawValue)", "App: \(Bundle.main.bundlePath)"]
+    do { try text.joined(separator: "\n").write(toFile: argv[i + 1], atomically: true, encoding: .utf8) } catch { exit(1) }
+    exit(0)
+}
 let app = NSApplication.shared
 if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
     Shots.run(name: argv[i + 1], argv: argv)
