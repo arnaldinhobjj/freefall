@@ -111,3 +111,16 @@ def test_openai_asks_for_at_least_16_tokens(run):
     with pytest.raises(ProviderError, match="incomplete"):  # a planner reply cut short still fails closed
         run("openai", answer, max_tokens=600, seen=seen)
     assert seen[1]["max_output_tokens"] == 600
+
+
+def test_realtime_without_a_key_says_what_is_missing(monkeypatch):
+    from freefall.providers.openai_realtime import OpenAIRealtime
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def go():
+        async for _ in OpenAIRealtime().stream(MSGS):
+            pass
+
+    with pytest.raises(ProviderError, match="no OpenAI API key"):
+        asyncio.run(go())
