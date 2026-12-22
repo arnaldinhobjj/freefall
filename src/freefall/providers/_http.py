@@ -116,15 +116,22 @@ async def sse_lines(resp: httpx.Response) -> AsyncIterator[str]:
 
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
+    stream = False
     async for line in sse_lines(resp):
         if not line:
             yield None
         elif line.startswith("data:"):
+            stream = True
             data = line[5:].strip()
             if data == "[DONE]":
                 break
             if data:
                 yield data
+    if not stream:
+        # A redirect, a sign-in page, or a local server's "unknown endpoint"
+        # sent with status 200: not an empty answer from a model.
+        raise ProviderError(f"HTTP {resp.status_code} from {resp.request.url.host}: the answer is not a model stream "
+                            "(check the base URL)")
     yield None
 
 

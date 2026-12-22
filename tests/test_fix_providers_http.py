@@ -88,3 +88,13 @@ def test_a_refused_reply_is_an_error_not_an_empty_or_partial_success(run, vendor
 def test_a_length_limited_reply_still_ends_normally(run):
     assert run("openrouter", sse({"choices": [{"delta": {"content": "yes"}, "finish_reason": "length"}]}, done=True)) == "yes"
     assert run("gemini", sse({"candidates": [{"content": {"parts": [{"text": "yes"}]}, "finishReason": "MAX_TOKENS"}]})) == "yes"
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.Response(200, json={"error": "Unexpected endpoint or method. (POST /chat/completions)"}),
+    httpx.Response(200, html="<html>sign in</html>"),
+    httpx.Response(302, headers={"location": "https://example.invalid/login"}),
+])
+def test_an_answer_that_is_no_stream_is_an_error(run, answer):
+    with pytest.raises(ProviderError, match="base URL"):
+        run("openrouter", answer)

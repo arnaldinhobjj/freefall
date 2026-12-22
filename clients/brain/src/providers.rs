@@ -534,12 +534,18 @@ pub fn safe_error_text(body: &[u8], limit: usize) -> String {
 pub struct SseDecoder {
     pending: Vec<String>,
     done: bool,
+    any: bool,
 }
 
 impl SseDecoder {
     /// True after `data: [DONE]`: ignore the rest of the body.
     pub fn done(&self) -> bool {
         self.done
+    }
+
+    /// True once any `data:` line came: the body is an event stream.
+    pub fn is_stream(&self) -> bool {
+        self.any
     }
 
     /// Feed one line (without its line break).
@@ -551,6 +557,7 @@ impl SseDecoder {
             return self.data(None);
         }
         let Some(rest) = line.strip_prefix("data:") else { return Vec::new() };
+        self.any = true;
         let data = crate::py::strip(rest);
         if data == "[DONE]" {
             self.done = true;
@@ -933,6 +940,14 @@ impl Http {
                 return Ok(true);
             }
             if line.is_none() {
+                if !sse.is_stream() {
+                    // A redirect, a sign-in page, or a local server's "unknown
+                    // endpoint" sent with status 200: not an empty answer.
+                    return Err(ProviderError::new(format!(
+                        "HTTP {status} from {}: the answer is not a model stream (check the base URL)",
+                        Self::host(url)
+                    )));
+                }
                 return Ok(false);
             }
         }

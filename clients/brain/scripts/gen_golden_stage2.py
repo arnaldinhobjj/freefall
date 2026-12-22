@@ -110,6 +110,7 @@ STREAMS = {
         (200, 'data: not json\n\ndata: {"choices":[{"delta":{"content":"after"}}]}\n\n'),
         (200, 'data: {"choices":[{"delta":{"content":"click 412 2"},"finish_reason":"content_filter"}]}\n\n'),
         (200, 'data: {"choices":[{"delta":{"content":"yes"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n'),
+        (200, '{"error":"Unexpected endpoint or method. (POST /chat/completions)"}'),
     ],
     "anthropic": [
         (200, 'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":25}}}\n\n'
