@@ -204,3 +204,18 @@ def test_a_live_action_and_a_task_never_act_at_the_same_time():
         s.idle()  # free again
 
     asyncio.run(run())
+
+
+def test_turning_live_on_during_a_task_does_not_drop_the_command_in_flight():
+    """The app drops its queued commands on the label "Listening"."""
+    async def run():
+        s = session()
+        s.status = "Working"
+        s.job = asyncio.create_task(asyncio.sleep(30))
+        await s.live_start("local")
+        labels = [c.kwargs["label"] for c in s.emit.await_args_list if c.args[0] == "computer.label.updated"]
+        assert s.live is not None and labels == []
+        s.job.cancel()
+        await s.close()
+
+    asyncio.run(run())

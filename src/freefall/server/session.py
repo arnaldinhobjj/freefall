@@ -1493,7 +1493,8 @@ class Session:
             self.live_watch = [loop.create_task(self.watch_first_frame()),
                                loop.create_task(self.judge().warm())]
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
-        await self.label("Listening")
+        if not (self.job and not self.job.done()):
+            await self.label("Listening")  # the app drops its queued commands on this label
 
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
