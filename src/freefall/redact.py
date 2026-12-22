@@ -27,25 +27,25 @@ _WORD = r"(?:[A-Z]?[a-z]+|[A-Z]+)"
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Authorization: Bearer <token>, Basic <token>
     (re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
-    (re.compile(r"(authorization\"?\s*[:=]\s*\"?Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
+    (re.compile(r"(authorization[\"']?\s*[:=]\s*[\"']?Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
     # Elsewhere "basic settings" and "the Basic subscription" are plain words:
     # only what is not made of ordinary words counts as a credential.
     (re.compile(r"\b((?i:Basic))\s+(?!" + _WORD + r"(?:[./\-]+" + _WORD + r")*[./\-]*(?![A-Za-z0-9._~+/=\-]))"
                 r"[A-Za-z0-9._~+/=\-]{6,}"), r"\1 " + MARK),
     # Authorization: <scheme> <token> — scrub the token, keep the scheme word, so
     # the value pattern below cannot eat the scheme and leave the token plain.
-    (re.compile(r"(authorization\"?\s*[:=]\s*\"?" + _AUTH_SCHEMES + r"\s+)[^\s\"',;&}]{6,}", re.I),
+    (re.compile(r"(authorization[\"']?\s*[:=]\s*[\"']?" + _AUTH_SCHEMES + r"\s+)[^\s\"',;&}]{6,}", re.I),
      r"\1" + MARK),
     # Authorization: a scheme not listed above. An unknown scheme cannot be
     # told apart from the token, so nothing of the value survives (checking
     # only the first word let a long scheme be eaten and its token stay).
-    (re.compile(r"(authorization\"?\s*[:=]\s*\"?)"
-                r"(?!\s*(?:(?:Bearer|Basic)|" + _AUTH_SCHEMES + r")\b)[^\r\n\"']+", re.I),
+    (re.compile(r"(authorization[\"']?\s*[:=]\s*[\"']?)"
+                r"(?![\s\"']*(?:(?:Bearer|Basic)|" + _AUTH_SCHEMES + r")\b)[^\r\n\"']+", re.I),
      r"\1" + MARK),
     # ?key=... &api_key=... &access_token=...
     (re.compile(r"([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token|secret)=)[^&\s\"'<>]+", re.I), r"\1" + MARK),
     # api-key: ..., x-api-key=..., "api_key": "...", Authorization: <raw token>
-    (re.compile(r"((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)\"?\s*[:=]\s*\"?)"
+    (re.compile(r"((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)[\"']?\s*[:=]\s*[\"']?)"
                 r"(?!Bearer\b|Basic\b|" + _AUTH_SCHEMES + r"\b)[^\s\"',;&}]{6,}", re.I), r"\1" + MARK),
     # OpenAI, OpenRouter, Anthropic, DashScope style: sk-..., sk-or-v1-..., sk-ant-...
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"), MARK),

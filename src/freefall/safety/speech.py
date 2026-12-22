@@ -35,18 +35,20 @@ BLOCKED_INJECTION = "I won't repeat that: the text on screen is trying to give m
 
 # A code read out digit by digit: "4 8 2 1" or "four eight two one".
 _DIGIT_WORDS = r"(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)(?:[ ,-]+|\b)){3,}"
+# "was changed to hunter2": the value is what follows.
+_SET_TO = r"\s+(?:is|was|(?:has|have)\s+been)\s+(?:now\s+)?(?:set|reset|changed|updated)\s+to\s+"
 # "password: hunter2", "PIN is 4821", "verification code 123456", "passcode = x".
 SECRET_FIELD = re.compile(
     r"\b(?P<label>pass(?:word|code|phrase)|pwd|pin(?:\s+code)?|one[- ]time\s+(?:code|password)|otp"
     r"|(?:verification|security|confirmation|login|2fa|auth(?:entication)?)\s+code|cvv|cvc|secret)"
-    r"(?P<sep>\s*(?:is|was|:|=)\s*|\s+)"
+    r"(?P<sep>" + _SET_TO + r"|\s*(?:is|was|:|=)\s*|\s+)"
     r"(?P<value>[\"'“]?(?:\d(?:[ -]?\d){2,}|" + _DIGIT_WORDS + r"|[^\s\"'”,;]{3,})[\"'”]?)",
     re.I,
 )
 # "Your code is 482917", "the code: 4 8 2 9": a plain "code" counts only with
 # four or more digits after "is" or ":" ("the code is broken" stays).
 PLAIN_CODE = re.compile(
-    r"\b(?P<label>code)(?P<sep>\s*(?:is|was|:|=)\s*)"
+    r"\b(?P<label>code)(?P<sep>" + _SET_TO + r"|\s*(?:is|was|:|=)\s*)"
     r"(?P<value>[\"'“]?(?:\d(?:[ -]?\d){3,}|" + _DIGIT_WORDS + r")[\"'”]?)",
     re.I,
 )
@@ -61,14 +63,14 @@ NOT_VALUE = {
 # word follows, and never after ":" or "=".
 STATUS = re.compile(
     r"(?:\s+)(?:is|was)\s+(?:not\s+|still\s+|too\s+|already\s+)?"
-    r"(?:wrong|incorrect|correct|right|invalid|expired|missing|empty|blank|weak|short|sent|emailed|texted|changed"
+    r"(?:wrong|incorrect|correct|invalid|expired|missing|empty|blank|weak|short|sent|emailed|texted|changed"
     r"|updated|saved|reset|accepted|rejected|hidden|needed|set|visible)"
-    r"(?=\s*(?:[.,;!?]|$)|\s+(?:and|but|so|or|to|by|for|on|in|again|now)\b)",
+    r"(?=\s*(?:[.,;!?]|$)|\s+(?:and|but|so|or|by|for|on|in|again)\b|(?<=sent|xted)\s+to\b|(?<=emailed)\s+to\b)",
     re.I,
 )
 # Freefall telling the user where they are ("You are now in the Downloads
 # folder"), which the injection check takes for a change of role.
-WHERE = re.compile(r"\byou\s+are\s+now\s+(?=in\b(?![^.!?\n]*\bmode\b))", re.I)
+WHERE = re.compile(r"\byou\s+are\s+now\s+(?=in\s+(?:the|your)\s+(?:[\w'-]+\s+){1,4}(?:folder|app|window|tab|page)\b)", re.I)
 # Kept as the share of the line left once hidden parts are taken out.
 MIN_KEPT = 0.35
 
