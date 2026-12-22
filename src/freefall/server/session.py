@@ -785,7 +785,8 @@ class Session:
                     return
                 # It already finished: run only what the user said after the
                 # partial ("open Mail" ... "and search for the invoice").
-                rest = words_after(self.early_text, text)
+                # (early_text has no "Freefall," in front: start() took it off.)
+                rest = words_after(self.early_text, strip_wake(text) or text)
                 if rest and not self.guard_tripped():
                     await self.start(rest, ask=True)
                 return

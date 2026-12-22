@@ -118,3 +118,15 @@ def test_speech_refused_while_the_last_is_transcribed_is_not_kept_for_the_next()
         assert clips == [b"a" * 4800, b"c" * 4800]
 
     asyncio.run(run())
+
+
+def test_the_rest_of_a_sentence_that_names_freefall_runs_after_an_early_start():
+    async def run():
+        s = session()
+        s.start = AsyncMock()
+        s.early_brain, s.early_text = object(), "open Mail"  # start() dropped the name
+        s.transcribe = AsyncMock(return_value="Freefall, open Mail and search for the invoice")
+        await s.listen(b"")
+        s.start.assert_awaited_once_with("and search for the invoice", ask=True)
+
+    asyncio.run(run())
