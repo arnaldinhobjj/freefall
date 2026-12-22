@@ -216,8 +216,9 @@ fn deny_rules_match_python() {
         let norm = safety::normalize_for_deny(text);
         let unix = safety::DENY_TEXT.is_match(&norm).unwrap();
         let win = safety::WINDOWS_DENY_TEXT.is_match(text).unwrap();
-        let got = json!({"norm": norm, "unix": unix, "win": win});
-        let want = json!({"norm": c["norm"], "unix": c["unix"], "win": c["win"]});
+        let removes = safety::shell_removes(text);
+        let got = json!({"norm": norm, "unix": unix, "win": win, "removes": removes});
+        let want = json!({"norm": c["norm"], "unix": c["unix"], "win": c["win"], "removes": c["removes"]});
         if got != want {
             bad.push(format!("{text:?}\n  python: {want}\n  rust:   {got}"));
         }

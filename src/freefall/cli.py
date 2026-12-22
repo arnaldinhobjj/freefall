@@ -1203,11 +1203,18 @@ def setup_logging() -> None:
 
 
 def cmd_serve(args):
-    from .server import serve, take_token
+    from .server import TOKEN_ENV, serve, take_token
 
     setup_logging()
 
     token = take_token()  # before anything can start a child process that would inherit it
+    host_url = f"ws://[{args.host}]" if ":" in args.host else f"ws://{args.host}"
+    if not token and not _is_loopback(host_url):
+        # Without a token anyone who can reach the port could drive this
+        # computer: only this machine may connect then.
+        print(f"error: --host {args.host} is reachable from other computers. Set {TOKEN_ENV} to a long "
+              "random value (clients must send it) or keep the default 127.0.0.1.", file=sys.stderr)
+        return 2
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True

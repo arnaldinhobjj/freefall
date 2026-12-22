@@ -180,6 +180,9 @@ class Session:
         self.clock = SessionClock()
         self.ring = FrameRing(cfg.ring_size)
         self.tasks = TaskStore()
+        # Fire-and-forget work (spawn): held here so the event loop cannot
+        # garbage-collect a task before it ends.
+        self.background: set[asyncio.Task] = set()
         self.mode = "dry-run"
         self.modes = {"dry-run"}
         self.consent = False
@@ -684,12 +687,26 @@ class Session:
                 # what was added cannot be told apart, and running the whole
                 # sentence again could repeat a send. Say so instead.
                 live_log.info("live heard a sentence: addressed=yes why=early-start-mismatch")
-                asyncio.get_running_loop().create_task(self.emit(
-                    "say", text="I did the first part. Tell me the rest again."))
+                self.spawn(self.emit("say", text="I did the first part. Tell me the rest again."), "early-start say")
             elif rest and not self.guard_tripped():
                 live_log.info("live heard a sentence: addressed=yes why=adds-to-early-start")
-                asyncio.get_running_loop().create_task(self.start(rest, ask=True))
+                self.spawn(self.start(rest, ask=True), "early-start rest")
         return True
+
+    def spawn(self, coro, what):
+        """Run `coro` in the background, keep it alive, and log its failure."""
+        task = asyncio.get_running_loop().create_task(coro)
+        self.background.add(task)
+
+        def done(t):
+            self.background.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                exc = t.exception()
+                self.last_error = f"{what}: {type(exc).__name__}: {exc}"[:300]
+                log.warning("%s failed: %s: %s", what, type(exc).__name__, exc)
+
+        task.add_done_callback(done)
+        return task
 
     def early_start_allowed(self):
         """Start on a partial transcript only where nothing is read back
@@ -740,7 +757,7 @@ class Session:
         stream, self.stt_stream = self.stt_stream, None
         if stream is not None:
             try:
-                asyncio.get_running_loop().create_task(stream.close())
+                self.spawn(stream.close(), "stt stream close")
             except RuntimeError:
                 pass
 
@@ -1731,6 +1748,8 @@ class Session:
             await self.publish_tasks()
 
     async def close(self):
+        for task in list(self.background):
+            task.cancel()
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)

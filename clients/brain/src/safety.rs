@@ -148,8 +148,60 @@ pub fn app_name(app: Option<&str>) -> String {
     name.strip_suffix(".exe").unwrap_or(name).to_string()
 }
 
+/// Also as a name prefix: "iTerm2 Nightly", "Warp Preview".
 pub fn is_terminal(app: Option<&str>) -> bool {
-    TERMINAL_APPS.contains(&app_name(app).as_str())
+    let name = app_name(app);
+    TERMINAL_APPS.contains(&name.as_str()) || TERMINAL_APPS.iter().any(|p| name.starts_with(&format!("{p} ")))
+}
+
+/// Apps with a built-in terminal or script runner (code editors, Script
+/// Editor): only text that removes or moves files asks there.
+pub const SHELL_HOSTS: &[&str] = &[
+    "code",
+    "visual studio code",
+    "vscodium",
+    "cursor",
+    "windsurf",
+    "zed",
+    "nova",
+    "sublime text",
+    "xcode",
+    "script editor",
+    "intellij idea",
+    "pycharm",
+    "webstorm",
+    "goland",
+    "rustrover",
+    "clion",
+    "phpstorm",
+    "rubymine",
+    "datagrip",
+    "android studio",
+    "fleet",
+];
+
+pub fn is_shell_host(app: Option<&str>) -> bool {
+    let name = app_name(app);
+    SHELL_HOSTS.iter().any(|p| name == *p || name.starts_with(&format!("{p} ")))
+}
+
+/// Shell text that deletes, moves or throws away files (Python SHELL_REMOVES):
+/// the command word only where a shell runs it.
+pub static SHELL_REMOVES: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r#"(?im)(?:^|[;&|(`]|\$\(|\bdo\s+shell\s+script\s+["']|"#,
+        r"\b(?:sudo|xargs|exec|env|nohup|command|time|then|do)\s+(?:-\S+\s+)*)\s*",
+        r"(?:\S*/)?(?:rm|rmdir|unlink|shred|srm|trash|mv)(?=\s|$)|",
+        r"\bfind\b[^;&|]*\s-(?:delete\b|exec(?:dir)?\s+(?:\S*/)?(?:rm|unlink|shred|mv)(?=\s))|",
+        r"\bgit\s+(?:rm\s|clean\s+(?:-\S+\s+)*-[a-z]*f|reset\s+(?:\S+\s+)*--hard\b|checkout\s+(?:\S+\s+)*--\s|restore\s)|",
+        r"\btruncate\s+(?:-\S+\s+)*-s\b|",
+        r#"\bdelete\s*(?:\(\s*)?(?:every\s+)?(?:file|folder|item|disk\s+item)s?(?=\s*"|\s+(?:of|in|whose)\b)"#,
+    ))
+});
+
+/// Does typed shell text remove, move or discard files?
+pub fn shell_removes(text: &str) -> bool {
+    found(&SHELL_REMOVES, &normalize_for_deny(text))
 }
 
 pub fn is_sensitive_app(app: Option<&str>) -> bool {
@@ -628,6 +680,10 @@ impl SafetyGate {
         is_terminal(self.frontmost.as_ref().and_then(|f| f()).as_deref())
     }
 
+    pub fn in_shell_host(&self) -> bool {
+        is_shell_host(self.frontmost.as_ref().and_then(|f| f()).as_deref())
+    }
+
     fn press_keys(cmd: &Command) -> Vec<String> {
         cmd.keys().into_iter().map(String::from).collect()
     }
@@ -694,6 +750,9 @@ impl SafetyGate {
             }
             if text.contains('\n') || text.contains('\r') {
                 return Some(Verdict::new(Action::Confirm, "multiline text presses Return"));
+            }
+            if (self.in_terminal() || self.in_shell_host()) && shell_removes(text) && !self.own(text) {
+                return Some(Verdict::new(Action::Confirm, "deletes: types a command that removes or moves files"));
             }
             if self.in_terminal() {
                 return Some(Verdict::new(Action::Confirm, "types a command into a terminal"));
