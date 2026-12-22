@@ -43,6 +43,13 @@ SECRET_FIELD = re.compile(
     r"(?P<value>[\"'“]?(?:\d(?:[ -]?\d){2,}|" + _DIGIT_WORDS + r"|[^\s\"'”,;]{3,})[\"'”]?)",
     re.I,
 )
+# "Your code is 482917", "the code: 4 8 2 9": a plain "code" counts only with
+# four or more digits after "is" or ":" ("the code is broken" stays).
+PLAIN_CODE = re.compile(
+    r"\b(?P<label>code)(?P<sep>\s*(?:is|was|:|=)\s*)"
+    r"(?P<value>[\"'“]?(?:\d(?:[ -]?\d){3,}|" + _DIGIT_WORDS + r")[\"'”]?)",
+    re.I,
+)
 # Words that can follow a label without being its value ("the password field").
 NOT_VALUE = {
     "field", "box", "manager", "reset", "prompt", "screen", "page", "dialog", "window", "settings",
@@ -75,7 +82,7 @@ def _hide_fields(text: str, reasons: list[str]) -> str:
         reasons.append("secret field")
         return f"{m.group('label')}{m.group('sep')}{HIDDEN}"
 
-    return SECRET_FIELD.sub(sub, text)
+    return PLAIN_CODE.sub(sub, SECRET_FIELD.sub(sub, text))
 
 
 def check(text: str, extra_secrets: tuple[str, ...] | list[str] = ()) -> SpeechCheck:

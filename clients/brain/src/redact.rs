@@ -62,6 +62,19 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         (p(r"\bAIza[0-9A-Za-z_\-]{30,}"), m.to_string()),
         // JWTs
         (p(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), m.to_string()),
+        // GitHub tokens, GitLab, Hugging Face
+        (
+            p(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,})"),
+            m.to_string(),
+        ),
+        // Slack tokens
+        (p(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"), m.to_string()),
+        // AWS access key ids
+        (p(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), m.to_string()),
+        // Stripe secret and restricted keys
+        (p(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"), m.to_string()),
+        // A private key block, header to footer (or to the end when it is cut off)
+        (p(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"), m.to_string()),
     ]
 });
 

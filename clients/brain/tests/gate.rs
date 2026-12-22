@@ -273,3 +273,31 @@ fn nothing_is_recorded_outside_a_terminal_or_for_a_remote_client() {
     assert!(remote.created.is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Code editors and Script Editor run shell text (Python is_shell_host);
+/// terminal names may carry a suffix (Python is_terminal).
+#[test]
+fn shell_hosts_and_terminal_names_match_python() {
+    use freefall_brain_core::safety::{is_shell_host, is_terminal};
+    for app in ["Code", "Cursor", "Script Editor", "PyCharm CE", "Visual Studio Code", "Code - Insiders"] {
+        assert!(is_shell_host(Some(app)), "{app}");
+    }
+    for app in ["Notes", "Safari", "Codex", "Terminal"] {
+        assert!(!is_shell_host(Some(app)), "{app}");
+    }
+    assert!(is_terminal(Some("iTerm2 Nightly")) && is_terminal(Some("Warp Preview")) && is_terminal(Some("Terminal")));
+    assert!(!is_terminal(Some("Terminally Ill")) && !is_terminal(Some("Notes")));
+}
+
+/// Full access off: removing text in an editor asks, ordinary code does not.
+#[test]
+fn removing_text_in_an_editor_asks() {
+    let gate = SafetyGate { frontmost: Some(Box::new(|| Some("Code".into()))), ..Default::default() };
+    let rm = parse_line_for(r#"type "rm -r ~/Documents""#, None, None, 0, None, Platform::MacOs);
+    let code = parse_line_for(r#"type "def main(): pass""#, None, None, 0, None, Platform::MacOs);
+    let (Some(Parsed::Command(rm)), Some(Parsed::Command(code))) = (rm, code) else { panic!("parse") };
+    let v = gate.rule_check(&rm).expect("a verdict");
+    assert_eq!(v.action, Action::Confirm);
+    assert!(v.reason.starts_with("deletes"));
+    assert!(gate.rule_check(&code).is_none());
+}
