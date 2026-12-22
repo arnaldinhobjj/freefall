@@ -53,6 +53,7 @@ class OpenAIRealtimeBackend:
     prefers_crops = True
     keep_images = 2
     vendor = "openai"
+    event_names: dict[str, str] = {}  # server event names of a compatible vendor -> OpenAI's
 
     def __init__(
         self,
@@ -217,6 +218,7 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("closed")
                 return
             kind = ev.get("type", "")
+            kind = self.event_names.get(kind, kind)
             if kind in ("response.output_text.delta", "response.output_audio_transcript.delta"):
                 yield LiveEvent("transcript_out", text=ev.get("delta", ""))
             elif kind == "response.output_audio.delta":

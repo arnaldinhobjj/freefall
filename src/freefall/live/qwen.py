@@ -5,12 +5,15 @@ available when this was written. The app never offers or starts it; only the
 CLI can select it with `live_provider = "qwen:..."`.
 
 The DashScope realtime endpoint follows the OpenAI Realtime event shape
-(session.update, input_audio_buffer.append, response.*), with two documented
+(session.update, input_audio_buffer.append, response.*), with these documented
 differences handled here:
 
 - images go in with `input_image_buffer.append` (raw base64 JPEG, at most
   2 per second, only after some audio has been appended), not as
   conversation items;
+- reply events keep the older names (`response.text.delta`,
+  `response.audio.delta`, `response.audio_transcript.delta`), and a tool is
+  described inside a `function` object;
 - auth is `Authorization: Bearer $DASHSCOPE_API_KEY` against
   wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime (Singapore; use
   dashscope.aliyuncs.com for mainland China via `base_urls.dashscope`).
@@ -23,8 +26,9 @@ from __future__ import annotations
 
 import base64
 from typing import Any
+from collections.abc import Sequence
 
-from ..types import Frame
+from ..types import Frame, ToolSpec
 from .openai import OpenAIRealtimeBackend, ws_url
 
 DEFAULT_BASE_URL = "https://dashscope-intl.aliyuncs.com/api-ws/v1"
@@ -35,6 +39,12 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
     audio_rate = 16_000
     prefers_crops = False
     vendor = "qwen"
+    event_names = {
+        "response.text.delta": "response.output_text.delta",
+        "response.audio.delta": "response.output_audio.delta",
+        "response.audio_transcript.delta": "response.output_audio_transcript.delta",
+    }
+    _heard = False  # audio was appended on this connection
 
     def url(self) -> str:
         return ws_url(self.base_url) + f"/realtime?model={self.model}"
@@ -49,10 +59,14 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
         }
         if tools:
             session["tools"] = [
-                {"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters}
+                {"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
                 for t in tools
             ]
         return {"type": "session.update", "session": session}
+
+    async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        self._heard = False
+        await super().connect(system, tools)
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         from .base import resample_pcm16
@@ -60,8 +74,11 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
         await self._send(
             {"type": "input_audio_buffer.append", "audio": base64.b64encode(resample_pcm16(pcm, rate, 16000)).decode()}
         )
+        self._heard = True
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
+        if not self._heard:
+            return False  # the server refuses an image before any audio
         await self._send({"type": "input_image_buffer.append", "image": frame.b64()})
         self.frames_sent += 1
         return True

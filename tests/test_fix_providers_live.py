@@ -213,3 +213,24 @@ def test_openai_live_reaches_a_loopback_http_base_url():
 
     asyncio.run(go(OpenAIRealtimeBackend))
     asyncio.run(go(QwenOmniBackend))
+
+
+def test_qwen_speaks_the_documented_dialect():
+    async def go():
+        b = QwenOmniBackend(model="m", api_key="k")
+        ws, seen, feed, task = await attach(b)
+        before = await b.send_frame(FRAME)
+        await b.send_audio(b"\0\0" * 160, 16000)
+        after = await b.send_frame(FRAME)
+        await feed({"type": "response.text.delta", "delta": "a"}, {"type": "response.audio_transcript.delta", "delta": "b"},
+                   {"type": "response.audio.delta", "delta": "AAA="})
+        task.cancel()
+        return before, after, [m["type"] for m in ws.sent], [(e.kind, e.text or e.audio) for e in seen]
+
+    before, after, sent, seen = asyncio.run(go())
+    assert (before, after) == (False, True)
+    assert sent == ["input_audio_buffer.append", "input_image_buffer.append"]
+    assert seen == [("transcript_out", "a"), ("transcript_out", "b"), ("audio_out", b"\0\0")]
+    b = QwenOmniBackend(model="m", api_key="k")
+    tool = b.session_update("s", [ToolSpec("act", "Act", {"type": "object"})])["session"]["tools"][0]
+    assert tool == {"type": "function", "function": {"name": "act", "description": "Act", "parameters": {"type": "object"}}}
