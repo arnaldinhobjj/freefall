@@ -123,6 +123,7 @@ pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String
         out.push(format!("{} ok={} {}", r.cmd_id, r.ok, r.error.clone().unwrap_or_default()));
     }
     out.extend(c.said.iter().map(|s| format!("say: {s}")));
+    out.extend(c.log.iter().filter(|l| l.starts_with("brain error")).cloned());
     if !ended {
         out.push("timed out before the task ended".into());
     }
