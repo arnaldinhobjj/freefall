@@ -102,7 +102,10 @@ public final class ClientSession {
     /// Marks wait to be cleared instead of fading (`notes_stay` in the brain's config).
     var notesStay = false
     public private(set) var busy = false
-    public private(set) var stopped = false
+    public private(set) var stopped = false {
+        didSet { if stopped { stoppedAt = clock.now() } }
+    }
+    private var stoppedAt = 0.0
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
     var history: FrameHistory
@@ -388,6 +391,19 @@ public final class ClientSession {
         tap?.resetKillSwitch()
     }
 
+    /// Cloud Live has no `addressed` event: the model acts on what it hears. So
+    /// after the Stop button, speech that began after it lifts the stop. The
+    /// words still arriving from before it do not.
+    static func liftsStop(stoppedFor: Double, speechStarted: Bool) -> Bool {
+        speechStarted || stoppedFor > 2
+    }
+
+    func cloudLiveHeard(speechStarted: Bool) {
+        guard stopped, let provider = live?.provider, !LiveProviders.isLocal(provider),
+              Self.liftsStop(stoppedFor: clock.now() - stoppedAt, speechStarted: speechStarted) else { return }
+        resumeInput()
+    }
+
     public func sendText(_ text: String) {
         resumeInput()
         overlay?.model.dismissQuestion()
@@ -611,6 +627,7 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
+                if t.role == "user", !t.text.isEmpty { cloudLiveHeard(speechStarted: false) }
                 if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text, typed: false) }
                 events.liveTranscript(t)
             }
@@ -626,6 +643,7 @@ public final class ClientSession {
                     resumeInput()
                     overlay?.model.dismissQuestion()
                 }
+                if a.who == "user", a.active { cloudLiveHeard(speechStarted: true) }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }

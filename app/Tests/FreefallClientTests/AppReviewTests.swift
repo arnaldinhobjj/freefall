@@ -130,6 +130,29 @@ import Testing
         #expect(!p.engine.isRunning)
     }
 
+    // MARK: Live after Stop
+
+    @MainActor @Test func speakingToCloudLiveLiftsAStop() {
+        let s = ClientSession(config: SessionConfig())
+        func live(_ provider: String) {
+            s.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": .bool(true), "provider": .string(provider)]))
+        }
+        func speaks() { s.handle(Envelope(type: EventType.liveActivity, ts: 0, data: ["who": "user", "active": .bool(true)])) }
+        live(LiveProviders.openAI)
+        s.userStop()
+        // The end of the sentence spoken before the click: still stopped.
+        s.handle(Envelope(type: EventType.liveTranscript, ts: 0, data: ["role": "user", "text": "open Mail"]))
+        #expect(s.stopped)
+        speaks()
+        #expect(!s.stopped)
+        // On this Mac the brain says when a request is meant for Freefall: other talk lifts nothing.
+        live(LiveProviders.local)
+        s.userStop()
+        speaks()
+        #expect(s.stopped)
+        #expect(ClientSession.liftsStop(stoppedFor: 3, speechStarted: false))
+    }
+
     // MARK: Live is silent, its words show
 
     @Test func liveIsSilentUnlessAskedFor() {
