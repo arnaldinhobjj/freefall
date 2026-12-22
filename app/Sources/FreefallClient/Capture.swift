@@ -21,6 +21,8 @@ public struct CapturedFrame: Sendable {
     public var cropped = false
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
+    /// Samples of the picture, for the stale-target check. Never sent.
+    public var grid: LumaGrid?
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     /// `region` goes with every frame, whole display or not: the brain's own
@@ -315,6 +317,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The newest complete frame and its geometry. ScreenCaptureKit sends no
     /// pixels while the screen is still, so the heartbeat repeats this one.
     private var lastFrame: (pb: CVPixelBuffer, area: DisplayGeometry)?
+    /// Of the newest picture, which heartbeats repeat (capture queue).
+    private var lastGrid: LumaGrid?
     private var heartbeat: DispatchSourceTimer?
 
     /// Not inline in the async start: a synchronous hop needs no Sendable self.
@@ -378,6 +382,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
+        lastGrid = LumaGrid(cells: grid, cols: FrameGate.cols, rows: FrameGate.rows, width: w, height: h)
         let changed = gate.feed(grid, width: w, height: h)
         if changed != nil || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
@@ -463,7 +468,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows))
+                              cropped: area != fullDisplay, windows: windows, grid: lastGrid))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

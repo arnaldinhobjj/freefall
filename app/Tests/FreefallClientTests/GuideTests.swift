@@ -76,6 +76,7 @@ final class FakeSink: PCMSink {
         var opened = 0
         bg.resolveOpen = { _ in .app(path: "/Applications/Safari.app") }
         bg.performOpen = { _, _ in opened += 1; return nil }
+        bg.isInFront = { _ in true }
         #expect(bg.execute(.open(target: "Safari"), mapping: m).ok && opened == 1)
     }
 
