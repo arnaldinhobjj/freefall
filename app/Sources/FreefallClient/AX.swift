@@ -113,9 +113,32 @@ public struct AXNode: CustomStringConvertible {
         return AXUIElementIsAttributeSettable(element, name as CFString, &settable) == .success && settable.boolValue
     }
 
+    /// True when the action was issued. An app that answers late (its button
+    /// opened a dialog or a menu, or does its work first) times out with
+    /// `cannotComplete` although it got the press. Trying another way then
+    /// pressed Send twice, so a timeout counts as issued: the brain checks
+    /// the screen and repeats a press that changed nothing.
     @discardableResult
     public func perform(_ action: String) -> Bool {
-        AXUIElementPerformAction(element, action as CFString) == .success
+        Self.issued(AXUIElementPerformAction(element, action as CFString))
+    }
+
+    static func issued(_ e: AXError) -> Bool { e == .success || e == .cannotComplete }
+
+    /// Put the caret at a global point of a text area, with nothing selected,
+    /// as a click there does. False when the app does not support it.
+    @discardableResult
+    public func placeCaret(at p: CGPoint) -> Bool {
+        var point = p
+        var out: CFTypeRef?
+        guard let at = AXValueCreate(.cgPoint, &point),
+              AXUIElementCopyParameterizedAttributeValue(element, kAXRangeForPositionParameterizedAttribute as CFString, at, &out) == .success,
+              let r = out, CFGetTypeID(r) == AXValueGetTypeID() else { return false }
+        var range = CFRange()
+        guard AXValueGetValue(r as! AXValue, .cfRange, &range) else { return false }  // type checked above
+        range.length = 0
+        guard let caret = AXValueCreate(.cfRange, &range) else { return false }
+        return set(kAXSelectedTextRangeAttribute, caret)
     }
 
     @discardableResult
@@ -148,9 +171,12 @@ public struct AXNode: CustomStringConvertible {
         // when their window is not on the current Space.
         let containers: Set<String> = ["AXApplication", "AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"]
         if let h = hit, !containers.contains(h.role) { return h }
-        var best: (AXNode, CGFloat)?
+        // AXWindows is front to back: only the first window under the point
+        // counts, or a small button in a covered window would win.
         let roots = hit.map { $0.role == "AXApplication" ? allWindows : [$0] } ?? allWindows
-        var stack = roots.filter { $0.frame?.contains(p) ?? false }
+        guard let root = roots.first(where: { $0.frame?.contains(p) ?? false }) else { return nil }
+        var best: (AXNode, CGFloat)?
+        var stack = [root]
         var seen = 0
         while let n = stack.popLast(), seen < 3000 {
             seen += 1

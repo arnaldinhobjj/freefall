@@ -124,8 +124,16 @@ public enum BuddyState: String, CaseIterable, Sendable {
         case "Working": self = .working
         case "Paused": self = .paused
         case "Waiting for you": self = .waiting
+        // The pause before a send or a delete ("Sending in 3 s"): still
+        // working, so the pill and its Stop button stay up.
+        case _ where Self.isReview(label): self = .working
         default: self = .idle
         }
+    }
+
+    /// The brain's review pause, which any input by the user cancels.
+    public static func isReview(_ label: String) -> Bool {
+        label.hasPrefix("Sending in ") || label.hasPrefix("Deleting in ")
     }
 
     public var word: String {

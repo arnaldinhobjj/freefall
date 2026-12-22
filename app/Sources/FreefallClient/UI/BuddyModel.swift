@@ -164,8 +164,17 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Commands from the session
 
+    /// The microphone is open (push to talk or Live), set by the app.
+    public var micOpen = false
+
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
+        if s == .listening, !micOpen {
+            // The brain says "Listening" whenever it has nothing to do. With
+            // the mic closed that is idle; "Done" and errors fade on their own.
+            if state != .done, state != .error { set(state: .idle, text: "") }
+            return
+        }
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
@@ -186,6 +195,13 @@ public final class BuddyModel: ObservableObject {
             confirm = nil
             onConfirm?(c.id, false)
         }
+    }
+
+    /// A state that only decorates (listening, thinking, done). While a
+    /// question waits it is skipped, because leaving `.waiting` answers no,
+    /// and the user may be saying yes right now.
+    public func setUnlessAsking(_ s: BuddyState) {
+        if confirm == nil { set(state: s) }
     }
 
     public func showError(_ text: String) { set(state: .error, text: String(text.prefix(40))) }

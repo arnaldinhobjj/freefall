@@ -80,10 +80,10 @@ if [ -n "${FREEFALL_SIGN_ID:-}" ]; then
   echo "==> sign the brain's binaries"
   find "$DEST" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) | while read -r f; do
     if file -b "$f" | grep -q 'Mach-O'; then
-      codesign --force --options runtime --timestamp --sign "$FREEFALL_SIGN_ID" "$f"
+      codesign --force --options runtime "${FREEFALL_SIGN_TIMESTAMP:---timestamp}" --sign "$FREEFALL_SIGN_ID" "$f"
     fi
   done
-  codesign --force --options runtime --timestamp --entitlements Resources/brain.entitlements \
+  codesign --force --options runtime "${FREEFALL_SIGN_TIMESTAMP:---timestamp}" --entitlements Resources/brain.entitlements \
     --sign "$FREEFALL_SIGN_ID" "$DEST/bin/python${PY_VERSION%.*}"
 fi
 echo "==> bundled Python $PY_VERSION ($ARCH) brain in $DEST ($(du -sh "$DEST" | cut -f1))"

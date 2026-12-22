@@ -92,7 +92,9 @@ public final class CGEventPoster: EventPoster {
     }
 
     func currentPoint(_ target: PostTarget) -> CGPoint {
-        if let p = lastPoint[target] { return p }
+        // The real pointer may have been moved by the user since our last
+        // event; only a background app's pointer is ours alone.
+        if case .process = target, let p = lastPoint[target] { return p }
         return CGEvent(source: nil)?.location ?? .zero
     }
 

@@ -35,7 +35,8 @@ if [ -z "$SIGN_ID" ] && [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ]; then
   SIGN_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
   # codesign only finds identities on the user's keychain search list, so add
   # the signing keychain while this script runs and put the list back after.
-  OLD_KCS="$(security list-keychains -d user)"
+  # One line: eval would run every line after the first as its own command.
+  OLD_KCS="$(security list-keychains -d user | tr '\n' ' ')"
   trap 'eval "security list-keychains -d user -s $OLD_KCS"' EXIT
   eval "security list-keychains -d user -s $OLD_KCS \"\$SIGN_KC\""
 fi
@@ -102,7 +103,7 @@ prepare_freefall() {
     fi
   fi
   if [ "${FREEFALL_BUNDLE_BRAIN:-0}" = 1 ]; then
-    FREEFALL_SIGN_ID="$SIGN_ID" scripts/bundle-brain.sh "$app"
+    FREEFALL_SIGN_ID="$SIGN_ID" FREEFALL_SIGN_TIMESTAMP="$TIMESTAMP" scripts/bundle-brain.sh "$app"
   fi
 }
 

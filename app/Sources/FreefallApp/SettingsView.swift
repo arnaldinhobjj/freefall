@@ -330,13 +330,7 @@ struct SettingsView: View {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
-                Picker("Live model", selection: Binding(get: { LiveProviders.forApp(state.liveProvider) }, set: { spec in
-                    state.defaults.set(true, forKey: AppState.livePickedKey)
-                    let wasLive = state.live
-                    if wasLive { state.setLive(false) }
-                    state.liveProvider = spec
-                    if wasLive { state.setLive(true) }
-                })) {
+                Picker("Live model", selection: Binding(get: { LiveProviders.forApp(state.liveProvider) }, set: { state.pickLive($0) })) {
                     ForEach(LiveProviders.choices, id: \.spec) { c in Text(c.name).tag(c.spec) }
                 }
                 Text(LiveProviders.isLocal(state.liveProvider)

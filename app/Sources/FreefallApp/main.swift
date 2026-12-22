@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var taskObserver: AnyCancellable?
     private var activationObserver: NSObjectProtocol?
     private var resignObserver: NSObjectProtocol?
+    private var disclosureObserver: NSObjectProtocol?
     /// The app that was in front before Freefall's window, so a task asked for
     /// from the window can hand the keyboard back to it.
     private var lastOtherApp: NSRunningApplication?
@@ -188,12 +189,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
-            if name == "onboarding" { self?.showBar() }
+            if name == "onboarding" {
+                self?.state.cancelDemo()  // Skip while the dry run is going
+                self?.showBar()
+            }
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
         w.center()
         windows[name] = w
+        if name == "disclosure" {
+            disclosureObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                self?.state.declineDisclosure()
+            }
+        }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

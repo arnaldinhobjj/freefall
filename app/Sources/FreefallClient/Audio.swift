@@ -128,8 +128,18 @@ public final class MicrophonePermission: ObservableObject {
 
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
 /// prompt for permission); nothing starts it until the user holds the talk key.
+///
+/// AVAudioEngine stops itself when the input device changes (AirPods in or
+/// out). While running, that restarts the mic on the new device; `onLost`
+/// says when it could not.
 public final class MicStreamer {
-    let engine = AVAudioEngine()
+    public enum MicError: Error { case noInput }
+    var engine = AVAudioEngine()
+    private var configObserver: NSObjectProtocol?
+    private var restarts = 0
+    private var lastRestart = Date.distantPast
+    /// The mic was open and could not be reopened after a device change (main queue).
+    public var onLost: (() -> Void)?
     var converter: PCMConverter?
     var chunker = PCMChunker()
     public var onChunk: ((Data) -> Void)?
@@ -142,19 +152,62 @@ public final class MicStreamer {
 
     public func start() throws {
         guard !running else { return }
+        restarts = 0
+        try open()
+        running = true
+    }
+
+    private func open() throws {
+        // A fresh engine: a used one can keep the old device's format.
+        engine = AVAudioEngine()
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
+        // No input device (a Mac mini without a mic): installTap would raise
+        // an exception Swift cannot catch.
+        guard fmt.sampleRate > 0, fmt.channelCount > 0 else { throw MicError.noInput }
         converter = PCMConverter(from: fmt)
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
-        try engine.start()
-        running = true
+        do { try engine.start() } catch {
+            input.removeTap(onBus: 0)  // a second tap on the bus would crash the next start
+            throw error
+        }
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in self?.deviceChanged() }
+    }
+
+    private func shut() {
+        if let o = configObserver { NotificationCenter.default.removeObserver(o) }
+        configObserver = nil
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+
+    private func deviceChanged() {
+        guard running, !engine.isRunning else { return }
+        shut()
+        // Only changes in quick succession count: a device that keeps
+        // resetting must not restart the mic forever.
+        restarts = Date().timeIntervalSince(lastRestart) > 10 ? 1 : restarts + 1
+        lastRestart = Date()
+        reopen(triesLeft: 10)
+    }
+
+    /// The new device can take a moment to be ready.
+    private func reopen(triesLeft: Int) {
+        guard running else { return }
+        if restarts <= 20, (try? open()) != nil { return }
+        guard restarts <= 20, triesLeft > 0 else {
+            running = false
+            onLost?()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.reopen(triesLeft: triesLeft - 1) }
     }
 
     public func stop() {
         guard running else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
         running = false
+        if configObserver != nil { shut() }  // nil while waiting for a new device
         if let tail = chunker.flush() { onChunk?(tail) }
     }
 

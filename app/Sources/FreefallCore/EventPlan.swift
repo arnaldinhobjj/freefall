@@ -140,7 +140,10 @@ public enum EventPlanner {
             if !chunk.isEmpty { evs.append(OSEvent(.unicode, flags: f, text: chunk)) }
             return evs
         case .press(let keys):
-            let mods = keys.filter(Keys.isModifier)
+            // A modifier held by `hold` stays down: pressing and releasing it
+            // here would let go of it for the commands that follow.
+            let down = held.keys
+            let mods = keys.filter { Keys.isModifier($0) && !down.contains($0) }
             let mains = keys.filter { !Keys.isModifier($0) }
             let all = f | Keys.flags(for: mods)
             var evs: [OSEvent] = []
