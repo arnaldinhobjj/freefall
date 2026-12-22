@@ -13,6 +13,7 @@ from test_brain import clicks, make
 from test_server import client, frame, send
 
 SEND = 'type "Sent to Tom"'
+READ = 1.0  # a card answered sooner was not read
 
 
 class App:
@@ -127,6 +128,10 @@ def test_a_correction_in_the_pause_cancels_the_send(monkeypatch, how, text):
                 await typed(ws, text)
             else:
                 assert (await s.hear(text))["heard"] == "steer"
+            await wait_for(lambda: app.cards)  # after a hold no send goes by the clock alone
+            assert app.lines == []
+            await asyncio.sleep(READ)
+            await send(ws, "confirm.reply", confirm_id=app.cards[0], approved=True)
             await ended(s)
             assert SEND not in app.lines and 'type "Sent to Tim"' in app.lines
             assert "change it to Tim" in told(planner, 1)

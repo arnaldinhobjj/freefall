@@ -67,6 +67,10 @@ MAX_FAILED_TURNS = 4
 MAX_IDLE_TURNS = 6
 # Turns in a row refused for typing or sending the previous turn's lines again.
 MAX_REPLAYS = 2
+# "Can you open Safari?" is a request; "can you tell me if ..." is a question.
+ASKS = re.compile(r"(?:(?:and|so|but|okay|ok|wait|sorry|hey|hm+),?\s+)*(?:(?:what|who|whose|when|where|which|why|how|is|are|was|were|am|"
+                  r"do|does|did|has|have|will it|would it|should)\b|"
+                  r"(?:can|could|would|will) you (?:please |just |also )*(?:tell|confirm|check|see|say|explain|hear|read)\b)", re.I)
 # The same turn again is fine while the screen changes (next, next...), this
 # many times, and never when it types, sends or submits.
 MAX_SAME_TURNS = 10
@@ -326,6 +330,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self.marks: list[str] = []  # the marks and panels still up from this task, as written
         self._marked = False  # this task drew on the overlay (SHOW_VERBS)
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
@@ -747,6 +752,7 @@ class Brain:
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         if cmd.verb in SHOW_VERBS and res.error is None:
             self._marked = True
+            self.marks = [] if cmd.verb == "clear" else [*self.marks, cmd.as_written][-4:]
         self._finish_timing(timing)
 
     def _skip(self, cmd: Command, timing: ActionTiming) -> None:
@@ -1581,11 +1587,11 @@ class Brain:
         if frame is None:
             return None
         question, effect = dq.step_done(), summary
-        if self._actions == 0 and self.said and not self._marked:
+        if self._actions == 0 and (self.said or asks_only(self.task)) and not self._marked:
             # "Can you hear me?": it only spoke, so the screen shows no effect.
             # Judge the words, or the answer is given twice and then doubted.
             question.instructions = ANSWERED
-            effect = f"{summary}\nThe assistant did nothing on the computer. It told the user: {' / '.join(self.said[-3:])[:600]}"
+            effect = f"{summary}\nThe assistant did nothing on the computer. It told the user: {' / '.join(self.said[-3:] or [summary])[:600]}"
         images, compare = self._before_after(frame)
         answers = await self._decide(
             [question],
@@ -1866,6 +1872,12 @@ class Brain:
         self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
         self._remember(self.task, start_app, result, self.clock.now() - start)
         return result
+
+
+def asks_only(task: str) -> bool:
+    """The whole task is a question to answer, not something to do."""
+    task = task.strip()
+    return "\n" not in task and task.endswith("?") and ASKS.match(task) is not None
 
 
 def commits(cmd: Command) -> bool:
