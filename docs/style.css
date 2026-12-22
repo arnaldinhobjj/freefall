@@ -80,8 +80,6 @@ nav a:hover, nav a[aria-current="page"] { color: var(--ink); }
 }
 .btn:hover { filter: brightness(1.06); }
 .btn svg { width: 20px; height: 20px; }
-.stars { margin: 14px 0 0; font-size: 15px; color: var(--muted); }
-.stars a { color: var(--ink); }
 .hero-media { margin: 48px auto 0; max-width: 420px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: var(--surface); }
 
 /* page body */
@@ -130,10 +128,6 @@ tbody th { font-weight: 600; }
 .compare thead th:nth-child(2) { color: var(--ink); }
 
 .steps { padding-left: 22px; }
-.facts { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
-@media (max-width: 480px) { .facts { grid-template-columns: 1fr; } }
-.facts li { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 0; }
-.facts b { display: block; font-size: 17px; }
 .links { list-style: none; padding: 0; }
 .links li { border-top: 1px solid var(--line); padding: 14px 0; margin: 0; }
 .links li:last-child { border-bottom: 1px solid var(--line); }

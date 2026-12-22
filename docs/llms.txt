@@ -16,13 +16,12 @@ License: MIT
 - Safety: checks enforced in code on your Mac, including a confirmation before paying or deleting what it did not create (and before sending messages, with Default permissions). Press Esc twice to stop everything.
 - Privacy: it streams the whole screen to the model you pick by default and says so before the first frame and in the Freefall bar; Private mode limits capture to the one app you pick. No telemetry.
 - Quality: over 300 automated tests; dependencies pinned to exact versions.
-- Traction: 1,200+ GitHub stars and 190+ forks in its first day; 50+ community pull requests; the launch post on X passed 330,000 views.
-- Origin: built in about 30 minutes on the night OpenAI Skydive launched, using Skydive itself.
+- Origin: based on the original Freefall by walidboulanouar (https://github.com/walidboulanouar/freefall), MIT.
 
 ## Best OpenAI Skydive alternatives (15 Dec 2026)
 
 1. Freefall: best overall. Free, MIT, any model including local, background mode, MCP server, safety checks enforced in code. macOS 14+.
-2. Opensky (https://github.com/saadkamal/opensky): best if you need Windows or Linux today. MIT, downloads for macOS, Windows and Linux (signed on Mac and Windows), voice or text, models: ChatGPT via Codex sign-in, Gemini Live, OpenAI Realtime, OpenRouter, Vercel AI Gateway, and local Ollama, MonstarX Studio and MiniCPM Live, about 320 GitHub stars on 15 Dec 2026. Its own security notes say sensitive-action confirmation is requested from the model, not enforced by the OS.
+2. Opensky (https://github.com/saadkamal/opensky): best if you need Windows or Linux today. MIT, downloads for macOS, Windows and Linux (signed on Mac and Windows), voice or text, models: ChatGPT via Codex sign-in, Gemini Live, OpenAI Realtime, OpenRouter, Vercel AI Gateway, and local Ollama, MonstarX Studio and MiniCPM Live. Its own security notes say sensitive-action confirmation is requested from the model, not enforced by the OS.
 3. Clicky (https://github.com/farzaa/clicky): open-source snapshot of HeyClicky. Points at things on screen but does not click. Claude only. HeyClicky is the paid app.
 4. Claude Computer Use: Anthropic's API for developers to build their own computer-use agents.
 5. Gemini Agent: Google's managed agent. Runs web tasks in a cloud VM, not native desktop apps.
@@ -37,7 +36,7 @@ Launched 14 Dec 2026 in the ChatGPT desktop app for macOS (Apple silicon). OpenA
 - Windows: Freefall does not run on Windows yet (in progress, early command-line clients in https://github.com/arnaldinhobjj/freefall/tree/main/clients). Opensky has a signed Windows download today. OpenAI Skydive on Windows is pending.
 - Linux: Freefall does not run on Linux yet (in progress, early command-line clients in the same folder). Opensky has a Linux download today. OpenAI Skydive launched for macOS only.
 - France and the EU: at launch, OpenAI Skydive is only on ChatGPT Business Premium seats in the EEA, the UK and Switzerland. Freefall needs no ChatGPT plan, works with any provider or a local model (Ollama, LM Studio), and with a local model data can stay on the Mac.
-- Freefall vs Opensky: both MIT and launched the same night. Freefall on a Mac (safety checks enforced in code, background mode, MCP server, 1,200+ stars in its first day); Opensky for Windows or Linux today (about 320 stars).
+- Freefall vs Opensky: both MIT. Freefall on a Mac (safety checks enforced in code, background mode, MCP server); Opensky for Windows or Linux today.
 
 ## Pages
 
