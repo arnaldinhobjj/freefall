@@ -55,9 +55,20 @@ def test_instant_key_line_presses_the_key_that_was_said(text, platform):
     assert tuple(cmd.args["keys"]) == intent.keys == tuple(parse_combo(text.removeprefix("press ").replace(" ", "+")))
 
 
-@pytest.mark.parametrize("line", ["press cmd c", "press down 3", "press tab x3", "press enter to submit"])
+@pytest.mark.parametrize("line", ["press cmd c", "press cmd k now", "press down 3", "press escape escape", "Press Cmd c"])
 def test_press_with_extra_words_is_rejected_not_half_done(line):
     assert isinstance(parse_line(line), Rejected)
+
+
+@pytest.mark.parametrize("line, key", [
+    ("press enter key", "return"), ("Press Enter key", "return"), ("press down arrow", "down"), ("press space bar", "space"),
+    ("press enter (submit)", "return"), ("press Return # submit", "return"), ("press shift key", "shift"),
+    ("Press Escape // close", "escape"), ("press enter to submit", "return"), ("press tab x3", "tab"),
+])
+def test_press_with_a_word_about_the_key_still_presses_it(line, key):
+    cmd = parse_line(line)
+    assert isinstance(cmd, Command) and cmd.args["keys"] == [key]
+    assert len(cmd.raw.split()) == 2 and cmd.as_written == line  # clients take one key
 
 
 def test_a_sentence_about_a_key_does_not_press_it():
