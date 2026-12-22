@@ -55,6 +55,41 @@ import Testing
         #expect(ex.run(since: ex.stops) { true } == true)
     }
 
+    @Test func aLineBreakAtTheEndPressesReturnInAOneLineField() {
+        #expect(Executor.beforeReturn("example.com\n") == "example.com" && Executor.beforeReturn("a\nb\r\n") == "a\nb")
+        #expect(Executor.beforeReturn("\n") == "" && Executor.beforeReturn("a\nb") == nil && Executor.beforeReturn("") == nil)
+
+        let poster = RecordingPoster()
+        let ex = Executor(mode: .drive, poster: poster)
+        ex.typesIntoOneLine = { true }
+        let out = ex.execute(.type(text: "example.com\n"), mapping: mapping)
+        #expect(out.ok && out.observed["return"] == "pressed")
+        #expect(poster.log.map(\.0.kind) == [.unicode, .keyDown, .keyUp])
+        #expect(poster.log.first?.0.text == "example.com" && poster.log.last?.0.key == "return")
+        // A text area keeps its line break as text.
+        poster.clear()
+        ex.typesIntoOneLine = { false }
+        #expect(ex.execute(.type(text: "Dear Ana,\n"), mapping: mapping).ok)
+        #expect(poster.log.map(\.0.kind) == [.unicode] && poster.log.first?.0.text == "Dear Ana,\n")
+    }
+
+    @Test func returnAfterTypingIntoAnElementNeverReachesAnotherApp() {
+        let poster = RecordingPoster()
+        let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
+        let typed = ExecOutcome(ok: true, via: "ax-insert", postedAt: 1)
+        ex.targetIsFront = { true }
+        ex.frontmostWait = 0.05
+        ex.frontmostPID = { 999 }
+        let refused = ex.returnInElement(after: typed, pid: 42, mapping: mapping) { ExecOutcome(ok: true, via: "stub-click") }
+        #expect(!refused.ok && refused.error == "off_target_element" && poster.log.isEmpty)
+        ex.frontmostPID = { 42 }
+        let ok = ex.returnInElement(after: typed, pid: 42, mapping: mapping) {
+            Issue.record("no click needed")
+            return ExecOutcome(ok: true, via: "x")
+        }
+        #expect(ok.ok && ok.via == "ax-insert" && poster.log.map(\.0.kind) == [.keyDown, .keyUp])
+    }
+
     @Test func aPressThatTimesOutWasStillIssued() {
         #expect(AXNode.issued(.success) && AXNode.issued(.cannotComplete))
         #expect(!AXNode.issued(.actionUnsupported) && !AXNode.issued(.invalidUIElement))
