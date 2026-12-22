@@ -303,6 +303,7 @@ final class SessionPanel: NSPanel {
     /// and folds back into it, and it finds the notch again when displays change.
     init(content: NSHostingController<some View>, model: SessionBarModel) {
         self.model = model
+        model.notch = .current()  // displays may have changed since the model was made
         content.sizingOptions = [.preferredContentSize]
         super.init(contentRect: NSRect(origin: .zero, size: content.view.fittingSize),
                    styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
