@@ -87,8 +87,15 @@ pub fn split_url(url: &str) -> Result<UrlParts, InvalidUrl> {
     let netloc = if scheme.is_empty() { "" } else { rest.split(['/', '?', '#']).next().unwrap_or("") };
     let hostport = netloc.rsplit_once('@').map_or(netloc, |(_, h)| h);
     let (host, port) = if let Some(inner) = hostport.strip_prefix('[') {
+        // Brackets hold an IPv6 address (maybe with a `%zone`), and only a port may follow them.
         let (h, after) = inner.split_once(']').ok_or(InvalidUrl)?;
+        let addr = h.split_once('%').map_or(h, |(a, _)| a);
+        if addr.parse::<std::net::Ipv6Addr>().is_err() || !(after.is_empty() || after.starts_with(':')) {
+            return Err(InvalidUrl);
+        }
         (h.to_string(), after.strip_prefix(':'))
+    } else if hostport.contains(['[', ']']) {
+        return Err(InvalidUrl);
     } else {
         match hostport.split_once(':') {
             Some((h, p)) => (h.to_string(), Some(p)),
@@ -97,7 +104,8 @@ pub fn split_url(url: &str) -> Result<UrlParts, InvalidUrl> {
     };
     let port = match port {
         None | Some("") => None,
-        Some(p) => Some(p.parse::<u16>().map_err(|_| InvalidUrl)?),
+        Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => Some(p.parse::<u16>().map_err(|_| InvalidUrl)?),
+        Some(_) => return Err(InvalidUrl),
     };
     Ok(UrlParts { scheme, netloc: netloc.to_string(), host: host.to_lowercase(), port })
 }
@@ -136,7 +144,9 @@ pub struct ProviderConfig {
 
 impl ProviderConfig {
     pub fn from_env() -> Self {
-        ProviderConfig { env: std::env::vars().collect(), ..Default::default() }
+        // Not `env::vars`: it panics on any variable that is not valid Unicode.
+        let env = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+        ProviderConfig { env, ..Default::default() }
     }
 
     fn var(&self, k: &str) -> Option<&str> {
@@ -149,24 +159,29 @@ impl ProviderConfig {
 
     pub fn api_key(&self, vendor: &str) -> Option<String> {
         let names: Vec<String> = match self.key_envs.iter().find(|(v, _)| v == vendor) {
-            Some((_, n)) => n.clone(),
+            Some((_, n)) => {
+                // Scrub its value from errors, whatever the variable is called.
+                n.iter().for_each(|name| crate::redact::remember_env(name));
+                n.clone()
+            }
             None => DEFAULT_KEY_ENVS
                 .iter()
                 .find(|(v, _)| *v == vendor)
                 .map(|(_, n)| n.iter().map(|s| s.to_string()).collect())
                 .unwrap_or_default(),
         };
-        names.iter().filter_map(|n| self.var(n)).find(|v| !v.is_empty()).map(String::from)
+        names.iter().filter_map(|n| self.var(n)).map(crate::py::strip).find(|v| !v.is_empty()).map(String::from)
     }
 
     pub fn base_url(&self, vendor: &str) -> Result<String, String> {
         let env_name = format!("FREEFALL_{}_BASE_URL", vendor.to_uppercase().replace('-', "_"));
         let configured = self.base_urls.iter().find(|(v, _)| v == vendor).map(|(_, u)| u.as_str());
         let default = DEFAULT_BASE_URLS.iter().find(|(v, _)| *v == vendor).map(|(_, u)| *u);
+        // A configured "" replaces the default: that vendor has no endpoint.
         let url = self
             .var(&env_name)
             .filter(|v| !v.is_empty())
-            .or(configured.filter(|v| !v.is_empty()))
+            .or(configured)
             .or(default)
             .unwrap_or("")
             .trim_end_matches('/')
@@ -224,6 +239,9 @@ pub struct StreamTiming {
     pub done_at: Option<Instant>,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
+    /// The reply was cut off at the token limit, so an unfinished last line
+    /// is only part of what the model meant: never run it.
+    pub truncated: bool,
 }
 
 impl Default for StreamTiming {
@@ -235,6 +253,7 @@ impl Default for StreamTiming {
             done_at: None,
             input_tokens: None,
             output_tokens: None,
+            truncated: false,
         }
     }
 }
@@ -296,6 +315,9 @@ pub const OPENROUTER_SORTS: &[&str] = &["latency", "throughput", "price"];
 /// zero data retention, "deny" = only hosts that do not store or train on
 /// prompts; anything else = any host.
 pub const OPENROUTER_PRIVACY: &[&str] = &["zdr", "deny"];
+
+const NO_HOST_HINT: &str = " (no host for this model meets openrouter_privacy = 'zdr': pick another model, or set \
+     openrouter_privacy = \"deny\" or \"\" in ~/.config/freefall/config.toml)";
 
 /// OpenRouter: Chat Completions plus no reasoning tokens and usage in the
 /// stream, with hosts tried fastest first (`openrouter_sort = "latency"`) and
@@ -432,13 +454,16 @@ pub fn responses_inputs(messages: &[Message], images: &[&Frame]) -> Value {
     Value::Array(items)
 }
 
+/// The Responses API answers HTTP 400 to a smaller `max_output_tokens`.
+pub const RESPONSES_MIN_TOKENS: u32 = 16;
+
 pub fn responses_payload(model: &str, messages: &[Message], images: &[&Frame], max_tokens: u32) -> Value {
     json!({
         "model": model,
         "input": responses_inputs(messages, images),
         "stream": true,
         "store": false,
-        "max_output_tokens": max_tokens,
+        "max_output_tokens": max_tokens.max(RESPONSES_MIN_TOKENS),
     })
 }
 
@@ -534,12 +559,18 @@ pub fn safe_error_text(body: &[u8], limit: usize) -> String {
 pub struct SseDecoder {
     pending: Vec<String>,
     done: bool,
+    any: bool,
 }
 
 impl SseDecoder {
     /// True after `data: [DONE]`: ignore the rest of the body.
     pub fn done(&self) -> bool {
         self.done
+    }
+
+    /// True once any `data:` line came: the body is an event stream.
+    pub fn is_stream(&self) -> bool {
+        self.any
     }
 
     /// Feed one line (without its line break).
@@ -551,6 +582,7 @@ impl SseDecoder {
             return self.data(None);
         }
         let Some(rest) = line.strip_prefix("data:") else { return Vec::new() };
+        self.any = true;
         let data = crate::py::strip(rest);
         if data == "[DONE]" {
             self.done = true;
@@ -582,13 +614,17 @@ impl SseDecoder {
             }
             Some(d) => d.to_string(),
         };
-        match serde_json::from_str::<Value>(&raw) {
+        let parsed = serde_json::from_str::<Value>(&raw).or_else(|e| match replace_lone_surrogates(&raw) {
+            Some(fixed) => serde_json::from_str(&fixed),
+            None => Err(e),
+        });
+        match parsed {
             Ok(Value::Object(o)) => vec![o],
             Ok(_) => Vec::new(),
             Err(e) => {
                 // Only an incomplete first line can continue after a newline.
                 if let Some(d) = data {
-                    if e.is_eof() {
+                    if cut_between_tokens(&e, d) {
                         self.pending.push(d.to_string());
                     }
                 }
@@ -596,6 +632,46 @@ impl SseDecoder {
             }
         }
     }
+}
+
+/// Did the JSON text end where another token could follow? Text cut inside a
+/// string, number or word cannot go on after a newline.
+fn cut_between_tokens(e: &serde_json::Error, text: &str) -> bool {
+    if !e.is_eof() {
+        return false;
+    }
+    let e = e.to_string();
+    if e.starts_with("EOF while parsing a string") {
+        return false;
+    }
+    !e.starts_with("EOF while parsing a value") || text.trim_end().ends_with([':', ',', '['])
+}
+
+/// `raw` with every `\uD800`-`\uDFFF` escape that is not part of a pair
+/// replaced by U+FFFD, or `None` when there is none. Python's JSON parser
+/// accepts them; serde_json refuses the whole text.
+fn replace_lone_surrogates(raw: &str) -> Option<String> {
+    let unit = |i: usize| -> Option<u16> {
+        let hex = raw.get(i..i + 6)?.strip_prefix("\\u")?;
+        hex.bytes().all(|b| b.is_ascii_hexdigit()).then(|| u16::from_str_radix(hex, 16).ok())?
+    };
+    let (mut out, mut from, mut i) = (String::new(), 0, 0);
+    while let Some(n) = raw[i..].find('\\') {
+        i += n;
+        match unit(i) {
+            Some(0xD800..=0xDBFF) if matches!(unit(i + 6), Some(0xDC00..=0xDFFF)) => i += 12,
+            Some(0xD800..=0xDFFF) => {
+                out.push_str(&raw[from..i]);
+                out.push('\u{fffd}');
+                i += 6;
+                from = i;
+            }
+            Some(_) => i += 6,
+            // Skip the escaped character, which may be a backslash itself.
+            None => i += 1 + raw[i + 1..].chars().next().map_or(0, char::len_utf8),
+        }
+    }
+    (from > 0).then(|| out + &raw[from..])
 }
 
 /// Split a byte stream into lines the way Python's `aiter_lines` does
@@ -628,6 +704,8 @@ pub enum Step {
     Text(String),
     InputTokens(Option<i64>),
     OutputTokens(Option<i64>),
+    /// The reply stopped at the token limit.
+    Truncated,
     Done,
 }
 
@@ -641,7 +719,8 @@ fn obj(v: Option<&Value>) -> Option<&Map<String, Value>> {
 
 /// Chat Completions chunk (OpenAI-compatible, OpenRouter).
 pub fn chat_event(vendor: &str, ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderError> {
-    if let Some(err) = ev.get("error") {
+    // Some servers send "error": null in every chunk.
+    if let Some(err) = ev.get("error").filter(|e| !e.is_null()) {
         let msg = match err {
             Value::Object(o) => o.get("message").map(py_str).unwrap_or_default(),
             other => py_str(other),
@@ -650,6 +729,12 @@ pub fn chat_event(vendor: &str, ev: &Map<String, Value>) -> Result<Vec<Step>, Pr
     }
     let mut out = Vec::new();
     for choice in ev.get("choices").and_then(Value::as_array).into_iter().flatten() {
+        if choice.get("finish_reason").and_then(Value::as_str) == Some("content_filter") {
+            return Err(ProviderError::new(format!("{vendor}: the reply was blocked (content_filter)")));
+        }
+        if choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
+            out.push(Step::Truncated);
+        }
         let text = obj(choice.get("delta")).and_then(|d| d.get("content")).and_then(Value::as_str);
         if let Some(t) = text.filter(|t| !t.is_empty()) {
             out.push(Step::Text(t.to_string()));
@@ -677,7 +762,20 @@ pub fn anthropic_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderErr
             let usage = obj(obj(ev.get("message")).and_then(|m| m.get("usage")));
             vec![Step::InputTokens(int(usage.and_then(|u| u.get("input_tokens"))))]
         }
-        Some("message_delta") => vec![Step::OutputTokens(int(obj(ev.get("usage")).and_then(|u| u.get("output_tokens"))))],
+        // The text so far must not be used: never let its cut-off last line run.
+        Some("message_delta")
+            if obj(ev.get("delta")).and_then(|d| d.get("stop_reason")).and_then(Value::as_str) == Some("refusal") =>
+        {
+            return Err(ProviderError::new("Anthropic: the model refused this request"));
+        }
+        Some("message_delta") => {
+            let mut out = vec![Step::OutputTokens(int(obj(ev.get("usage")).and_then(|u| u.get("output_tokens"))))];
+            let stop = obj(ev.get("delta")).and_then(|d| d.get("stop_reason")).and_then(Value::as_str);
+            if matches!(stop, Some("max_tokens" | "model_context_window_exceeded")) {
+                out.push(Step::Truncated);
+            }
+            out
+        }
         Some("error") => {
             let kind = obj(ev.get("error")).and_then(|e| e.get("type")).map(py_str).unwrap_or_else(|| "unknown".into());
             return Err(ProviderError::new(format!("Anthropic error: {kind}")));
@@ -687,13 +785,35 @@ pub fn anthropic_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderErr
     })
 }
 
+/// Finish reasons that mean the reply was withheld, not that it ended.
+const GEMINI_BLOCKED: &[&str] = &["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"];
+
+/// Why Gemini blocked the prompt or the reply, if it did. It says so in a
+/// normal HTTP 200 stream, which otherwise reads as an empty answer.
+fn gemini_blocked(ev: &Map<String, Value>) -> Option<&str> {
+    let prompt = obj(ev.get("promptFeedback")).and_then(|f| f.get("blockReason")).and_then(Value::as_str);
+    prompt.filter(|r| !r.is_empty()).or_else(|| {
+        let candidates = ev.get("candidates").and_then(Value::as_array).into_iter().flatten();
+        candidates.filter_map(|c| c.get("finishReason").and_then(Value::as_str)).find(|r| GEMINI_BLOCKED.contains(r))
+    })
+}
+
 /// Gemini `streamGenerateContent` chunk. Thought parts are skipped.
 pub fn gemini_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderError> {
-    if let Some(err) = ev.get("error") {
+    // Some servers send "error": null in every chunk.
+    if let Some(err) = ev.get("error").filter(|e| !e.is_null()) {
         let status = obj(Some(err)).and_then(|e| e.get("status")).map(py_str).unwrap_or_else(|| "unknown".into());
         return Err(ProviderError::new(format!("Gemini error: {status}")));
     }
+    if let Some(reason) = gemini_blocked(ev) {
+        return Err(ProviderError::new(format!("Gemini blocked this request: {reason}")));
+    }
     let mut out = Vec::new();
+    for cand in ev.get("candidates").and_then(Value::as_array).into_iter().flatten() {
+        if cand.get("finishReason").and_then(Value::as_str) == Some("MAX_TOKENS") {
+            out.push(Step::Truncated);
+        }
+    }
     for cand in ev.get("candidates").and_then(Value::as_array).into_iter().flatten() {
         let parts = obj(cand.get("content")).and_then(|c| c.get("parts")).and_then(Value::as_array);
         for part in parts.into_iter().flatten() {
@@ -710,18 +830,27 @@ pub fn gemini_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderError>
     Ok(out)
 }
 
+/// The reply stopped at `max_output_tokens`.
+fn responses_hit_limit(ev: &Map<String, Value>) -> bool {
+    let details = obj(ev.get("response")).and_then(|r| obj(r.get("incomplete_details")));
+    ev.get("type").and_then(Value::as_str) == Some("response.incomplete")
+        && details.and_then(|d| d.get("reason")).and_then(Value::as_str) == Some("max_output_tokens")
+}
+
 /// OpenAI Responses stream event.
 pub fn responses_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderError> {
     let kind = ev.get("type").and_then(Value::as_str).ok_or_else(|| ProviderError::new("OpenAI Responses: bad event"))?;
     Ok(match kind {
         "response.output_text.delta" => vec![Step::Text(ev.get("delta").map(py_str).unwrap_or_default())],
-        "response.completed" => {
+        "response.completed" | "response.incomplete" if kind == "response.completed" || responses_hit_limit(ev) => {
             let usage = obj(obj(ev.get("response")).and_then(|r| r.get("usage")));
-            vec![
+            let mut out = if kind == "response.completed" { vec![] } else { vec![Step::Truncated] };
+            out.extend([
                 Step::InputTokens(int(usage.and_then(|u| u.get("input_tokens")))),
                 Step::OutputTokens(int(usage.and_then(|u| u.get("output_tokens")))),
                 Step::Done,
-            ]
+            ]);
+            out
         }
         "error" | "response.failed" | "response.incomplete" | "response.refusal.done" => {
             return Err(ProviderError::new(format!("OpenAI Responses: {kind}")));
@@ -765,10 +894,16 @@ fn agent(proxy: bool, read_timeout: Duration) -> ureq::Agent {
     let mut cfg = ureq::Agent::config_builder()
         .tls_config(tls)
         .http_status_as_error(false)
+        // A redirect would send the vendor's key header and the prompt to
+        // whatever host it names.
+        .max_redirects(0)
         .user_agent(USER_AGENT)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_body(None)
         .timeout_recv_response(Some(read_timeout))
+        // The wait for each piece, not the whole reply: a server that goes
+        // quiet mid-stream fails instead of blocking the caller for good.
+        .timeout_per_read(Some(read_timeout))
         .timeout_send_body(Some(Duration::from_secs(30)))
         .max_idle_age(KEEPALIVE)
         .max_idle_connections(100)
@@ -887,11 +1022,11 @@ impl Http {
         }
         let status = resp.status().as_u16();
         let mut body = resp.into_body();
-        if status >= 400 {
+        if status >= 300 {
             let bytes = body.read_to_vec().unwrap_or_default();
             return Err(ProviderError::new(format!("HTTP {status} from {}: {}", Self::host(url), safe_error_text(&bytes, 400))));
         }
-        let mut lines = Lines { reader: BufReader::new(body.as_reader()), carry_cr: false };
+        let mut lines = Lines { reader: BufReader::new(body.into_reader()), carry_cr: false };
         let mut sse = SseDecoder::default();
         loop {
             let line = lines.next_line().map_err(|e| ProviderError::new(format!("stream read failed: {e}")))?;
@@ -900,14 +1035,28 @@ impl Http {
                 None => sse.finish(),
             };
             for ev in events {
+                let kind = ev.get("type").and_then(Value::as_str);
+                let last = matches!(kind, Some("message_stop" | "response.completed" | "response.incomplete"));
                 if on_event(ev)? == Flow::Stop {
+                    if last {
+                        drain_later(lines.reader);
+                    }
                     return Ok(false);
                 }
             }
             if sse.done() && line.is_some() {
+                drain_later(lines.reader);
                 return Ok(true);
             }
             if line.is_none() {
+                if !sse.is_stream() {
+                    // A redirect, a sign-in page, or a local server's "unknown
+                    // endpoint" sent with status 200: not an empty answer.
+                    return Err(ProviderError::new(format!(
+                        "HTTP {status} from {}: the answer is not a model stream (check the base URL)",
+                        Self::host(url)
+                    )));
+                }
                 return Ok(false);
             }
         }
@@ -917,13 +1066,14 @@ impl Http {
         let resp = self.post(url, headers, payload)?;
         let status = resp.status().as_u16();
         let bytes = resp.into_body().read_to_vec().map_err(|e| ProviderError::new(e.to_string()))?;
-        if status >= 400 {
+        if status >= 300 {
             return Err(ProviderError::new(format!("HTTP {status} from {}: {}", Self::host(url), safe_error_text(&bytes, 400))));
         }
         serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(format!("bad JSON from {}: {e}", Self::host(url))))
     }
 
-    /// POST raw bytes; the status and body come back whatever the status.
+    /// POST raw bytes; the status and body come back whatever the status,
+    /// except a redirect, which is an error: it is never followed.
     pub fn post_bytes(
         &self,
         url: &str,
@@ -941,14 +1091,31 @@ impl Http {
             .map_err(|e| ProviderError::new(format!("{} from {}: {e}", error_kind(&e), Self::host(url))))?;
         let status = resp.status().as_u16();
         let bytes = resp.into_body().read_to_vec().map_err(|e| ProviderError::new(e.to_string()))?;
+        if (300..400).contains(&status) {
+            return Err(ProviderError::new(format!("HTTP {status} from {}: redirect not followed", Self::host(url))));
+        }
         Ok((status, bytes))
     }
 
     /// Open a pooled connection ahead of the first real request. Sends no
-    /// credentials and no content; the answer is ignored.
+    /// credentials and no content; the answer is ignored. Gives up after 5 s.
     pub fn warm(&self, base_url: &str) -> bool {
-        !base_url.is_empty() && self.agent_for(base_url).head(base_url).call().is_ok()
+        let head = self.agent_for(base_url).head(base_url).config().timeout_global(Some(Duration::from_secs(5))).build();
+        !base_url.is_empty() && head.call().is_ok()
     }
+}
+
+/// How long the end of a finished reply may take to arrive.
+const DRAIN: Duration = Duration::from_millis(500);
+
+/// Read a reply to its end after the vendor's last event, without holding up
+/// the turn. The connection can only be used again when the whole body was
+/// read; otherwise the next request pays a new TCP and TLS handshake.
+fn drain_later(mut rest: impl Read + Send + 'static) {
+    std::thread::spawn(move || {
+        let (t0, mut buf) = (Instant::now(), [0; 4096]);
+        while t0.elapsed() < DRAIN && matches!(rest.read(&mut buf), Ok(n) if n > 0) {}
+    });
 }
 
 fn error_kind(e: &ureq::Error) -> &'static str {
@@ -988,6 +1155,9 @@ enum Kind {
 
 /// One HTTP model behind a vendor's API.
 pub struct HttpProvider {
+    /// OpenRouter: the same id on every request of a brain session, so its
+    /// requests stay on the host whose prompt cache is warm.
+    pub session_id: Option<String>,
     kind: Kind,
     vendor: String,
     pub model: String,
@@ -1035,6 +1205,7 @@ pub fn get_provider(spec: &str, config: &ProviderConfig, http: Http) -> Result<H
                 key: config.api_key(key_vendor),
                 base_url: config.base_url(url_vendor)?,
                 space,
+                session_id: None,
                 thinking: None,
                 timing: StreamTiming::default(),
                 http: http.clone(),
@@ -1068,13 +1239,14 @@ pub fn get_provider(spec: &str, config: &ProviderConfig, http: Http) -> Result<H
 }
 
 impl HttpProvider {
+    /// The vendor's own headers; [`Http`] adds the content type.
     fn headers(&self) -> Result<Vec<(String, String)>, ProviderError> {
         let key = self.key.clone();
         Ok(match self.kind {
             Kind::Chat => {
-                let mut h = vec![("content-type".to_string(), "application/json".to_string())];
+                let mut h = Vec::new();
                 if let Some(k) = key.filter(|k| !k.is_empty()) {
-                    h.push(("authorization".into(), format!("Bearer {k}")));
+                    h.push(("authorization".to_string(), format!("Bearer {k}")));
                 }
                 h
             }
@@ -1082,26 +1254,18 @@ impl HttpProvider {
                 let k = key
                     .filter(|k| !k.is_empty())
                     .ok_or_else(|| ProviderError::new("no OpenRouter API key (set OPENROUTER_API_KEY)"))?;
-                vec![
-                    ("content-type".into(), "application/json".into()),
-                    ("authorization".into(), format!("Bearer {k}")),
-                    ("x-title".into(), "Freefall".into()),
-                ]
+                vec![("authorization".into(), format!("Bearer {k}")), ("x-title".into(), "Freefall".into())]
             }
             Kind::Anthropic => {
                 let k = key
                     .filter(|k| !k.is_empty())
                     .ok_or_else(|| ProviderError::new("no Anthropic API key (set ANTHROPIC_API_KEY)"))?;
-                vec![
-                    ("x-api-key".into(), k),
-                    ("anthropic-version".into(), ANTHROPIC_VERSION.into()),
-                    ("content-type".into(), "application/json".into()),
-                ]
+                vec![("x-api-key".into(), k), ("anthropic-version".into(), ANTHROPIC_VERSION.into())]
             }
             Kind::Gemini => {
                 let k =
                     key.filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::new("no Gemini API key (set GEMINI_API_KEY)"))?;
-                vec![("x-goog-api-key".into(), k), ("content-type".into(), "application/json".into())]
+                vec![("x-goog-api-key".into(), k)]
             }
             Kind::Responses => {
                 let k =
@@ -1119,7 +1283,11 @@ impl HttpProvider {
                 openai_compatible_payload(&self.model, messages, images, max_tokens),
             ),
             Kind::OpenRouter => {
-                (format!("{}/chat/completions", self.base_url), openrouter_payload(&self.model, messages, images, max_tokens))
+                let mut p = openrouter_payload(&self.model, messages, images, max_tokens);
+                if let Some(id) = self.session_id.as_deref().filter(|s| !s.is_empty()) {
+                    p["session_id"] = json!(take(id, 256));
+                }
+                (format!("{}/chat/completions", self.base_url), p)
             }
             Kind::Anthropic => {
                 (format!("{}/messages", self.base_url), anthropic_payload(&self.model, messages, images, max_tokens))
@@ -1178,6 +1346,7 @@ impl HttpProvider {
                         }
                         Step::InputTokens(n) => timing.input_tokens = n,
                         Step::OutputTokens(n) => timing.output_tokens = n,
+                        Step::Truncated => timing.truncated = true,
                         Step::Done => {
                             done = true;
                             return Ok(Flow::Stop);
@@ -1243,6 +1412,10 @@ impl Provider for HttpProvider {
                 // Some Gemini models reject a thinking setting with HTTP 400: drop it once and retry.
                 Err(e) if self.kind == Kind::Gemini && self.thinking.is_some() && !yielded && e.0.contains("HTTP 400") => {
                     self.thinking = None;
+                }
+                // No host serves this model with zero retention: say which setting does that.
+                Err(e) if self.kind == Kind::OpenRouter && (e.0.contains("404") || e.0.contains("No endpoints")) => {
+                    return Err(ProviderError(e.0 + NO_HOST_HINT));
                 }
                 other => return other,
             }

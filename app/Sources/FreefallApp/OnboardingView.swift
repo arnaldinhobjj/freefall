@@ -224,8 +224,16 @@ struct OnboardingView: View {
         }
         Text(chosen.keyHint).font(T.caption).foregroundStyle(P.ink3).padding(.bottom, 10)
         ChatGPTPlanRow(state: state).padding(.bottom, 12)
+        ClaudePlanRow(state: state).padding(.bottom, 12)
         HStack(spacing: 10) {
-            Button("Continue") { next() }.buttonStyle(PrimaryButton())
+            Button("Continue") {
+                // A key pasted but not saved is meant to be used.
+                if chosen.keyAccount != nil, keyDraft.canSave {
+                    saveKey()
+                    if keyDraft.saveFailed { return }
+                }
+                next()
+            }.buttonStyle(PrimaryButton())
             if !hasKey {
                 Button("Use the Demo model") {
                     state.provider = "Demo"

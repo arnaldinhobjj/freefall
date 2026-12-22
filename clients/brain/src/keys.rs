@@ -227,6 +227,21 @@ pub fn parse_combo_for(combo: &str, platform: Platform) -> Option<Vec<&'static s
     if keys.is_empty() { None } else { Some(keys) }
 }
 
+/// Canonical keys -> a chord every parser reads back as the same keys (this
+/// one and the client's). A lone "+", a trailing backtick and a lone comma do
+/// not survive as symbols, and on Windows "delete" would be read as forward delete.
+pub fn wire_combo<S: AsRef<str>>(keys: &[S], platform: Platform) -> String {
+    let win = platform == Platform::Windows;
+    let name = |k| match k {
+        "+" => "plus",
+        "delete" if win => "backspace",
+        "`" if !win => "backtick",
+        "," if !win => "comma",
+        k => k,
+    };
+    keys.iter().map(|k| name(k.as_ref()).to_string()).collect::<Vec<_>>().join("+")
+}
+
 pub fn flags_for<'a>(keys: impl IntoIterator<Item = &'a str>) -> u64 {
     keys.into_iter().filter_map(|k| MODIFIER_FLAGS.iter().find(|(m, _)| *m == k).map(|(_, f)| *f)).fold(0, |a, f| a | f)
 }
@@ -243,6 +258,9 @@ mod tests {
         assert_eq!(parse_combo_for("ctrl+nope", Platform::MacOs), None);
         assert_eq!(normalize_key_for("Delete", Platform::Windows), Some("forwarddelete"));
         assert_eq!(normalize_key_for("Delete", Platform::MacOs), Some("delete"));
+        assert_eq!(wire_combo(&["delete"], Platform::Windows), "backspace");
+        assert_eq!(wire_combo(&["cmd", "`"], Platform::MacOs), "cmd+backtick");
+        assert_eq!(wire_combo(&["cmd", "`"], Platform::Windows), "cmd+`");
         assert_eq!(flags_for(["cmd", "shift", "a"]), 0x0012_0000);
     }
 }

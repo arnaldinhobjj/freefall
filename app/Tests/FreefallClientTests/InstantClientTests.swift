@@ -23,6 +23,7 @@ import Testing
             opens.calls.append((t, activate))
             return nil
         }
+        e.isInFront = { _ in true }
         return e
     }
 
@@ -63,6 +64,7 @@ import Testing
         e.preferAX = false
         e.resolveOpen = { _ in .app(path: "/System/Applications/Calculator.app") }
         e.performOpen = { t, activate in opens.calls.append((t, activate)); return nil }
+        e.isInFront = { _ in true }
         // Nothing clicked or opened yet: no app to type into, so nothing is posted.
         let before = e.execute(.type(text: "12+30="), mapping: nil)
         #expect(!before.ok && before.error == "no_target_app" && poster.log.isEmpty)

@@ -40,3 +40,12 @@ def test_no_secret_in_run_logs(tmp_path, monkeypatch, caplog, mode, zero_retenti
     assert KEY not in log
     assert TYPED not in log
     assert KEY not in caplog.text
+
+
+def test_debug_log_of_the_handshake_hides_the_app_token(caplog):
+    from freefall import server
+
+    log = server.ws_logger()
+    with caplog.at_level(logging.DEBUG, logger=log.name):
+        log.debug("< %s: %s", "Authorization", "Bearer s3cret-token")
+    assert "s3cret-token" not in caplog.text and "Bearer [hidden]" in caplog.text

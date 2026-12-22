@@ -19,6 +19,7 @@ from ..act.keys import normalize_key
 from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .gemini import check_blocked, hit_limit
 
 DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -477,9 +478,11 @@ class GeminiComputerUseProvider:
             return format_say(combined) + "\n"
 
         async for event in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
-            if "error" in event:
+            if event.get("error") is not None:
                 status = event["error"].get("status") or event["error"].get("code") or "unknown"
                 raise ProviderError(f"Gemini Computer Use error: {status}")
+            check_blocked(event)
+            self.timing.truncated |= hit_limit(event)
 
             usage = event.get("usageMetadata")
             if isinstance(usage, Mapping):

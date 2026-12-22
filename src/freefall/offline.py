@@ -6,8 +6,8 @@ makes it (httpx, websockets, the MCP SDK), and proxy settings are dropped
 (a proxy on localhost would relay requests out), so no frame, sound or text can
 reach a cloud model. Local models (`ollama:`, `lmstudio:`, `vllm:` on
 localhost) keep working. Programs Freefall starts are separate processes,
-so the providers that run one (`chatgpt:`, which runs the Codex CLI) are
-refused instead.
+so the providers that run one (`chatgpt:`, which runs the Codex CLI, and
+`claude-code:`, which runs Claude Code) are refused instead.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import socket
 from typing import Any
 
 _orig: dict[str, Any] = {}
-REFUSED_VENDORS = {"chatgpt", "codex"}
+REFUSED_VENDORS = {"chatgpt", "codex", "claude-code"}
 PROXY_VARS = {"http_proxy", "https_proxy", "all_proxy", "ws_proxy", "wss_proxy"}
 
 
@@ -57,9 +57,14 @@ def enable() -> None:
         return
     # A proxy on localhost would pass the loopback check and relay requests
     # out: drop the proxy settings this process would otherwise follow.
-    _orig["proxies"] = {k: os.environ.pop(k) for k in list(os.environ) if k.lower() in PROXY_VARS}
+    # With none in the environment, Python falls back to the system proxy of
+    # macOS and Windows: NO_PROXY=* turns that off as well.
+    _orig["proxies"] = {k: os.environ.pop(k) for k in list(os.environ) if k.lower() in PROXY_VARS | {"no_proxy"}}
+    os.environ["no_proxy"] = "*"
     _orig.update(connect=socket.socket.connect, connect_ex=socket.socket.connect_ex,
-                 getaddrinfo=socket.getaddrinfo, create_connection=socket.create_connection)
+                 getaddrinfo=socket.getaddrinfo, create_connection=socket.create_connection,
+                 sendto=socket.socket.sendto, gethostbyname=socket.gethostbyname,
+                 gethostbyname_ex=socket.gethostbyname_ex)
 
     def connect(self, address):
         if not _local_address(address):
@@ -76,6 +81,21 @@ def enable() -> None:
             raise OfflineError(f"offline mode: no lookup of {host!r}")
         return _orig["getaddrinfo"](host, *a, **kw)
 
+    def sendto(self, data, *args):
+        if args and not _local_address(args[-1]):
+            raise OfflineError(f"offline mode: nothing sent to {args[-1]!r}")
+        return _orig["sendto"](self, data, *args)
+
+    def lookup(name):
+        def fn(host):
+            if not _local_host(host):
+                raise OfflineError(f"offline mode: no lookup of {host!r}")
+            return _orig[name](host)
+        return fn
+
+    socket.socket.sendto = sendto  # type: ignore[method-assign]
+    socket.gethostbyname = lookup("gethostbyname")
+    socket.gethostbyname_ex = lookup("gethostbyname_ex")
     socket.socket.connect = connect  # type: ignore[method-assign]
     socket.socket.connect_ex = connect_ex  # type: ignore[method-assign]
     socket.getaddrinfo = getaddrinfo
@@ -88,6 +108,10 @@ def disable() -> None:
     socket.socket.connect = _orig["connect"]  # type: ignore[method-assign]
     socket.socket.connect_ex = _orig["connect_ex"]  # type: ignore[method-assign]
     socket.getaddrinfo = _orig["getaddrinfo"]
+    socket.socket.sendto = _orig["sendto"]  # type: ignore[method-assign]
+    socket.gethostbyname = _orig["gethostbyname"]
+    socket.gethostbyname_ex = _orig["gethostbyname_ex"]
+    os.environ.pop("no_proxy", None)
     os.environ.update(_orig["proxies"])
     _orig.clear()
 

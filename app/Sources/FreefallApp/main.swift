@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var taskObserver: AnyCancellable?
     private var activationObserver: NSObjectProtocol?
     private var resignObserver: NSObjectProtocol?
+    private var foldObserver: AnyCancellable?
+    private var disclosureObserver: NSObjectProtocol?
     /// The app that was in front before Freefall's window, so a task asked for
     /// from the window can hand the keyboard back to it.
     private var lastOtherApp: NSRunningApplication?
@@ -171,12 +173,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
                 self?.barModel.collapsed = true
             }
+            // Not deduplicated: Stop on the folded bar folds it again.
+            foldObserver = barModel.$collapsed.sink { [weak self] folded in
+                if folded { DispatchQueue.main.async { self?.releaseKeyboard() } }
+            }
         }
         if focus {
             barModel.collapsed = false
             bar?.makeKeyAndOrderFront(nil)
         } else {
             bar?.orderFrontRegardless()
+        }
+    }
+
+    /// Folded with Esc, × or Stop, the panel would stay the key window and
+    /// swallow what is typed next: give the keyboard back to the app in front.
+    func releaseKeyboard() {
+        guard let bar, barModel.collapsed, bar.isKeyWindow else { return }
+        bar.orderOut(nil)  // the only way to give up the key window without activating another app
+        bar.orderFrontRegardless()
+        // Freefall itself may be in front, after one of its windows was used.
+        if NSApp.isActive, !windows.values.contains(where: { $0.isVisible }), let other = lastOtherApp, !other.isTerminated {
+            other.activate()
         }
     }
 
@@ -188,12 +206,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
-            if name == "onboarding" { self?.showBar() }
+            if name == "onboarding" {
+                self?.state.cancelDemo()  // Skip while the dry run is going
+                self?.showBar()
+            }
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
         w.center()
         windows[name] = w
+        if name == "disclosure" {
+            disclosureObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                self?.state.declineDisclosure()
+            }
+        }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -278,6 +305,17 @@ final class Hotkey {
 // MARK: - Entry
 
 let argv = CommandLine.arguments
+// --permissions FILE: what macOS grants this app (a terminal's doctor sees the terminal's grants). Prompts for nothing.
+if let i = argv.firstIndex(of: "--permissions"), i + 1 < argv.count {
+    let mic = MicStreamer.permission
+    let rows = ["Screen Recording": CGPreflightScreenCaptureAccess(), "Accessibility": AXPermission.trusted,
+                "Post events": CGPreflightPostEventAccess(), "Input Monitoring": CGPreflightListenEventAccess(),
+                "Microphone": mic == .authorized]
+    let text = rows.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value ? "granted" : "missing")" }
+        + ["Microphone status code: \(mic.rawValue)", "App: \(Bundle.main.bundlePath)"]
+    do { try text.joined(separator: "\n").write(toFile: argv[i + 1], atomically: true, encoding: .utf8) } catch { exit(1) }
+    exit(0)
+}
 let app = NSApplication.shared
 if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
     Shots.run(name: argv[i + 1], argv: argv)

@@ -5,7 +5,6 @@
 //! Not ported yet: the streamed (Realtime WebSocket) transcriber and live
 //! voice agents.
 
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -13,6 +12,7 @@ use fancy_regex::Regex;
 use serde_json::{Value, json};
 
 use crate::providers::{Http, ProviderConfig, ProviderError, b64, safe_error_text, split_spec};
+use crate::redact::redact;
 
 /// Loudness of 16-bit little-endian PCM in dBFS (-120 for silence).
 pub fn rms_dbfs(pcm: &[u8]) -> f64 {
@@ -130,6 +130,8 @@ impl EnergyVad {
     pub fn flush(&mut self) -> Vec<VadEvent> {
         if self.active && !self.buf.is_empty() {
             self.active = false;
+            self.voiced_samples = 0;
+            self.pre.clear();
             return vec![VadEvent { kind: "end", pcm: std::mem::take(&mut self.buf), t: self.t() }];
         }
         Vec::new()
@@ -173,7 +175,7 @@ pub fn gemini_stt_payload(pcm: &[u8], rate: u32) -> Value {
                 {"text": GEMINI_STT_PROMPT},
             ],
         }],
-        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 2048},
     })
 }
 
@@ -207,6 +209,12 @@ pub fn transcription_form(model: &str, wav: &[u8], boundary: &str) -> Vec<u8> {
     out.extend_from_slice(wav);
     out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     out
+}
+
+/// A reply that is not a JSON object is an error, never "no speech".
+fn stt_object(bytes: &[u8]) -> Result<Value, ProviderError> {
+    let v: Value = serde_json::from_slice(bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
+    if v.is_object() { Ok(v) } else { Err(ProviderError::new("STT bad JSON: not an object")) }
 }
 
 /// A speech-to-text backend.
@@ -282,10 +290,15 @@ impl Stt for OpenAiStt {
         let (status, bytes) = resp;
         if status >= 400 {
             let text = String::from_utf8_lossy(&bytes);
+            // Scrub before cutting, so a key is never left half-visible at the limit.
+            let text = redact(&text, &[]);
             return Err(ProviderError::new(format!("STT HTTP {status}: {}", crate::py::take(&text, 200))));
         }
-        let v: Value = serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
-        Ok(crate::py::strip(v.get("text").and_then(Value::as_str).unwrap_or("")).to_string())
+        match stt_object(&bytes)?.get("text") {
+            None | Some(Value::Null) => Ok(String::new()),
+            Some(Value::String(t)) => Ok(crate::py::strip(t).to_string()),
+            Some(_) => Err(ProviderError::new("STT bad JSON: \"text\" is not a string")),
+        }
     }
 }
 
@@ -322,7 +335,7 @@ impl Stt for GeminiStt {
         if status >= 400 {
             return Err(ProviderError::new(format!("STT HTTP {status}: {}", safe_error_text(&bytes, 200))));
         }
-        let v: Value = serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
+        let v = stt_object(&bytes)?;
         Ok(gemini_stt_text(&v))
     }
 }
@@ -392,13 +405,77 @@ pub const NO_WORDS: &[&str] = &[
     "no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao", "non", "attends", "nein",
     "nicht", "warte",
 ];
+/// After a yes word: takes it back or changes the request.
+pub const TAKES_BACK: &[&str] = &[
+    "nevermind",
+    "forget",
+    "abort",
+    "halt",
+    "hold",
+    "enough",
+    "cannot",
+    "cant",
+    "wont",
+    "nothing",
+    "wrong",
+    "but",
+    "instead",
+    "actually",
+    "rather",
+    "later",
+    "pare",
+    "para",
+    "espera",
+    "cancela",
+    "mas",
+    "pero",
+    "arrête",
+    "arrete",
+    "arrêtez",
+    "arretez",
+    "attendez",
+    "mais",
+    "pas",
+    "jamais",
+    "nunca",
+    "stopp",
+    "aber",
+];
+/// "go" and "do" are a yes alone or like this; "go back" is a request.
+pub const GO_DO: &[&str] = &["ahead", "for", "on", "it", "that", "this", "so", "do", "please", "now", "right"];
+/// `live/addressee.py` LEADING_WAKE: "Freefall, ..." or "OK Freefall, ...".
+static LEADING_WAKE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\W*(?:(?:hey|ok|okay|oi|olá|ola)\W+)?(?:free\s*-?\s*fall|freefall)\b[\s.,!?:;…-]*").unwrap()
+});
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w'’]+").unwrap());
+/// Words as Python's `\w` splits them: no combining marks or joiners.
+static PY_WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_'’]+").unwrap());
 
 /// A short answer that starts with yes (or the like) and holds no "no",
 /// "don't", "cancel", "wait"...: "Yes, go ahead" approves, "yeah no" not.
+///
+/// Both ways of splitting words must agree on yes: `\w` alone takes an
+/// invisible joiner or variation selector into the word, so "yes, no\u{fe0f}"
+/// would hold no "no" and approve.
+/// A leading "Freefall" or "OK Freefall" is the name, not the answer.
 pub fn is_yes(text: &str) -> bool {
-    let low = text.to_lowercase().replace('’', "'");
-    let words: Vec<String> = WORDS.find_iter(&low).filter_map(Result::ok).map(|m| m.as_str().to_string()).collect();
-    let set: BTreeSet<&str> = words.iter().map(String::as_str).collect();
-    !words.is_empty() && words.len() <= 6 && YES_WORDS.contains(&words[0].as_str()) && !NO_WORDS.iter().any(|n| set.contains(n))
+    let text = crate::py::strip(text);
+    let rest = match LEADING_WAKE.find(text) {
+        Ok(Some(m)) => crate::py::strip(&text[m.end()..]),
+        _ => text,
+    };
+    let low = if rest.is_empty() { text } else { rest }.to_lowercase();
+    // "não" may come as n, a, combining tilde, o; "don't" with any apostrophe.
+    let low: String = low.chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).collect();
+    let low = low.replace(['’', '‘', 'ʼ', '´', '`', '＇'], "'");
+    [&WORDS, &PY_WORDS].into_iter().all(|re| {
+        let words: Vec<&str> = re.find_iter(&low).filter_map(Result::ok).map(|m| m.as_str()).collect();
+        if words.is_empty() || words.len() > 6 || !YES_WORDS.contains(&words[0]) {
+            return false;
+        }
+        if matches!(words[0], "go" | "do") && words.len() > 1 && !GO_DO.contains(&words[1]) && words[1] != "freefall" {
+            return false;
+        }
+        !words.iter().any(|w| NO_WORDS.contains(w) || TAKES_BACK.contains(w) || w.ends_with("n't"))
+    })
 }

@@ -81,6 +81,37 @@ fn parse_line_matches_python() {
     report("parse_line", cases("parse").len(), bad);
 }
 
+/// Python's `\s` includes U+001C-001F, and its `\b` ends a word at a combining
+/// mark but not at a superscript or fraction. Rust's differ on both.
+/// `(line, verb or rejection)` as Python answers; `""` means prose.
+#[test]
+fn word_edges_and_separators_match_python() {
+    let t = table();
+    let els = "press needs #N (an element id from the table)";
+    let options = "press #N takes no options; use coordinates for right or multiple clicks";
+    for (line, want) in [
+        ("click 1\u{1c}2", "click"),
+        ("circle 10\u{1f}10\u{1d}5", "circle"),
+        ("point 10\u{1e}20 \"x\"", "point_at"),
+        ("1.\u{1c}click 1 2", "click"),
+        ("click(1, 2)\u{1c};", "click"),
+        ("type\u{b2}\"hello\"", ""),
+        ("scroll\u{bd} 10 10", ""),
+        ("ink circle\u{bd}10 10 5", "ink needs circle, arrow, highlight or clear"),
+        ("wait\u{301} 10", "wait needs MS"),
+        ("press #1\u{b2}", els),
+        ("press #1\u{fe0f}\u{20e3}", options),
+        ("press #1\u{e9}", els),
+    ] {
+        let got = match commands::parse_line_for(line, Some(800), Some(600), 0, Some(&t), Platform::MacOs) {
+            None => String::new(),
+            Some(Parsed::Command(c)) => c.verb,
+            Some(Parsed::Rejected(r)) => r.reason,
+        };
+        assert_eq!(got, want, "{line:?}");
+    }
+}
+
 #[test]
 fn line_parser_streams_match_python() {
     let t = table();
@@ -377,4 +408,14 @@ fn full_access_own_files_match_python() {
         }
     }
     report("own files", paths.len() + lines.len() + gate.len(), bad);
+}
+
+/// Not in the fixture: GitHub's push protection refuses a file that holds this shape.
+#[test]
+fn a_stripe_key_is_redacted() {
+    for prefix in ["sk_", "rk_"] {
+        let key = format!("{prefix}live_{}", "z".repeat(24));
+        let shown = redact::redact(&format!("key {key} end"), &[]);
+        assert!(!shown.contains(&key) && shown.starts_with("key ") && shown.ends_with(" end"), "{shown}");
+    }
 }

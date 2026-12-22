@@ -15,7 +15,7 @@ def keys_down(backend):
 
 
 def test_prompt_launches_apps_with_open_not_spotlight():
-    text = prompt._MAC_PROMPT
+    text = prompt._platform_prompt(windows=False)
     assert 'open "App Name"' in text
     assert "cmd+space opens Spotlight" not in text and "cmd+tab switches apps" not in text
 

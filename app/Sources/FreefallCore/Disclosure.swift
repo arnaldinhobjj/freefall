@@ -11,7 +11,7 @@ public enum Disclosure {
         case "openrouter": return "OpenRouter"
         case "openai", "openai-realtime", "realtime": return "OpenAI"
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
-        case "anthropic": return "Anthropic"
+        case "anthropic", "claude-code": return "Anthropic"  // Claude plan: through the Claude Code CLI
         case "gemini", "gemini-live", "gemini-computer-use": return "Google"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         default: return nil
@@ -54,15 +54,44 @@ public enum Disclosure {
     /// (push-to-talk speech-to-text and the safety check).
     /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
+    /// `geminiKey`: a Google key the brain inherits. A cloud Live model then
+    /// also asks Google to find things on the screen (the `grounder` setting).
+    /// `speechBaseURL`: the brain's `openai-compatible` server, which hears
+    /// push to talk when the model is Local and there is no OpenAI key.
+    /// `ownBrain`: false when the app connects to a brain it did not start.
+    /// That one picks its own models, so it is named itself (`externalBrain`).
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil) -> [String] {
+                                  localBaseURL: String? = nil, geminiKey: Bool = false, speechBaseURL: String? = nil,
+                                  ownBrain: Bool = true, brainURL: String? = nil) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
-        if let live = liveProvider, let vendor = live.split(separator: ":").first { add(company(vendor: String(vendor))) }
+        if BrainLaunch.provider(named: provider).vendor == "ollama" {
+            add(localServer(baseURL: localBaseURL))
+            if !openAIKey { add(localServer(baseURL: speechBaseURL, kind: "speech")) }
+        }
+        if let live = liveProvider, let vendor = live.split(separator: ":").first, let name = company(vendor: String(vendor)) {
+            add(name)
+            if geminiKey { add("Google") }
+        }
         if openAIKey { add("OpenAI") }
+        if !ownBrain { add(externalBrain(url: brainURL)) }
         return out
+    }
+
+    /// A brain the app did not start: where it is, and that its own setup
+    /// decides which models see the data.
+    public static func externalBrain(url: String?) -> String {
+        let raw = url?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let host = URL(string: raw)?.host, !host.isEmpty, !isLoopback(host: host) else {
+            return "the models set up in the brain you started yourself"
+        }
+        return "the brain at \(host) and the models set up there"
+    }
+
+    /// True when the environment the brain inherits holds one of these keys.
+    public static func hasKey(_ names: [String], env: [String: String]) -> Bool {
+        names.contains { !(env[$0] ?? "").isEmpty }
     }
 
     /// True for localhost and loopback addresses (127.0.0.0/8, ::1), the same
@@ -76,17 +105,24 @@ public enum Disclosure {
 
     /// The Local model's server when it is not on this Mac ("the Ollama
     /// server at gpu-box.lan"); nil for the default or a loopback address.
-    public static func localServer(baseURL: String?) -> String? {
+    public static func localServer(baseURL: String?, kind: String = "Ollama") -> String? {
         guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the Ollama server at \(raw)" }
-        return isLoopback(host: host) ? nil : "the Ollama server at \(host)"
+        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the \(kind) server at \(raw)" }
+        return isLoopback(host: host) ? nil : "the \(kind) server at \(host)"
     }
 
     /// The Ollama base URL the brain the app starts will use: the
     /// FREEFALL_OLLAMA_BASE_URL variable, else `ollama` under
     /// `[base_urls]` (or `base_urls.ollama`) in the brain's config file.
     public static func ollamaBaseURL(env: [String: String], configText: String?) -> String? {
-        if let v = env["FREEFALL_OLLAMA_BASE_URL"], !v.isEmpty { return v }
+        baseURL(vendor: "ollama", env: env, configText: configText)
+    }
+
+    /// The same for any vendor in `[base_urls]`, also written as an inline
+    /// table (`base_urls = { ollama = "https://..." }`).
+    public static func baseURL(vendor: String, env: [String: String], configText: String?) -> String? {
+        let name = "FREEFALL_\(vendor.uppercased().replacingOccurrences(of: "-", with: "_"))_BASE_URL"
+        if let v = env[name], !v.isEmpty { return v }
         guard let text = configText else { return nil }
         var section = ""
         for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -97,7 +133,15 @@ public enum Disclosure {
             let key = t[..<eq].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
             let value = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            if (section == "base_urls" && key == "ollama") || (section.isEmpty && key == "base_urls.ollama") { return value }
+            if (section == "base_urls" && key == vendor) || (section.isEmpty && key == "base_urls.\(vendor)") { return value }
+            if section.isEmpty, key == "base_urls", value.hasPrefix("{") {
+                for pair in value.trimmingCharacters(in: CharacterSet(charactersIn: "{} ")).split(separator: ",") {
+                    let kv = pair.split(separator: "=", maxSplits: 1).map {
+                        $0.trimmingCharacters(in: CharacterSet(charactersIn: " \t\"'"))
+                    }
+                    if kv.count == 2, kv[0] == vendor { return kv[1] }
+                }
+            }
         }
         return nil
     }

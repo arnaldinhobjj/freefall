@@ -8,7 +8,10 @@
 use std::collections::BTreeSet;
 use std::sync::{LazyLock, Mutex};
 
-use fancy_regex::Regex;
+use fancy_regex::{Regex, RegexBuilder};
+
+use crate::decide::word_view;
+use crate::py::repr;
 
 pub const MARK: &str = "[redacted]";
 
@@ -32,19 +35,30 @@ pub const MIN_SECRET_LEN: usize = 8;
 const AUTH_SCHEMES: &str =
     r"(?:Token|ApiKey|API-Key|OAuth|Digest|Negotiate|Hawk|Mutual|HOBA|MAC|HMAC|AWS4-HMAC-SHA256|SCRAM-SHA-[0-9]+)";
 
+const WORD: &str = r"(?:[A-Z]?[a-z]+|[A-Z]+)";
+
 static EXTRA_ENVS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
 static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     let m = MARK;
-    let p = |s: &str| Regex::new(s).expect("valid pattern");
+    // Python's `re` has no backtracking limit; the default one is reached by
+    // about a megabyte of ordinary text.
+    let p = |s: &str| RegexBuilder::new(s).backtrack_limit(usize::MAX).build().expect("valid pattern");
     vec![
         // Authorization: Bearer <token>, Basic <token>
-        (p(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"), format!("${{1}} {m}")),
+        (p(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=\-]{6,}"), format!("${{1}} {m}")),
+        (p(r#"(?i)(authorization["']?\s*[:=]\s*["']?Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#), format!("${{1}} {m}")),
+        // Elsewhere "basic settings" is plain words: only what is not made of
+        // ordinary words counts as a credential.
+        (
+            p(&format!(r"\b((?i:Basic))\s+(?!{WORD}(?:[./\-]+{WORD})*[./\-]*(?![A-Za-z0-9._~+/=\-]))[A-Za-z0-9._~+/=\-]{{6,}}")),
+            format!("${{1}} {m}"),
+        ),
         // Authorization: <scheme> <token>: scrub the token, keep the scheme word.
-        (p(&format!(r#"(?i)(authorization"?\s*[:=]\s*"?{AUTH_SCHEMES}\s+)[^\s"',;&}}]{{6,}}"#)), format!("${{1}}{m}")),
+        (p(&format!(r#"(?i)(authorization["']?\s*[:=]\s*["']?{AUTH_SCHEMES}\s+)[^\s"',;&}}]{{6,}}"#)), format!("${{1}}{m}")),
         // Authorization: a scheme not listed above: nothing of the value survives.
         (
-            p(&format!(r#"(?i)(authorization"?\s*[:=]\s*"?)(?!\s*(?:(?:Bearer|Basic)|{AUTH_SCHEMES})\b)[^\r\n"']+"#)),
+            p(&format!(r#"(?i)(authorization["']?\s*[:=]\s*["']?)(?![\s"']*(?:(?:Bearer|Basic)|{AUTH_SCHEMES})\b)[^\r\n"']+"#)),
             format!("${{1}}{m}"),
         ),
         // ?key=... &api_key=... &access_token=...
@@ -52,7 +66,7 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         // api-key: ..., x-api-key=..., "api_key": "...", Authorization: <raw token>
         (
             p(&format!(
-                r#"(?i)((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)"?\s*[:=]\s*"?)(?!Bearer\b|Basic\b|{AUTH_SCHEMES}\b)[^\s"',;&}}]{{6,}}"#
+                r#"(?i)((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)["']?\s*[:=]\s*["']?)(?!Bearer\b|Basic\b|{AUTH_SCHEMES}\b)[^\s"',;&}}]{{6,}}"#
             )),
             format!("${{1}}{m}"),
         ),
@@ -98,17 +112,41 @@ fn by_length_desc(values: BTreeSet<String>) -> Vec<String> {
     v
 }
 
-/// Values of every key env var set in `env`, longest first.
+/// Values of every key env var set in `env`, longest first. White space around
+/// a key is dropped, and one inside it also counts as an error text may escape
+/// it (`key\n` for a line break).
 pub fn configured_secrets_in(env: &[(String, String)]) -> Vec<String> {
     let names = secret_env_names(env);
-    let values: BTreeSet<String> =
-        env.iter().filter(|(k, v)| names.contains(k) && v.chars().count() >= MIN_SECRET_LEN).map(|(_, v)| v.clone()).collect();
+    let mut values: BTreeSet<String> =
+        env.iter().filter(|(k, _)| names.contains(k)).map(|(_, v)| crate::py::strip(v).to_string()).collect();
+    let escaped: Vec<String> = values.iter().map(|v| repr(v)).map(|r| r[1..r.len() - 1].to_string()).collect();
+    values.extend(escaped);
+    values.retain(|v| v.chars().count() >= MIN_SECRET_LEN);
     by_length_desc(values)
 }
 
 /// Values of every key env var that is set in this process, longest first.
 pub fn configured_secrets() -> Vec<String> {
-    configured_secrets_in(&std::env::vars().collect::<Vec<_>>())
+    // Not `vars()`: it panics when any variable is not valid Unicode.
+    let env = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()));
+    configured_secrets_in(&env.collect::<Vec<_>>())
+}
+
+/// Python's `pattern.sub(repl, text)`. If the regex engine gives up, the
+/// text it did not get to is scrubbed as a whole.
+fn sub(pattern: &Regex, repl: &str, text: &str) -> String {
+    let view = word_view(text); // same byte offsets as `text`
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for m in pattern.captures_iter(view.as_ref()) {
+        let Ok(m) = m else { return out + MARK };
+        let all = m.get(0).expect("group 0 is the match");
+        out += &text[done..all.start()];
+        let kept = m.get(1).map_or("", |g| &text[g.start()..g.end()]);
+        out += &repl.replace("${1}", kept);
+        done = all.end();
+    }
+    out + &text[done..]
 }
 
 /// `text` with the process's key values, `extra` values and token shapes scrubbed.
@@ -132,7 +170,7 @@ pub fn redact_with(text: &str, secrets: &[String], extra: &[&str]) -> String {
         }
     }
     for (pattern, repl) in PATTERNS.iter() {
-        out = pattern.replace_all(&out, repl.as_str()).into_owned();
+        out = sub(pattern, repl, &out);
     }
     out
 }

@@ -36,11 +36,32 @@ SYSTEM = (
     "Reply with exactly one word: yes or no. When unsure, answer no.\n"
     "yes only when the speaker gives the computer a direct instruction (an imperative such as "
     "\"open Safari\", \"scroll down\", \"search for flights to Lisbon\"), asks Freefall something "
-    "about the screen, answers a question Freefall just asked, or names Freefall.\n"
+    "about the screen or about what it just did, answers a question Freefall just asked, names Freefall, or checks "
+    "whether the assistant itself is there or what it can do (\"can you hear me?\", \"are you listening?\", "
+    "\"what can you do?\"), unless what was heard before shows a call or a chat with a person. "
+    "When Freefall finished a request moments ago, a question or a change about that same thing is for Freefall, "
+    "even without its name.\n"
     "no for everything else: talking to another person, a call, a question to someone in the room, "
     "reading aloud, thinking aloud, describing what they are doing, comments about Freefall, "
     "background speech (TV, video, music), or a sentence that is not a request."
 )
+
+
+ROUTE_SYSTEM = (
+    "A microphone near a computer is always on. An assistant called Freefall is working on a task for the user on "
+    "that computer. You sort each sentence the microphone picks up. Reply with exactly one word:\n"
+    "change: it corrects, adds to, calls off one step of, answers a question about, or gives the next step, choice or go-ahead for the task "
+    "(\"the blue one\", \"make it 45 minutes\", \"no, don't send it, cancel\", \"can you invite Sam too?\", \"go ahead and send it\", or, in a game "
+    "Freefall is playing, \"left, up\").\n"
+    "question: it asks Freefall about the task or what is on the screen, and changes nothing "
+    "(\"is that under budget?\", \"how many are left?\").\n"
+    "stop: it tells Freefall to end the whole task, not only one step (such as a message, a call or a dialog) (\"okay, that's enough\", \"leave it there\").\n"
+    "no: anything else: people talking to each other or on a call, plans and remarks about their own work "
+    "(\"let's look at the numbers later\", \"we should call her\"), thinking or reading aloud, TV, music. "
+    "Words like \"we\", \"let's\" or \"I just noticed\" about something that is not the task mean no.\n"
+    "When unsure, answer no."
+)
+ROUTES = ("change", "question", "stop", "no")
 
 
 @dataclass
@@ -87,8 +108,12 @@ def rule(text: str) -> Verdict | None:
     return None
 
 
-def prompt(text: str, *, last_said: str = "", busy: bool = False, recent: list[str] | None = None) -> str:
+def prompt(text: str, *, last_said: str = "", busy: bool = False, recent: list[str] | None = None,
+           just_did: tuple[str, str] | None = None) -> str:
+    """just_did: the request Freefall finished moments ago, and its result."""
     parts = []
+    if just_did:
+        parts.append(f"Freefall just finished this request: {just_did[0][:200]!r}\nResult: {just_did[1][:200]!r}")
     if recent:
         parts.append("Earlier, the microphone heard:\n" + "\n".join(f"- {r[:160]}" for r in recent[-3:]))
     if last_said:
@@ -102,6 +127,12 @@ def parse(reply: str) -> bool | None:
     reply = re.sub(r"<think>.*?(</think>|$)", "", reply, flags=re.S | re.I)
     m = re.search(r"\b(yes|no)\b", reply.lower())
     return None if m is None else m.group(1) == "yes"
+
+
+def parse_route(reply: str) -> str | None:
+    reply = re.sub(r"<think>.*?(</think>|$)", "", reply, flags=re.S | re.I)
+    m = re.search(r"\b(" + "|".join(ROUTES) + r")\b", reply.lower())
+    return None if m is None else m.group(1)
 
 
 class Addressee:
@@ -125,8 +156,39 @@ class Addressee:
         except Exception:
             pass
 
+    async def route(self, text: str, *, task: str, last_said: str = "",
+                    recent: list[str] | None = None) -> tuple[str, Verdict]:
+        """While a task runs, a sentence without the name: one of ROUTES. No
+        judge, an error or an unclear reply is "no"."""
+        import time
+
+        ws = [w for w in words(text) if w]
+        if self.provider is None or not ws or all(w in FILLERS for w in ws):
+            return "no", Verdict(False, "filler" if self.provider is not None else "no-model")
+        parts = [f"The task: {task[:300]!r}"]
+        if recent:
+            parts.append("Earlier, the microphone heard:\n" + "\n".join(f"- {r[:160]}" for r in recent[-3:]))
+        if last_said:
+            parts.append(f"Freefall last said: {last_said[:200]!r}")
+        parts.append(f"Just heard: {text[:400]!r}\nAnswer change, question, stop or no.")
+        t0 = time.perf_counter()
+        out = ""
+        try:
+            async with asyncio.timeout(self.timeout):
+                async for chunk in self.provider.stream(
+                        [Message("system", ROUTE_SYSTEM), Message("user", "\n\n".join(parts))], max_tokens=8):
+                    out += chunk
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            out = ""
+        kind = parse_route(out)
+        why = "model" if kind else "model-error"
+        self.stats[why] += 1
+        return kind or "no", Verdict(kind not in (None, "no"), why, (time.perf_counter() - t0) * 1000)
+
     async def judge(self, text: str, *, last_said: str = "", busy: bool = False,
-                    recent: list[str] | None = None) -> Verdict:
+                    recent: list[str] | None = None, just_did: tuple[str, str] | None = None) -> Verdict:
         import time
 
         v = rule(text)
@@ -136,7 +198,8 @@ class Addressee:
             self.stats[v.why] += 1
             return v
         t0 = time.perf_counter()
-        msgs = [Message("system", SYSTEM), Message("user", prompt(text, last_said=last_said, busy=busy, recent=recent))]
+        msgs = [Message("system", SYSTEM),
+                Message("user", prompt(text, last_said=last_said, busy=busy, recent=recent, just_did=just_did))]
         out = ""
         try:
             async with asyncio.timeout(self.timeout):

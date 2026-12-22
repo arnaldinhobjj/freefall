@@ -20,6 +20,8 @@ One command per line; a line is executed as soon as its newline arrives.
     circle #N | highlight #N                         (ink around element N)
     callout X Y "text" [small|medium|large] [above|below|left|right] [COLOUR]
     callout #N "text" [...]                          (a floating text box)
+    draw X1 Y1 X2 Y2 [X3 Y3 ...] [COLOUR]            (a freehand stroke)
+    panel "Title" "text" [left|right] [COLOUR]       (a card at the screen's side)
 
 Coordinates are screenshot pixels. Element lines are valid only when the
 parser has the element table the model was shown (`elements=`); the id must
@@ -31,10 +33,11 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-from .act.keys import MODIFIERS, normalize_key, parse_combo
+from .act.keys import MODIFIERS, normalize_key, parse_combo, wire_combo
 
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
 # A floating text box on the overlay. The brain draws it (ink.draw), so the
@@ -46,9 +49,16 @@ CALLOUT_COLORS = {
     "purple": "#8e4ec6", "yellow": "#f5c518",
 }
 MAX_CALLOUT_CHARS = 160
+# A freehand stroke through these points, and a card at the side of the
+# screen. The brain draws both, like a callout.
+MAX_DRAW_POINTS = 60
+PANEL_SIDES = ("left", "right")
+MAX_PANEL_TITLE = 60
+MAX_PANEL_CHARS = 600
 VERBS = {
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
     "wait", "inspect", "say", "done", "task", "note", "point", "focus", "open", "ink", "callout",
+    "draw", "panel",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
@@ -64,11 +74,11 @@ MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open"
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
 # (el_point) and ink only draw on the client's overlay.
-SHOW_VERBS = {"point_at", "el_point", "callout"} | INK_VERBS
+SHOW_VERBS = {"point_at", "el_point", "callout", "draw", "panel"} | INK_VERBS
 # Element-id lines the client resolves in its table (acting or not).
 ELEMENT_REF_VERBS = ELEMENT_VERBS | {"el_point"}
 # Lines with screenshot coordinates (grid conversion, stale checks).
-COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "callout"}
+COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "callout", "draw"}
 # Everything Guide mode lets through. Anything else (including `open`) is
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
@@ -155,7 +165,9 @@ class Rejected:
 
 Parsed = Command | Rejected
 
-_PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
+_PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+)?(`*)")
+# `press cmd+`` names the backtick key: that backtick is not markdown.
+_BACKTICK_KEY = re.compile(r"^(?:press|key|hotkey|keypress)\s+(?:[^`]*\+\s*)?`$", re.I)
 _NUM = r"-?\d+(?:\.\d+)?"
 _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
 
@@ -198,10 +210,20 @@ def _unterminated_quote(text: str) -> bool:
     return True
 
 
+def _lone_surrogate(text: str) -> bool:
+    """A lone surrogate cannot be sent as UTF-8 (Rust and Swift strings cannot
+    even hold one)."""
+    return any("\ud800" <= c <= "\udfff" for c in text)
+
+
 def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
-    s = _PREFIX.sub("", s, count=1)
-    s = s.rstrip("`").strip()
+    m = _PREFIX.match(s)
+    ticks = len(m.group(1)) if m else 0
+    s = s[m.end():] if m else s
+    if ticks:  # take off only the closing backticks that match the opening ones
+        s = s[: len(s) - min(ticks, len(s) - len(s.rstrip("`")))]
+    s = (s if _BACKTICK_KEY.match(s) else s.rstrip("`")).strip()
     # click(10, 20) / click 10,20 -> click 10 20
     s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
     return s
@@ -269,11 +291,15 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
             tail = tail[1:].strip()
         if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
             return bad('type #N needs quoted text: type #N "text"')
+        if _unterminated_quote(tail):
+            return bad("unterminated quoted string")
         text = _unquote(tail)
         if not text:
             return bad("type needs text")
         if len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
+        if _lone_surrogate(text):
+            return bad("text is not valid Unicode")
         kind = "el_type"
     if elements is None:
         return bad("no element table this turn; use coordinates")
@@ -294,8 +320,8 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
-def _callout_options(tail: str) -> tuple[str, dict[str, str]] | None:
-    """The quoted text and the options after it, or None when malformed."""
+def _quoted_head(tail: str) -> tuple[str, str] | None:
+    """The quoted text `tail` starts with and what follows it, or None."""
     t = tail.strip()
     if not t or t[0] not in "\"'":
         return None
@@ -311,18 +337,29 @@ def _callout_options(tail: str) -> tuple[str, dict[str, str]] | None:
         i += 1
     if i >= len(t):
         return None
-    text = _unquote(t[: i + 1])
+    return _unquote(t[: i + 1]), t[i + 1:]
+
+
+def _color(word: str) -> str | None:
+    """A colour name or #rrggbb (lowercase) as #rrggbb."""
+    return CALLOUT_COLORS.get(word) or (word if re.fullmatch(r"#[0-9a-f]{6}", word) else None)
+
+
+def _callout_options(tail: str) -> tuple[str, dict[str, str]] | None:
+    """The quoted text and the options after it, or None when malformed."""
+    head = _quoted_head(tail)
+    if head is None:
+        return None
+    text, after = head
     opts = {"size": "medium", "side": "below", "color": CALLOUT_COLORS["blue"]}
-    for word in t[i + 1:].replace(",", " ").split():
+    for word in after.replace(",", " ").split():
         w = word.lower()
         if w in CALLOUT_SIZES:
             opts["size"] = w
         elif w in CALLOUT_SIDES:
             opts["side"] = w
-        elif w in CALLOUT_COLORS:
-            opts["color"] = CALLOUT_COLORS[w]
-        elif re.fullmatch(r"#[0-9a-f]{6}", w):
-            opts["color"] = w
+        elif color := _color(w):
+            opts["color"] = color
         else:
             return None
     return text, opts
@@ -356,6 +393,59 @@ def _callout_line(verb_word: str, rest: str, raw: str, index: int, in_bounds) ->
     if not (text.strip() and len(text) <= MAX_CALLOUT_CHARS and text.isprintable()):
         return bad(f"callout text must be 1-{MAX_CALLOUT_CHARS} printable chars")
     return _callout_command(xy[0], xy[1], text, opts, raw, index)
+
+
+def _draw_line(rest: str, raw: str, index: int, in_bounds) -> Parsed | None:
+    """`draw X1 Y1 X2 Y2 [X3 Y3 ...] [colour]`. "Draw a circle" is prose."""
+
+    def bad(reason: str) -> Rejected:
+        return Rejected(raw=raw, reason=reason, index=index)
+
+    tokens = [t for t in re.split(r"[\s,]+", rest) if t]
+    if not tokens or not re.match(_NUM, tokens[0]):
+        return None
+    color = _color(tokens[-1].lower())
+    if color:
+        tokens.pop()
+    v = _nums(tokens, len(tokens))
+    if v is None or len(v) % 2 or not 2 <= len(v) // 2 <= MAX_DRAW_POINTS:
+        return bad(f"draw needs 2 to {MAX_DRAW_POINTS} points: draw X1 Y1 X2 Y2 ... [colour]")
+    points = [[v[i], v[i + 1]] for i in range(0, len(v), 2)]
+    if not all(in_bounds(x, y) for x, y in points):
+        return bad("draw point outside screenshot")
+    if all(p == points[0] for p in points):
+        return bad("draw needs two different points")
+    args = {"x": points[0][0], "y": points[0][1], "points": points, "color": color or CALLOUT_COLORS["blue"]}
+    return Command("draw", args, raw, index)
+
+
+def _panel_line(rest: str, raw: str, index: int) -> Parsed | None:
+    """`panel "Title" "text" [left|right] [colour]`; \\n in the text starts a new line."""
+
+    def bad(reason: str) -> Rejected:
+        return Rejected(raw=raw, reason=reason, index=index)
+
+    if not rest or rest[0] not in "\"'":
+        return None
+    title = _quoted_head(rest)
+    body = _quoted_head(title[1]) if title else None
+    if title is None or body is None:
+        return bad('panel needs a title and a text: panel "Title" "text" [left|right] [colour]')
+    side, color = "right", CALLOUT_COLORS["blue"]
+    for word in body[1].replace(",", " ").split():
+        w = word.lower()
+        if w in PANEL_SIDES:
+            side = w
+        elif c := _color(w):
+            color = c
+        else:
+            return bad("panel takes left or right and a colour (blue, green, orange, red, purple, yellow or #rrggbb)")
+    if not (title[0].strip() and len(title[0]) <= MAX_PANEL_TITLE and title[0].isprintable()):
+        return bad(f"panel title must be 1-{MAX_PANEL_TITLE} printable chars")
+    text = body[0]
+    if not (text.strip() and len(text) <= MAX_PANEL_CHARS and text.replace("\n", "").isprintable()):
+        return bad(f"panel text must be 1-{MAX_PANEL_CHARS} printable chars")
+    return Command("panel", {"title": title[0], "text": text, "side": side, "color": color}, raw, index)
 
 
 def _element_ink(verb: str, rest: str, raw: str, index: int, elements) -> Parsed:
@@ -479,6 +569,12 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
     if verb == "callout":
         return _callout_line(m.group(1), rest, raw, index, in_bounds)
 
+    if verb == "draw":
+        return _draw_line(rest, raw, index, in_bounds)
+
+    if verb == "panel":
+        return _panel_line(rest, raw, index)
+
     if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
         return _element_line(verb, verb_raw, m.group(1), rest, raw, index, elements)
 
@@ -511,9 +607,7 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
-        if any("\ud800" <= c <= "\udfff" for c in text):
-            # A lone surrogate cannot be sent as UTF-8 (Rust and Swift
-            # strings cannot even hold one).
+        if _lone_surrogate(text):
             return bad("text is not valid Unicode")
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
@@ -576,11 +670,26 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
     if verb == "press":
-        if not tokens:
+        if not tokens and rest != ",":
             return bad("press needs KEY[+KEY]")
-        combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
+        combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0] if tokens else rest)
         if combo is None:
             return bad(f"unknown key in {rest!r}")
+        if "+" not in rest and len(tokens) > 1:
+            # "press enter key", "press down arrow", "press enter (submit)" name
+            # one key; "press cmd c" does not. "Press Enter to submit" is prose.
+            extra = [t.lower() for t in tokens[1:]]
+            names_key = all(t in {"key", "arrow", "bar"} for t in extra) or extra[0].startswith(("(", "#", "//"))
+            prose = m.group(1)[0].isupper() and not names_key
+            if normalize_key(extra[0]) is not None or (combo[0] in MODIFIERS and extra != ["key"] and not prose):
+                return bad("press takes one key or combination: press KEY+KEY")
+            if prose:
+                return None
+            return Command("press", {"keys": combo}, f"press {tokens[0]}", index, source=raw)
+        if sys.platform != "win32" and (rest == "," or rest.endswith("`")):
+            # The Mac app's parser drops a trailing backtick and a lone comma:
+            # send the key by name.
+            return Command("press", {"keys": combo}, f"press {wire_combo(combo)}", index, source=raw)
         return Command("press", {"keys": combo}, raw, index)
 
     if verb in {"hold", "release"}:
@@ -645,6 +754,8 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             text = _unquote(tail)
             if not text:
                 return bad("task add needs text")
+            if _lone_surrogate(text):
+                return bad("text is not valid Unicode")
             return Command("task", {"op": "add", "text": text}, raw, index)
         if sub in {"activate", "done"}:
             tid = tail.strip().strip('"')
@@ -701,6 +812,8 @@ def format_command(cmd: Command) -> str:
         return f"arrow {a['x1']} {a['y1']} {a['x2']} {a['y2']}"
     if cmd.verb == "callout":
         return f"callout {a['x']} {a['y']} {quote(a['text'])} {a['size']} {a['side']} {a['color']}"
+    if cmd.verb == "draw":
+        return "draw " + " ".join(f"{x} {y}" for x, y in a["points"]) + f" {a['color']}"
     return cmd.raw
 
 
@@ -718,6 +831,8 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Command:
     for kx, ky in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
         if kx in a:
             a[kx], a[ky] = grid_to_px(a[kx], width), grid_to_px(a[ky], height)
+    if cmd.verb == "draw":
+        a["points"] = [[grid_to_px(x, width), grid_to_px(y, height)] for x, y in a["points"]]
     if cmd.verb in {"inspect", "highlight"}:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
     if cmd.verb == "circle":

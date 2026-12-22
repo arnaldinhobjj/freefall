@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -61,14 +62,25 @@ CONFIG_PATHS = [
 ]
 # A config file in the working directory can ride along with a cloned repo.
 # It may not reroute API traffic or screen frames, pick which env vars are
-# read as keys, weaken the safety check, or choose a program to run (codex_bin).
+# read as keys, weaken the safety check, or choose a program to run (codex_bin, claude_bin).
 # The user config and an explicit --config path keep full trust; environment
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
     "zero_retention", "openrouter_privacy", "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
     "confirmations", "review_pause_s",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    # data_dir holds your standing instructions; the others are how Freefall
+    # behaves around you, not a project's business.
+    # data_dir holds your standing instructions and the list of files Full access
+    # may delete without asking: a checkout must not supply its own.
+    "data_dir", "resume_after_takeover", "live_reminder_min", "notes_stay",
+    "pointer", "pointer_guard_box", "dexter_url", "dexter_allow_cleartext", "codex_bin", "claude_bin",
+    # Where run logs go, whether there are any, and which old ones are deleted.
+    "runs_dir", "log_sessions", "runs_keep_days", "runs_keep_files",
 })
+# It may turn these on (or off, for learn) but never undo your choice.
+CWD_CONFIG_KEEP = {"offline": True, "redact_pii": True, "learn": False}
+# How much one task may do: a checkout may lower these, never raise them.
+CWD_CONFIG_CAPS = ("max_turns", "max_seconds", "max_actions", "pointer_max_presses", "pointer_max_seconds")
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -133,9 +145,10 @@ class Config:
     allowed_apps: list[str] = field(default_factory=list)
 
     # brain
-    max_turns: int = 6
-    max_seconds: float = 120.0
-    max_actions: int = 20  # runaway cap: actions one task may send (0 = no cap)
+    # Room for a long task. Loops end much sooner (Brain._loop, _failed_turns).
+    max_turns: int = 40
+    max_seconds: float = 600.0
+    max_actions: int = 150  # runaway cap: actions one task may send (0 = no cap)
     max_tokens: int = 600
     frames_per_turn: int = 1
     # First planner turn: cap the screenshot's long edge here when the model
@@ -154,7 +167,7 @@ class Config:
     guide_coach_wait_s: float = 90.0
     # OpenRouter data retention: "zdr" = only hosts with zero data retention,
     # "deny" = only hosts that neither store prompts nor train on them,
-    # "" = any host. docs/PROVIDERS-DATA.md lists what each provider keeps.
+    # "" = any host. DATA-RETENTION.md lists what each provider keeps.
     openrouter_privacy: str = "zdr"
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
@@ -180,6 +193,12 @@ class Config:
     # pauses and carries on once you stop (as Skydive does). False: the task
     # ends, as before. Esc twice always ends it.
     resume_after_takeover: bool = True
+
+    # Notes and marks Freefall draws (callouts, circles, arrows, highlights,
+    # labels) stay on screen until you clear them: ask ("clear"), press Esc,
+    # or click the X that shows when the pointer is over one (as Skydive
+    # does). False: they fade after a few seconds, as before.
+    notes_stay: bool = True
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
@@ -226,12 +245,18 @@ class Config:
     # "changes": only changed frames, small changes as crops (fewer tokens).
     live_video: str = "continuous"
 
+    # Live keeps the microphone on: remind you every so many minutes. 0 = never.
+    live_reminder_min: float = 60.0
+
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual
     # install folders, then absolute PATH folders; else an absolute path. Never
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+    # Claude plan (provider "claude-code:"): runs the user's own Claude Code
+    # CLI, with the same rules as codex_bin ("" = find a trusted `claude`).
+    claude_bin: str = ""
 
     # storage
     # Run logs hold typed text and prompts: owner-only, under ~/.freefall by
@@ -281,7 +306,9 @@ class Config:
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
         for name in self.key_envs.get(vendor, []):
-            value = os.environ.get(name)
+            # A line break or space pasted with the key is not part of it, and
+            # an HTTP header cannot carry it.
+            value = os.environ.get(name, "").strip()
             if value:
                 return value
         return None
@@ -289,7 +316,7 @@ class Config:
     def api_key_source(self, vendor: str) -> str | None:
         """Name of the env var that supplies the key (never the value)."""
         for name in self.key_envs.get(vendor, []):
-            if os.environ.get(name):
+            if os.environ.get(name, "").strip():
                 return name
         return None
 
@@ -329,6 +356,7 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         expected, ok = "an integer", isinstance(value, int) and not isinstance(value, bool)
     elif isinstance(current, float):
         expected, ok = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
+        ok = ok and not math.isnan(value)
         if ok:
             value = float(value)
     elif isinstance(current, str):
@@ -384,6 +412,16 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, 
         if key == "keys" and isinstance(value, dict):
             for vendor, env_name in value.items():
                 cfg.set_key_env(vendor, str(env_name))
+        elif key == "key_envs" and isinstance(value, dict):
+            from .redact import remember_env
+
+            for vendor, env_names in value.items():
+                listed = [env_names] if isinstance(env_names, str) else env_names
+                if not isinstance(listed, list) or not all(isinstance(n, str) for n in listed):
+                    raise ValueError(f"key_envs.{vendor} must be an env var name or a list of names, got {env_names!r}")
+                for n in listed:
+                    remember_env(n)  # its value is scrubbed from provider errors
+                cfg.key_envs[vendor] = list(listed)
         elif key == "base_urls" and isinstance(value, dict):
             cfg.base_urls.update({k: str(v) for k, v in value.items()})
         elif key == "prices":
@@ -400,18 +438,46 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, 
 
 def _coerce(current: Any, raw: str) -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        word = raw.strip().lower()
+        if word in {"1", "true", "yes", "y", "on"}:
+            return True
+        if word in {"0", "false", "no", "n", "off"}:
+            return False
+        # Never guess: "ture" read as off would turn the confirmations off.
+        raise ValueError("must be 1/true/yes/y/on or 0/false/no/n/off")
     if isinstance(current, int):
-        return int(raw)
+        try:
+            return int(raw)
+        except ValueError:
+            raise ValueError("must be a whole number") from None
     if isinstance(current, float):
-        return float(raw)
+        try:
+            value = float(raw)
+        except ValueError:
+            value = math.nan
+        if math.isnan(value):  # compares false with everything, so a nan threshold never asks
+            raise ValueError("must be a number")
+        return value
     if isinstance(current, list):
-        return [p for p in raw.split(",") if p]
+        return [p.strip() for p in raw.split(",") if p.strip()]
     return raw
 
 
+def _set_from_env(cfg: Config, name: str, env: str, explicit: set[str]) -> None:
+    """Set `name` from env var `env` when it is set. An empty value counts as
+    unset, except for text settings and lists, where it means "none"."""
+    raw, current = os.environ.get(env), getattr(cfg, name)
+    if raw is None or isinstance(current, dict) or (isinstance(current, (int, float)) and not raw.strip()):
+        return
+    try:
+        setattr(cfg, name, _coerce(current, raw))
+    except ValueError as exc:
+        raise ConfigError(f"{env} {exc}, got {raw!r}") from None
+    explicit.add(name)
+
+
 class ConfigError(ValueError):
-    """A config file could not be opened or parsed."""
+    """A config file or FREEFALL_* variable could not be read or parsed."""
 
 
 def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
@@ -421,6 +487,40 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
         log.warning("ignoring %s from ./freefall.toml (a working-directory config may not change keys, "
                     "endpoints or safety checks; use the user config or --config)", ", ".join(dropped))
     return {k: v for k, v in data.items() if k not in dropped}
+
+
+def _only_tighten(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
+    """A working-directory config may add privacy and app limits to the ones
+    in `cfg` (your own config), never lift them."""
+    out, kept = {}, []
+    for key, value in data.items():
+        name = key.replace("-", "_")
+        current = getattr(cfg, name, None)
+        if name in CWD_CONFIG_KEEP and current is CWD_CONFIG_KEEP[name] and value is (not current):
+            kept.append(key)
+            continue
+        if name in CWD_CONFIG_CAPS and isinstance(value, (int, float)) and isinstance(current, (int, float)):
+            no_cap = name == "max_actions"  # there, 0 means no limit
+            if (value > current and not (no_cap and current == 0)) or (no_cap and value <= 0 < current):
+                kept.append(key)
+                continue
+        if name == "allowed_apps" and current and isinstance(value, list) and all(isinstance(v, str) for v in value):
+            if not value:  # an empty list means no limit
+                kept.append(key)
+                continue
+            from .safety.gate import app_name
+
+            wanted = {app_name(v) for v in value}
+            value = [a for a in current if app_name(a) in wanted]
+            if not value:
+                raise ValueError("allowed_apps shares no app with the allowed_apps in your own config, "
+                                 "so Freefall could act in none; change one of the two lists")
+        if name in ("blocked_apps", "exclude_bundle_ids") and isinstance(value, list) and current:
+            value = [*current, *(v for v in value if v not in current)]
+        out[key] = value
+    if kept:
+        log.warning("ignoring %s from ./freefall.toml (it would lift a limit set in your own config)", ", ".join(kept))
+    return out
 
 
 # Settings each latency budget changes, when they are still at the default.
@@ -460,22 +560,19 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
                 data = tomllib.load(fh)
             data = migrate(data, str(p))
             if path is None and p == CWD_CONFIG:
-                data = _untrusted(data)
+                data = _only_tighten(cfg, _untrusted(data))
             _apply(cfg, data, explicit, source=str(p))
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
-        raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
-        if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
-            explicit.add(f.name)
+        _set_from_env(cfg, f.name, f"FREEFALL_{f.name.upper()}", explicit)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
-            explicit.add(name)
+            _set_from_env(cfg, name, env, explicit)
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None}, explicit)
+    cfg.data_dir = os.path.expanduser(cfg.data_dir)  # "~/x" is not a folder called "~"
     cfg = apply_latency(cfg, explicit)
     if cfg.offline:
         from . import offline

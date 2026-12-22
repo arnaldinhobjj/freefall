@@ -51,6 +51,11 @@ import Testing
                                                                           openAIKey: false)) == "Screen → OpenAI")
     }
 
+    /// The same for the Claude plan, through Claude Code.
+    @Test func claudePlanNamesAnthropicWithoutAKey() {
+        #expect(Disclosure.recipients(provider: ClaudePlan.providerName, liveProvider: nil, openAIKey: false) == ["Anthropic"])
+    }
+
     /// Turning Live on adds the Live model's company: the accepted set does
     /// not cover it, so the app asks again and names who is new.
     @Test func liveOnAddsGoogleAndAsks() {
@@ -189,4 +194,53 @@ import Testing
         #expect(priv?["capture"] as? String == "app")
         #expect(priv?["confirmations"] as? Bool == false)
     }
+}
+
+/// Recipients the screen used to leave out (December 2026 bug hunt).
+@Suite struct HiddenRecipientTests {
+    @Test func aBrainTheAppDidNotStartIsNamed() {
+        let remote = Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: false,
+                                           ownBrain: false, brainURL: "wss://brain.example.com/v1/session")
+        #expect(remote == ["the brain at brain.example.com and the models set up there"])
+        let local = Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: false,
+                                          ownBrain: false, brainURL: "ws://127.0.0.1:8765/v1/session")
+        #expect(local == ["the models set up in the brain you started yourself"])
+        #expect(!Disclosure.Consent(accepted: []).covers(local))
+        #expect(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: false,
+                                      brainURL: "ws://127.0.0.1:8765/v1/session").isEmpty)
+    }
+
+    @Test func inheritedKeysAndSpeechServersCount() {
+        #expect(Disclosure.hasKey(["GEMINI_API_KEY", "GOOGLE_API_KEY"], env: ["GOOGLE_API_KEY": "x"]))
+        #expect(!Disclosure.hasKey(["OPENAI_API_KEY"], env: ["OPENAI_API_KEY": ""]))
+        #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: "openai-realtime:gpt-realtime", openAIKey: true,
+                                      geminiKey: true) == ["OpenAI", "Google"])
+        #expect(Disclosure.recipients(provider: "OpenAI", liveProvider: "local:gemma", openAIKey: true, geminiKey: true) == ["OpenAI"])
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                      speechBaseURL: "https://asr.example.com/v1") == ["the speech server at asr.example.com"])
+        #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false,
+                                      speechBaseURL: "http://localhost:8091/v1").isEmpty)
+    }
+
+    @Test func baseURLsInAnInlineTable() {
+        let text = "fps = 4\nbase_urls = { ollama = \"https://gpu.example/v1\", openai-compatible = 'http://asr.lan:8091/v1' }\n"
+        #expect(Disclosure.ollamaBaseURL(env: [:], configText: text) == "https://gpu.example/v1")
+        #expect(Disclosure.baseURL(vendor: "openai-compatible", env: [:], configText: text) == "http://asr.lan:8091/v1")
+        #expect(Disclosure.baseURL(vendor: "openai-compatible", env: ["FREEFALL_OPENAI_COMPATIBLE_BASE_URL": "http://x/v1"],
+                                   configText: text) == "http://x/v1")
+        #expect(Disclosure.baseURL(vendor: "vllm", env: [:], configText: text) == nil)
+    }
+}
+
+@Test func rightHandKeyNamesMatchTheBrain() {
+    #expect(Keys.normalize("rightalt") == "rightoption" && Keys.normalize("rightctrl") == "rightcontrol")
+    #expect(Keys.normalize("rightwin") == "rightcmd")
+}
+
+@Test func aShortcutKeepsAHeldModifierDown() throws {
+    var held = HeldState()
+    _ = try EventPlanner.plan(.hold(key: "shift"), mapping: nil, held: &held)
+    let evs = try EventPlanner.plan(.press(keys: ["shift", "down"]), mapping: nil, held: &held)
+    #expect(evs.map(\.kind) == [.keyDown, .keyUp] && evs.allSatisfy { $0.key == "down" && $0.flags == 0x0002_0000 })
+    #expect(held.keys == ["shift"])
 }

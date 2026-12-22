@@ -80,6 +80,39 @@ import Testing
         #expect(!h.isStale(seq: nil, now: 9.0))
     }
 
+    @Test func onlyAChangeAtTheTargetMakesASlowAnswerStale() {
+        func frame(_ paint: (Int, Int) -> UInt8?) -> LumaGrid {  // 1280 x 800, a sample every 5 px
+            var cells = [UInt8](repeating: 100, count: 256 * 160)
+            for r in 0..<160 { for c in 0..<256 { if let v = paint(c * 5, r * 5) { cells[r * 256 + c] = v } } }
+            return LumaGrid(cells: cells, cols: 256, rows: 160, width: 1280, height: 800)
+        }
+        func history(_ now: LumaGrid) -> FrameHistory {
+            var h = FrameHistory(staleMs: 1500)
+            h.record(seq: 1, ts: 0, changedRect: nil, grid: frame { _, _ in nil })
+            // One box around everything that moved covers the whole screen.
+            h.record(seq: 2, ts: 3, changedRect: [0, 0, 1280, 800], grid: now)
+            return h
+        }
+        // A video in one corner and the clock in the other, 3 and 15 s later.
+        let elsewhere = history(frame { x, y in (x < 300 && y < 200) || (x > 1200 && y > 750) ? 220 : nil })
+        #expect(!elsewhere.isStale(seq: 1, now: 3.1, point: (640, 400)))
+        #expect(!elsewhere.isStale(seq: 1, now: 15, point: (640, 400)))
+        #expect(elsewhere.isStale(seq: 1, now: 3.1, point: (150, 100)))
+        // A blinking caret in the target field is no change; a dialog over it is.
+        #expect(!history(frame { x, y in x == 640 && abs(y - 400) < 8 ? 0 : nil }).isStale(seq: 1, now: 3.1, point: (640, 400)))
+        let dialog = history(frame { x, y in x > 500 && x < 800 && y > 300 && y < 500 ? 250 : nil })
+        let why = dialog.staleness(seq: 1, now: 3.1, point: (640, 400))
+        #expect(why?.seq == 1 && why?.latest == 2 && why?.age == 3.1 && why?.changed?.count == 4)
+        // It changed and changed back: the target is what the model saw.
+        var back = dialog
+        back.record(seq: 3, ts: 4, changedRect: [500, 300, 300, 200], grid: frame { _, _ in nil })
+        #expect(!back.isStale(seq: 1, now: 4.1, point: (640, 400)))
+        // A frame of another size: the point is somewhere else now.
+        var resized = frame { _, _ in nil }
+        resized.width = 1440
+        #expect(history(resized).isStale(seq: 1, now: 3.1, point: (640, 400)))
+    }
+
     @Test func heartbeatsNeverMakeACommandStale() {
         var h = FrameHistory(staleMs: 1500)
         h.record(seq: 1, ts: 0.0, changedRect: [0, 0, 872, 576])

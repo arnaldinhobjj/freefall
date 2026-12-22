@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Platform;
 use crate::elements::ElementTable;
-use crate::keys::{is_modifier, normalize_key_for, parse_combo_for};
+use crate::keys::{is_modifier, normalize_key_for, parse_combo_for, wire_combo};
 use crate::py::{ascii_digits, clen, is_printable, py_round, repr, split_ws, strip, take};
 
 pub const INK_VERBS: &[&str] = &["circle", "arrow", "highlight", "clear"];
@@ -41,6 +41,8 @@ pub const VERBS: &[&str] = &[
     "open",
     "ink",
     "callout",
+    "draw",
+    "panel",
     "circle",
     "arrow",
     "highlight",
@@ -68,10 +70,10 @@ pub const MUTATING: &[&str] =
     &["click", "double", "drag", "type", "press", "hold", "scroll", "open", "el_press", "el_type", "el_focus"];
 pub const POINTER: &[&str] = &["move", "click", "double", "drag", "scroll", "inspect"];
 /// Guide mode shows, it never acts.
-pub const SHOW_VERBS: &[&str] = &["point_at", "el_point", "callout", "circle", "arrow", "highlight", "clear"];
+pub const SHOW_VERBS: &[&str] = &["point_at", "el_point", "callout", "draw", "panel", "circle", "arrow", "highlight", "clear"];
 pub const ELEMENT_REF_VERBS: &[&str] = &["el_press", "el_type", "el_focus", "el_point"];
 pub const COORD_VERBS: &[&str] =
-    &["move", "click", "double", "drag", "scroll", "inspect", "point_at", "circle", "arrow", "highlight", "callout"];
+    &["move", "click", "double", "drag", "scroll", "inspect", "point_at", "circle", "arrow", "highlight", "callout", "draw"];
 /// Everything Guide mode lets through; anything else is refused.
 pub const GUIDE_VERBS: &[&str] = &[
     "say",
@@ -84,6 +86,8 @@ pub const GUIDE_VERBS: &[&str] = &[
     "point_at",
     "el_point",
     "callout",
+    "draw",
+    "panel",
     "circle",
     "arrow",
     "highlight",
@@ -101,6 +105,10 @@ pub const CALLOUT_COLORS: &[(&str, &str)] = &[
     ("yellow", "#f5c518"),
 ];
 pub const MAX_CALLOUT_CHARS: usize = 160;
+/// A freehand stroke through these points, and a card at the side of the screen.
+pub const MAX_DRAW_POINTS: usize = 60;
+pub const MAX_PANEL_TITLE: usize = 60;
+pub const MAX_PANEL_CHARS: usize = 600;
 pub const STRING_VERBS: &[&str] = &["type", "say", "done", "note", "point", "open"];
 pub const MAX_WAIT_MS: i64 = 10_000;
 pub const MAX_TYPE_CHARS: usize = 2_000;
@@ -110,19 +118,26 @@ pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_ELEMENT_ID: i64 = 100_000;
 
 const NUM: &str = r"-?\d+(?:\.\d+)?";
+// Python's `\s` also matches U+001C to U+001F, which Rust's does not.
+const SP: &str = r"\s\x1C-\x1F";
 
 fn re(p: &str) -> Regex {
     Regex::new(p).expect("valid pattern")
 }
 
-static ELEMENT: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)^#(\d{1,6})\b(.*)$"));
-static PREFIX: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?"));
-static CALL: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)\((.*)\)\s*;?$"));
-static VERB_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)\b(.*)$"));
+// `[^\p{L}\p{N}_]` after a word stands for Python's `\b`. Rust's `\b` counts
+// combining marks as word characters but not numbers like U+00B2.
+static ELEMENT: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)^#(\d{1,6})((?:[^\p{L}\p{N}_].*)?)$"));
+static PREFIX: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"^[{SP}]*(?:[-*•>]+[{SP}]*|\d+[.)][{SP}]+)?(`*)")));
+/// "press cmd+`" names the backtick key: that backtick is not markdown.
+static BACKTICK_KEY: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r"(?i)^(?:press|key|hotkey|keypress)[{SP}]+(?:[^`]*\+[{SP}]*)?`$")));
+static CALL: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"^([A-Za-z_]+)\((.*)\)[{SP}]*;?$")));
+static VERB_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)((?:[^\p{L}\p{N}_\n].*)?)$"));
 static NUM_PREFIX: LazyLock<Regex> = LazyLock::new(|| re(&format!("^{NUM}")));
 static NUM_FULL: LazyLock<Regex> = LazyLock::new(|| re(&format!("^{NUM}$")));
-static POINT_XY: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"(?s)^({NUM})[\s,]+({NUM})(.*)$")));
-static SPLIT: LazyLock<Regex> = LazyLock::new(|| re(r"[\s,]+"));
+static POINT_XY: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"(?s)^({NUM})[{SP},]+({NUM})(.*)$")));
+static SPLIT: LazyLock<Regex> = LazyLock::new(|| re(&format!("[{SP},]+")));
 static HEX_COLOR: LazyLock<Regex> = LazyLock::new(|| re(r"^#[0-9a-f]{6}$"));
 static CLICK_COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"^x[1-3]$"));
 static TASK_ID: LazyLock<Regex> = LazyLock::new(|| re(r"^[0-9]{1,18}$"));
@@ -387,8 +402,14 @@ fn smart(line: &str) -> String {
 fn clean(line: &str) -> String {
     let s = smart(line);
     let s = strip(&s);
-    let s = PREFIX.replace(s, "");
-    let s = strip(s.trim_end_matches('`'));
+    let m = PREFIX.captures(s).ok().flatten();
+    let (end, ticks) = m.map_or((0, 0), |m| (m.get(0).map_or(0, |g| g.end()), m[1].len()));
+    let mut s = &s[end..];
+    for _ in 0..ticks {
+        // Take off only the closing backticks that match the opening ones.
+        s = s.strip_suffix('`').unwrap_or(s);
+    }
+    let s = strip(if is_match(&BACKTICK_KEY, s) { s } else { s.trim_end_matches('`') });
     CALL.replace(s, "$1 $2").into_owned()
 }
 
@@ -500,6 +521,9 @@ fn element_line(
         if !quoted(t) {
             return cx.bad("type #N needs quoted text: type #N \"text\"");
         }
+        if unterminated_quote(t) {
+            return cx.bad("unterminated quoted string");
+        }
         let s = unquote(t);
         if s.is_empty() {
             return cx.bad("type needs text");
@@ -535,8 +559,8 @@ fn element_line(
     Some(Parsed::Command(Command { verb: kind.into(), args, raw: line, index: cx.index, source }))
 }
 
-/// The quoted text of a callout and the options after it, or `None` when malformed.
-fn callout_options(tail: &str) -> Option<(String, Map<String, Value>)> {
+/// The quoted text `tail` starts with and what follows it.
+fn quoted_head(tail: &str) -> Option<(String, String)> {
     let t: Vec<char> = strip(tail).chars().collect();
     let q = *t.first()?;
     if q != '"' && q != '\'' {
@@ -556,27 +580,36 @@ fn callout_options(tail: &str) -> Option<(String, Map<String, Value>)> {
     if i >= t.len() {
         return None;
     }
-    let text = unquote(&t[..=i].iter().collect::<String>());
-    let (mut size, mut side, mut color) = ("medium".to_string(), "below".to_string(), "#4285ff".to_string());
-    let after: String = t[i + 1..].iter().collect::<String>().replace(',', " ");
+    Some((unquote(&t[..=i].iter().collect::<String>()), t[i + 1..].iter().collect()))
+}
+
+/// A colour name or #rrggbb (lowercase) as #rrggbb.
+fn color(w: &str) -> Option<String> {
+    if let Some((_, c)) = CALLOUT_COLORS.iter().find(|(n, _)| *n == w) {
+        return Some(c.to_string());
+    }
+    is_match(&HEX_COLOR, w).then(|| w.to_string())
+}
+
+/// The quoted text of a callout and the options after it, or `None` when malformed.
+fn callout_options(tail: &str) -> Option<(String, Map<String, Value>)> {
+    let (text, after) = quoted_head(tail)?;
+    let (mut size, mut side, mut colour) = ("medium".to_string(), "below".to_string(), "#4285ff".to_string());
+    let after = after.replace(',', " ");
     for word in split_ws(&after) {
         let w = word.to_lowercase();
         if has(CALLOUT_SIZES, &w) {
             size = w;
         } else if has(CALLOUT_SIDES, &w) {
             side = w;
-        } else if let Some((_, c)) = CALLOUT_COLORS.iter().find(|(n, _)| *n == w) {
-            color = c.to_string();
-        } else if is_match(&HEX_COLOR, &w) {
-            color = w;
         } else {
-            return None;
+            colour = color(&w)?;
         }
     }
     let mut opts = Map::new();
     opts.insert("size".into(), json!(size));
     opts.insert("side".into(), json!(side));
-    opts.insert("color".into(), json!(color));
+    opts.insert("color".into(), json!(colour));
     Some((text, opts))
 }
 
@@ -620,6 +653,61 @@ fn callout_line(verb_word: &str, rest: &str, cx: &Ctx, in_bounds: &dyn Fn(i64, i
         return cx.bad(format!("callout text must be 1-{MAX_CALLOUT_CHARS} printable chars"));
     }
     callout_command(xy[0], xy[1], text, opts, Map::new(), cx)
+}
+
+/// `draw X1 Y1 X2 Y2 [X3 Y3 ...] [colour]`. "Draw a circle" is prose.
+fn draw_line(rest: &str, cx: &Ctx, in_bounds: &dyn Fn(i64, i64) -> bool) -> Option<Parsed> {
+    let mut tokens = tokens(rest);
+    if tokens.is_empty() || !starts_with_num(tokens[0]) {
+        return None;
+    }
+    let colour = color(&tokens[tokens.len() - 1].to_lowercase());
+    if colour.is_some() {
+        tokens.pop();
+    }
+    let count = tokens.len() / 2;
+    let v = nums(&tokens, tokens.len()).filter(|v| v.len() % 2 == 0 && (2..=MAX_DRAW_POINTS).contains(&count));
+    let Some(v) = v else {
+        return cx.bad(format!("draw needs 2 to {MAX_DRAW_POINTS} points: draw X1 Y1 X2 Y2 ... [colour]"));
+    };
+    let points: Vec<[i64; 2]> = v.chunks(2).map(|p| [p[0], p[1]]).collect();
+    if !points.iter().all(|p| in_bounds(p[0], p[1])) {
+        return cx.bad("draw point outside screenshot");
+    }
+    if points.iter().all(|p| *p == points[0]) {
+        return cx.bad("draw needs two different points");
+    }
+    let colour = colour.unwrap_or_else(|| "#4285ff".into());
+    cx.ok("draw", json!({"x": points[0][0], "y": points[0][1], "points": points, "color": colour}))
+}
+
+/// `panel "Title" "text" [left|right] [colour]`.
+fn panel_line(rest: &str, cx: &Ctx) -> Option<Parsed> {
+    if !rest.starts_with(['"', '\'']) {
+        return None;
+    }
+    let parts = quoted_head(rest).and_then(|(title, after)| quoted_head(&after).map(|(text, tail)| (title, text, tail)));
+    let Some((title, text, tail)) = parts else {
+        return cx.bad("panel needs a title and a text: panel \"Title\" \"text\" [left|right] [colour]");
+    };
+    let (mut side, mut colour) = ("right".to_string(), "#4285ff".to_string());
+    for word in split_ws(&tail.replace(',', " ")) {
+        let w = word.to_lowercase();
+        if w == "left" || w == "right" {
+            side = w;
+        } else if let Some(c) = color(&w) {
+            colour = c;
+        } else {
+            return cx.bad("panel takes left or right and a colour (blue, green, orange, red, purple, yellow or #rrggbb)");
+        }
+    }
+    if strip(&title).is_empty() || clen(&title) > MAX_PANEL_TITLE || !is_printable(&title) {
+        return cx.bad(format!("panel title must be 1-{MAX_PANEL_TITLE} printable chars"));
+    }
+    if strip(&text).is_empty() || clen(&text) > MAX_PANEL_CHARS || !is_printable(&text.replace('\n', "")) {
+        return cx.bad(format!("panel text must be 1-{MAX_PANEL_CHARS} printable chars"));
+    }
+    cx.ok("panel", json!({"title": title, "text": text, "side": side, "color": colour}))
 }
 
 /// `circle #N`, `highlight #N`, `callout #N "text" ...`: ink around an element
@@ -786,6 +874,14 @@ pub fn parse_line_for(
         return callout_line(&verb_word, &rest, &cx, &in_bounds);
     }
 
+    if verb == "draw" {
+        return draw_line(&rest, &cx, &in_bounds);
+    }
+
+    if verb == "panel" {
+        return panel_line(&rest, &cx);
+    }
+
     if verb == "focus" || (["press", "click", "type", "point"].contains(&verb.as_str()) && rest.starts_with('#')) {
         return element_line(&verb, &verb_raw, &verb_word, &rest, &cx, elements);
     }
@@ -889,15 +985,41 @@ pub fn parse_line_for(
             cx.ok("inspect", json!({"x": v[0], "y": v[1], "w": v[2], "h": v[3]}))
         }
         "press" => {
-            if tokens.is_empty() {
+            if tokens.is_empty() && rest != "," {
                 return cx.bad("press needs KEY[+KEY]");
             }
             let combo = if rest.contains('+') {
                 parse_combo_for(&rest.replace(' ', ""), platform)
             } else {
-                parse_combo_for(tokens[0], platform)
+                parse_combo_for(tokens.first().copied().unwrap_or(&rest), platform)
             };
             let Some(combo) = combo else { return cx.bad(format!("unknown key in {}", repr(&rest))) };
+            if !rest.contains('+') && tokens.len() > 1 {
+                // "press enter key", "press down arrow", "press enter (submit)" name
+                // one key; "press cmd c" does not. "Press Enter to submit" is prose.
+                let extra: Vec<String> = tokens[1..].iter().map(|t| t.to_lowercase()).collect();
+                let names_key = extra.iter().all(|t| ["key", "arrow", "bar"].contains(&t.as_str()))
+                    || ["(", "#", "//"].iter().any(|p| extra[0].starts_with(p));
+                let prose = upper_first(&verb_word) && !names_key;
+                let modifier = is_modifier(combo[0]) && extra != ["key"] && !prose;
+                if normalize_key_for(&extra[0], platform).is_some() || modifier {
+                    return cx.bad("press takes one key or combination: press KEY+KEY");
+                }
+                if prose {
+                    return None;
+                }
+                let mut cmd = Command::new("press", json!({"keys": combo}), &format!("press {}", tokens[0]), cx.index);
+                cmd.source = Some(cx.raw.into());
+                return Some(Parsed::Command(cmd));
+            }
+            if platform != Platform::Windows && (rest == "," || rest.ends_with('`')) {
+                // The Mac app's parser drops a trailing backtick and a lone
+                // comma: send the key by name.
+                let line = format!("press {}", wire_combo(&combo, platform));
+                let mut cmd = Command::new("press", json!({"keys": combo}), &line, cx.index);
+                cmd.source = Some(cx.raw.into());
+                return Some(Parsed::Command(cmd));
+            }
             cx.ok("press", json!({"keys": combo}))
         }
         "hold" | "release" => {
@@ -992,6 +1114,12 @@ pub fn grid_len_to_px(value: i64, size: i64) -> i64 {
     py_round(value.clamp(0, GRID) as f64 / GRID as f64 * size as f64).max(1)
 }
 
+/// The points of a `draw` command.
+fn draw_points(cmd: &Command) -> Vec<[i64; 2]> {
+    let points = cmd.args.get("points").and_then(Value::as_array);
+    points.map(|ps| ps.iter().map(|p| [p[0].as_i64().unwrap_or(0), p[1].as_i64().unwrap_or(0)]).collect()).unwrap_or_default()
+}
+
 /// Canonical line for a pointer command (used after a coordinate change).
 pub fn format_command(cmd: &Command) -> String {
     let a = |k: &str| cmd.int(k);
@@ -1020,6 +1148,10 @@ pub fn format_command(cmd: &Command) -> String {
             cmd.str_arg("side"),
             cmd.str_arg("color")
         ),
+        "draw" => {
+            let points: Vec<String> = draw_points(cmd).iter().map(|p| format!("{} {}", p[0], p[1])).collect();
+            format!("draw {} {}", points.join(" "), cmd.str_arg("color"))
+        }
         _ => cmd.raw.clone(),
     }
 }
@@ -1037,6 +1169,11 @@ pub fn grid_to_frame(cmd: &Command, width: i64, height: i64) -> Command {
             out.args.insert(kx.into(), json!(x));
             out.args.insert(ky.into(), json!(y));
         }
+    }
+    if cmd.verb == "draw" {
+        let points: Vec<[i64; 2]> =
+            draw_points(cmd).iter().map(|p| [grid_to_px(p[0], width), grid_to_px(p[1], height)]).collect();
+        out.args.insert("points".into(), json!(points));
     }
     if cmd.verb == "inspect" || cmd.verb == "highlight" {
         out.args.insert("w".into(), json!(grid_len_to_px(cmd.int("w"), width)));

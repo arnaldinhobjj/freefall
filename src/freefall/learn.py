@@ -110,10 +110,10 @@ def similarity(a: set[str], b: set[str]) -> float:
 def _clean_name(text: str) -> str:
     """App text fit for a lesson: one line, PII redacted, capped, and "" when
     it reads like instructions to the AI."""
-    t = " ".join(str(text or "").split())[:MAX_NAME_CHARS]
-    if not t or injection.find(t):
+    t = " ".join(str(text or "").split())
+    if not t or injection.find(t[:MAX_NAME_CHARS]):
         return ""
-    return redact_pii(t)
+    return redact_pii(t)[:MAX_NAME_CHARS]  # redact first: a cut address no longer looks like one
 
 
 def error_code(error: str | None) -> str:
@@ -176,6 +176,12 @@ class Step:
     app: str = ""  # the app in front when it ran
     element: list[str] | None = None  # [role, name] for element steps
 
+    def valid(self) -> bool:
+        """Read back from disk with the types this module writes."""
+        el = self.element
+        return (all(isinstance(v, str) for v in (self.verb, self.line, self.verdict, self.error, self.app))
+                and (el is None or (isinstance(el, list) and len(el) == 2 and all(isinstance(x, str) for x in el))))
+
 
 @dataclass
 class Experience:
@@ -209,13 +215,15 @@ class Experience:
     def from_dict(cls, d: dict) -> Experience | None:
         try:
             steps = [Step(**{k: s[k] for k in Step.__dataclass_fields__ if k in s}) for s in d.get("steps", [])]
+            if not all(s.valid() for s in steps):
+                return None
             return cls(
                 t=float(d["t"]), task=str(d["task"]), app=str(d.get("app") or ""), status=str(d["status"]),
                 verified_p=None if d.get("verified_p") is None else float(d["verified_p"]),
                 turns=int(d.get("turns", 0)), seconds=float(d.get("seconds", 0)), mode=str(d.get("mode", "")),
                 sensitive=bool(d.get("sensitive")), suspicious=bool(d.get("suspicious")), steps=steps,
             )
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             return None
 
 
@@ -236,14 +244,20 @@ class Learner:
     def __init__(self, path: str | Path | None, *, examples: int = 2):
         self.path = Path(path) if path else None
         self.examples = max(0, examples)
+        self._cached: tuple[tuple[int, int, int], list[Experience]] | None = None  # (file state, its records)
 
     # ---------------------------------------------------------------- storage
     def load(self) -> list[Experience]:
         if self.path is None or not self.path.exists() or not _trusted(self.path):
             return []
+        # Read right before the planner's first request: parsing the whole
+        # file again for each task would hold that request up.
+        state = self._state()
+        if self._cached is not None and state is not None and self._cached[0] == state:
+            return list(self._cached[1])
         out = []
         try:
-            with self.path.open(encoding="utf-8") as f:
+            with self.path.open(encoding="utf-8", errors="replace") as f:
                 for line in f:
                     try:
                         d = json.loads(line)
@@ -253,7 +267,18 @@ class Learner:
                         out.append(e)
         except OSError:
             return []
-        return out[-MAX_RECORDS:]
+        out = out[-MAX_RECORDS:]
+        # Not cached when the file changed while it was read.
+        self._cached = (state, out) if state is not None and state == self._state() else None
+        return list(out)
+
+    def _state(self) -> tuple[int, int, int] | None:
+        """Which version of the file this is; it changes with every write."""
+        try:
+            st = self.path.stat() if self.path is not None else None
+        except OSError:
+            return None
+        return (st.st_ino, st.st_size, st.st_mtime_ns) if st is not None else None
 
     def record(self, exp: Experience) -> None:
         """Append one finished task. Best effort: never fails a task."""
@@ -267,17 +292,29 @@ class Learner:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if self.path.exists() and not _trusted(self.path):
                 return
+            if self._torn():
+                line = "\n" + line  # do not join the half line a crash left
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(line)
             self._prune()
+            self.load()  # the task is over: read it now, not when the next one starts
         except OSError:
             pass
+
+    def _torn(self) -> bool:
+        """The file ends in the middle of a line (the last write was cut)."""
+        assert self.path is not None
+        if not self.path.exists() or self.path.stat().st_size == 0:
+            return False
+        with self.path.open("rb") as f:
+            f.seek(-1, os.SEEK_END)
+            return f.read(1) != b"\n"
 
     def _prune(self) -> None:
         assert self.path is not None
         try:
-            with self.path.open(encoding="utf-8") as f:
+            with self.path.open(encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
         except OSError:
             return
@@ -380,7 +417,7 @@ class Learner:
         if len(same) < 2:
             return []
         last = same[-2:]
-        if any(e.succeeded for e in last):
+        if any(e.succeeded or e.status == "done" for e in last):  # done, unsure verdict: not a failure
             return []
         how = ", ".join(sorted({e.status for e in last}))
         return [f"This same request ended without success the last {len(last)} times ({how}): try a different "

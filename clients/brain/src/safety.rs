@@ -1,5 +1,5 @@
-//! Safety gate and kill switch. Port of `safety/gate.py` and
-//! `safety/killswitch.py`.
+//! Safety gate and kill switch. Port of `safety/gate.py`,
+//! `safety/plan.py` and `safety/killswitch.py`.
 //!
 //! Order of checks:
 //! 1. Hard deny rules (dangerous shell text).
@@ -10,6 +10,7 @@
 //!    [`Remote::Flagged`] (the default) the remote decider is asked only when
 //!    the offline check sees a possible send, delete, payment or credential;
 //!    every other action runs on the offline score at once.
+//! 4. The plan so far, in command order: [`SafetyGate::plan_check`].
 //!
 //! A low risk score never overrides rules 1-2. With confirmations off every
 //! `confirm` becomes `allow`; deny rules still apply.
@@ -35,7 +36,8 @@ use serde_json::Value;
 
 use crate::Platform;
 use crate::commands::{Command, element_text};
-use crate::decide::{self, Answer, Decider, LocalDecider, risk_level};
+use crate::decide::{self, Answer, Decider, LocalDecider, icase_view, risk_level};
+use crate::keys::is_modifier;
 use crate::mapping::Frame;
 
 fn re(p: &str) -> Regex {
@@ -43,7 +45,9 @@ fn re(p: &str) -> Regex {
 }
 
 fn found(r: &Regex, s: &str) -> bool {
-    r.is_match(s).unwrap_or(false)
+    // An error (the engine gave up on the text) counts as a match: every
+    // pattern here that can fail looks for something to refuse or ask about.
+    r.is_match(s).unwrap_or(true)
 }
 
 pub static DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
@@ -76,6 +80,10 @@ pub static DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Match command positions (including shell wrappers and pipelines) instead
 /// of blocking ordinary prose such as "please format the report".
+///
+/// Python looks ahead for the end of the command word. Nothing follows that
+/// part, so taking the character finds the same texts, and without a look
+/// ahead there is no backtracking limit that a long text could run into.
 pub static WINDOWS_DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     re(r#"(?ix)(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s+(?:[/-]\w+\s+)*)\s*
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
@@ -83,7 +91,7 @@ pub static WINDOWS_DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
-               (?:\.exe)?(?=[\s/;"']|$)
+               (?:\.exe)?(?:[\s/;"']|$)
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
@@ -119,6 +127,12 @@ pub const TERMINAL_APPS: &[&str] = &[
     "tilix",
 ];
 pub const RETURN_KEYS: &[&str] = &["return", "enter"];
+
+/// Return, or what a terminal reads as Return (ctrl+m, ctrl+j). Only
+/// meaningful for a terminal: elsewhere those are ordinary shortcuts.
+fn presses_return(keys: &BTreeSet<&str>) -> bool {
+    RETURN_KEYS.iter().any(|k| keys.contains(k)) || equals(&["control", "m"], keys) || equals(&["control", "j"], keys)
+}
 
 /// Password managers and the keychain: never clicked or typed in. Matched as
 /// name prefixes, so "1Password 7" and "Bitwarden Desktop" count.
@@ -201,7 +215,7 @@ pub static SHELL_REMOVES: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Does typed shell text remove, move or discard files?
 pub fn shell_removes(text: &str) -> bool {
-    found(&SHELL_REMOVES, &normalize_for_deny(text))
+    found(&SHELL_REMOVES, &icase_view(&normalize_for_deny(text)))
 }
 
 pub fn is_sensitive_app(app: Option<&str>) -> bool {
@@ -272,6 +286,14 @@ pub fn normalize_for_deny(text: &str) -> String {
     let out = IFS.replace_all(text, " ");
     // The shell drops a backslash before a letter or digit: s\udo runs sudo.
     BACKSLASH_WORD.replace_all(&out, "").into_owned()
+}
+
+/// Does typed text match a deny rule of this platform, as Python's `re` reads it?
+fn denied(platform: Platform, text: &str) -> bool {
+    // The Windows check reads the raw text: normalize_for_deny drops
+    // backslashes, which are path separators on Windows.
+    (platform == Platform::Windows && found(&WINDOWS_DENY_TEXT, &icase_view(text)))
+        || found(&DENY_TEXT, &icase_view(&normalize_for_deny(text)))
 }
 
 // ------------------------------------------------- permission modes, own files
@@ -467,6 +489,76 @@ pub fn created_paths(text: &str) -> Vec<String> {
     created_paths_in(text, &home())
 }
 
+/// Python's `shlex.split`; `None` when a quote is still open.
+fn shell_words(s: &str) -> Option<Vec<String>> {
+    let (mut out, mut word, mut quote) = (Vec::new(), None::<String>, None::<char>);
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('"'), '\\') => {
+                let next = chars.next()?;
+                let w = word.get_or_insert_default();
+                if !matches!(next, '"' | '\\') {
+                    w.push('\\');
+                }
+                w.push(next);
+            }
+            (Some(_), _) => word.get_or_insert_default().push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, '\\') => word.get_or_insert_default().push(chars.next()?),
+            (None, ' ' | '\t' | '\r' | '\n') => out.extend(word.take()),
+            (None, _) => word.get_or_insert_default().push(c),
+        }
+    }
+    out.extend(word);
+    if quote.is_some() { None } else { Some(out) }
+}
+
+/// The absolute paths typed shell text deletes (rm, rmdir, ...) or moves away
+/// (the sources of mv), normalized. Other paths it names stay.
+pub fn removed_paths_in(text: &str, home: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in text.split([';', '&', '|', '\n', '\r']) {
+        let words = shell_words(part).unwrap_or_else(|| crate::py::split_ws(part).into_iter().map(String::from).collect());
+        let mut words = words.iter().map(String::as_str);
+        let first = words.find(|w| !["sudo", "exec", "env", "nohup", "command", "time", "then", "do"].contains(w));
+        let verb = first.map_or("", |w| w.rsplit('/').next().unwrap_or(w));
+        if !["rm", "rmdir", "unlink", "shred", "srm", "trash", "mv"].contains(&verb) {
+            continue;
+        }
+        let args: Vec<&str> = words.collect();
+        let mut paths: Vec<&str> = args.iter().filter(|w| !w.starts_with('-')).copied().collect();
+        if verb == "mv" && !args.contains(&"-t") {
+            paths.pop(); // the last one is where they go
+        }
+        out.extend(
+            paths
+                .iter()
+                .map(|p| if *p == "~" || p.starts_with("~/") { normpath(&format!("{home}{}", &p[1..])) } else { normpath(p) }),
+        );
+    }
+    out.retain(|p| p.starts_with('/'));
+    out
+}
+
+/// Is `root` or any part of `p` below it a symlink now? A link the AI made
+/// inside its own folder can point anywhere (`rm -rf mine/docs/` follows
+/// `docs` to its target), so such a path is not its own to delete.
+fn links_below(root: &str, p: &str) -> bool {
+    let mut cur = Path::new(root).to_path_buf();
+    if cur.is_symlink() {
+        return true;
+    }
+    p[root.len()..].split('/').filter(|x| !x.is_empty()).any(|part| {
+        cur.push(part);
+        cur.is_symlink()
+    })
+}
+
 fn inside(p: &str, c: &str) -> bool {
     p == c || p.strip_prefix(c).is_some_and(|r| r.starts_with('/'))
 }
@@ -498,7 +590,8 @@ pub fn own_delete_targets_in(text: &str, created: &BTreeSet<String>, home: &str)
             return Vec::new();
         }
         let p = normpath(t);
-        if !created.iter().any(|c| inside(&p, c)) {
+        // Sorted, so the outermost created folder comes first.
+        if created.iter().find(|c| inside(&p, c)).is_none_or(|root| links_below(root, &p)) {
             return Vec::new();
         }
         out.push(p);
@@ -566,6 +659,9 @@ pub fn normalized_score(a: &Answer, levels: u32) -> Option<f64> {
     if levels > 1 {
         s /= (levels - 1) as f64;
     }
+    if s.is_nan() {
+        return Some(1.0); // as Python's min(1.0, nan): a score that is no number asks
+    }
     Some(s.clamp(0.0, 1.0))
 }
 
@@ -585,6 +681,218 @@ impl Remote {
     }
 }
 
+/// A whole typed line that removes files, at the Return that runs it.
+pub const LINE_REMOVES: &str = "deletes: runs a typed line that removes or moves files";
+
+const SELECT_ALL: &[&[&str]] = &[&["cmd", "a"], &["control", "a"]];
+const ERASE_KEYS: &[&str] = &["delete", "backspace", "forwarddelete"];
+const BREAK_KEYS: &[&str] = &["return", "enter", "escape", "tab"];
+/// Commands that move focus away from the line being typed.
+const FOCUS_VERBS: &[&str] = &["click", "double", "drag", "el_press", "el_focus", "open"];
+
+/// The keys a `press`, or a `hold` of a key that is not a modifier, sends:
+/// `held` modifiers (an earlier `hold cmd`) first. Empty for anything else.
+fn pressed_keys(cmd: &Command, held: &BTreeSet<String>) -> Vec<String> {
+    let key = cmd.str_arg("key");
+    let keys: Vec<String> = match cmd.verb.as_str() {
+        "press" => cmd.keys().into_iter().map(String::from).collect(),
+        "hold" if key != "mouse" && !is_modifier(key) => vec![key.to_string()],
+        _ => return Vec::new(),
+    };
+    held.iter().filter(|k| is_modifier(k) && !keys.contains(k)).cloned().chain(keys.iter().cloned()).collect()
+}
+
+/// The character these keys type (space, r, shift+r); `None` for a shortcut
+/// or a key that types nothing.
+fn typed_char(keys: &BTreeSet<&str>) -> Option<char> {
+    let mut main = keys.iter().filter(|k| **k != "shift");
+    let (Some(key), None) = (main.next(), main.next()) else { return None };
+    if *key == "space" {
+        return Some(' ');
+    }
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    Some(if keys.contains("shift") { c.to_ascii_uppercase() } else { c })
+}
+
+fn last_line(text: &str) -> &str {
+    text.rsplit(['\n', '\r']).next().unwrap_or("")
+}
+
+/// What the commands of this task that ran so far add up to. Port of the
+/// state in `safety/plan.py`; [`SafetyGate::plan_check`] holds its rules.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlanState {
+    /// Text typed since the last line break or focus change.
+    pub typed: String,
+    pub opened_terminal: bool,
+    pub selected_all: bool,
+    /// Modifiers an earlier `hold` keeps down.
+    pub held: BTreeSet<String>,
+    /// The same line with the caret followed inside it. `typed` stays as it
+    /// is: some apps ignore those keys.
+    pub line: LineEdit,
+}
+
+/// A line being typed, with the caret followed through left, right, home,
+/// end and ctrl+a/e/b/f/d.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LineEdit {
+    pub text: Vec<char>,
+    pub caret: usize,
+    /// Changed somewhere before its end.
+    pub edited: bool,
+}
+
+impl PlanState {
+    /// What Return runs, and the line after `cmd`. The first is empty unless
+    /// `cmd` presses Return on a line edited in the middle: any other line is
+    /// judged as it is typed.
+    fn edit(&self, cmd: &Command) -> (String, LineEdit) {
+        let LineEdit { text: line, caret: at, edited } = &self.line;
+        let (at, edited, end) = (*at, *edited, line.len());
+        let moved = |caret: usize| (String::new(), LineEdit { caret, ..self.line.clone() });
+        let pressed = pressed_keys(cmd, &self.held);
+        let keys = plain_keys(&pressed);
+        let text: Vec<char> =
+            if cmd.verb == "type" { cmd.str_arg("text").chars().collect() } else { typed_char(&keys).into_iter().collect() };
+        if !text.is_empty() {
+            let edited = edited || at < end;
+            let (before, after) = ([&line[..at], &text].concat(), &line[at..]);
+            let cut = before.iter().rposition(|c| matches!(c, '\n' | '\r')).map_or(0, |i| i + 1);
+            if cut > 0 {
+                // The line break pressed Return on the whole line.
+                let ran = if edited { before[..cut].iter().chain(after).collect() } else { String::new() };
+                return (ran, LineEdit { text: before[cut..].to_vec(), caret: before.len() - cut, edited: false });
+            }
+            return (String::new(), LineEdit { caret: before.len(), text: [&before, after].concat(), edited });
+        }
+        let is = |some: &[&[&str]]| some.iter().any(|k| equals(k, &keys));
+        if keys.is_empty() {
+            return match cmd.verb.as_str() {
+                "el_type" => {
+                    let text: Vec<char> = last_line(cmd.str_arg("text")).chars().collect();
+                    (String::new(), LineEdit { caret: text.len(), text, edited: false })
+                }
+                v if FOCUS_VERBS.contains(&v) => Default::default(),
+                _ => moved(at),
+            };
+        }
+        if presses_return(&keys) {
+            return (if edited { line.iter().collect() } else { String::new() }, LineEdit::default());
+        }
+        let without = |i: usize, caret: usize| {
+            let mut text = line.clone();
+            if i < end {
+                text.remove(i);
+            }
+            (String::new(), LineEdit { text, caret, edited: edited || at < end })
+        };
+        if is(&[&["left"], &["control", "b"]]) {
+            moved(at.saturating_sub(1))
+        } else if is(&[&["right"], &["control", "f"]]) {
+            moved(end.min(at + 1))
+        } else if is(&[&["home"], &["control", "a"]]) {
+            moved(0)
+        } else if is(&[&["end"], &["control", "e"]]) {
+            moved(end)
+        } else if is(&[&["delete"]]) {
+            if at == 0 { without(end, 0) } else { without(at - 1, at - 1) }
+        } else if is(&[&["forwarddelete"], &["control", "d"]]) {
+            without(at, at)
+        } else {
+            Default::default() // history, completion, another shortcut: no longer known
+        }
+    }
+
+    /// The line `cmd` runs with Return, when it was edited in the middle.
+    fn runs_edited(&self, cmd: &Command) -> String {
+        self.edit(cmd).0
+    }
+
+    /// Take in a command that runs, in command order.
+    pub fn observe(&mut self, cmd: &Command) {
+        self.line = self.edit(cmd).1;
+        let pressed = pressed_keys(cmd, &self.held);
+        let key = cmd.str_arg("key");
+        match cmd.verb.as_str() {
+            "open" => {
+                self.opened_terminal = is_terminal(Some(cmd.str_arg("text")));
+                self.typed.clear();
+                self.selected_all = false;
+            }
+            "type" => {
+                self.typed = last_line(&format!("{}{}", self.typed, cmd.str_arg("text"))).to_string();
+                self.selected_all = false;
+            }
+            _ if !pressed.is_empty() => {
+                let keys = plain_keys(&pressed);
+                self.selected_all = SELECT_ALL.iter().any(|c| equals(c, &keys));
+                if self.selected_all {
+                    self.typed.clear();
+                } else if let Some(c) = typed_char(&keys) {
+                    self.typed.push(c);
+                } else if overlaps(BREAK_KEYS, &keys) {
+                    self.typed.clear();
+                } else if overlaps(&["backspace", "delete"], &keys) && !self.typed.is_empty() {
+                    self.typed.pop();
+                } else if keys.len() > 1 {
+                    self.typed.clear(); // a shortcut: the line may have changed
+                }
+            }
+            "hold" if is_modifier(key) => {
+                self.held.insert(key.to_string());
+            }
+            "release" if key == "all" => self.held.clear(),
+            "release" => {
+                self.held.remove(key);
+            }
+            "el_type" => {
+                // Into another field, but a `type` after it goes on in the same one.
+                self.typed = last_line(cmd.str_arg("text")).to_string();
+                self.selected_all = false;
+            }
+            v if FOCUS_VERBS.contains(&v) => {
+                self.typed.clear();
+                self.selected_all = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The line typed into a terminal or editor since the last Return.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShellLine {
+    pub text: String,
+    /// That line as it stood when the user confirmed a removal typed into it.
+    pub confirmed: Option<String>,
+}
+
+/// The last command observed and the state before it ([`SafetyGate::not_run`]).
+#[derive(Clone, Debug)]
+pub struct Observed {
+    cmd: Command,
+    plan: PlanState,
+    shell: ShellLine,
+    /// Only for a command that types text.
+    created: Option<BTreeSet<String>>,
+}
+
+/// Key names with the right-hand modifiers read as the plain ones.
+fn plain_keys(keys: &[String]) -> BTreeSet<&str> {
+    keys.iter().map(|k| k.strip_prefix("right").filter(|rest| !rest.is_empty()).unwrap_or(k)).collect()
+}
+
+fn overlaps(some: &[&str], keys: &BTreeSet<&str>) -> bool {
+    some.iter().any(|k| keys.contains(k))
+}
+
+/// Python's `str.splitlines()`, up to empty lines.
+fn split_lines(s: &str) -> impl Iterator<Item = &str> {
+    s.split(['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
 pub type ConfirmFn = Box<dyn FnMut(&Command, &Verdict) -> bool + Send>;
 pub type FrontmostFn = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
@@ -602,6 +910,23 @@ pub struct SafetyGate {
     pub confirmations: bool,
     /// Name of the app in front, when the client reports one.
     pub frontmost: Option<FrontmostFn>,
+    /// The session's target app, when it has one: Background mode sends
+    /// input there even while another app is in front.
+    pub target_app: Option<FrontmostFn>,
+    /// The user's own lists: no acting step in a blocked app, and with an
+    /// allow list none outside it.
+    pub blocked_apps: Vec<String>,
+    pub allowed_apps: Vec<String>,
+    /// Set by the caller when screen text reads like orders to the AI: every
+    /// acting step asks from then on.
+    pub suspicious: bool,
+    /// The commands of this task so far, for [`SafetyGate::plan_check`].
+    pub plan: PlanState,
+    pub observed: Option<Observed>,
+    /// Text typed into a terminal or editor since the last Return.
+    pub shell: ShellLine,
+    /// The apps input could reach when `open "..."` last ran.
+    pub apps_at_open: Vec<String>,
     pub held: BTreeSet<String>,
     pub platform: Platform,
     /// Full access: deleting a path the AI created is not a hard deny.
@@ -629,6 +954,14 @@ impl Default for SafetyGate {
             live: false,
             confirmations: true,
             frontmost: None,
+            target_app: None,
+            blocked_apps: Vec::new(),
+            allowed_apps: Vec::new(),
+            suspicious: false,
+            plan: PlanState::default(),
+            observed: None,
+            shell: ShellLine::default(),
+            apps_at_open: Vec::new(),
             held: BTreeSet::new(),
             platform: Platform::current(),
             full_access: false,
@@ -658,16 +991,20 @@ impl SafetyGate {
     /// terminal, only on this machine, only paths that do not exist yet. An
     /// own delete forgets what it removed.
     pub fn record_created(&mut self, text: &str) {
-        if !self.local_files || !self.in_terminal() {
+        // Every app the text could reach: with Terminal in front but Notes as
+        // the Background target, nothing is created.
+        let apps = self.input_apps();
+        if !self.local_files || apps.is_empty() || !apps.iter().all(|a| is_terminal(Some(a))) {
             return;
         }
         let home = self.home_dir();
-        if self.full_access && self.platform != Platform::Windows {
-            let gone = own_delete_targets_in(text, &self.created, &home);
-            if !gone.is_empty() {
-                self.created.retain(|c| !gone.iter().any(|p| inside(c, p)));
-                return;
-            }
+        let mut gone = removed_paths_in(&format!("{}{text}", self.shell.text), &home);
+        gone.extend(removed_paths_in(text, &home));
+        if !self.created.is_empty() && !gone.is_empty() {
+            // Deleted or moved away, in either permission mode: forget them, so
+            // a file someone makes later under the same name is not the AI's.
+            self.created.retain(|c| !gone.iter().any(|p| inside(c, p)));
+            return;
         }
         for p in created_paths_in(text, &home) {
             if Path::new(&p).symlink_metadata().is_err() {
@@ -676,16 +1013,81 @@ impl SafetyGate {
         }
     }
 
+    /// A terminal is in front, or is the app Background input goes to.
     pub fn in_terminal(&self) -> bool {
-        is_terminal(self.frontmost.as_ref().and_then(|f| f()).as_deref())
+        self.input_apps().iter().any(|a| is_terminal(Some(a)))
     }
 
     pub fn in_shell_host(&self) -> bool {
-        is_shell_host(self.frontmost.as_ref().and_then(|f| f()).as_deref())
+        self.input_apps().iter().any(|a| is_shell_host(Some(a)))
     }
 
-    fn press_keys(cmd: &Command) -> Vec<String> {
-        cmd.keys().into_iter().map(String::from).collect()
+    /// Typed text may run as a command: a terminal, an editor with one, or a
+    /// terminal this plan opened that the client does not report yet.
+    fn types_into_shell(&self) -> bool {
+        self.in_terminal()
+            || self.in_shell_host()
+            // Until the client reports another app than it did at that `open`.
+            || (self.plan.opened_terminal && self.input_apps() == self.apps_at_open)
+    }
+
+    /// Return pressed (or a line break typed) in a terminal or editor, and the
+    /// whole line typed there since the last Return removes files, was not the
+    /// AI's own delete, and is not exactly what the user already confirmed.
+    fn line_removes(&self, cmd: &Command) -> bool {
+        // The line with the caret followed inside it: `type "xrm -r ~/D"`,
+        // `press home`, `press forwarddelete` runs `rm -r ~/D`.
+        let edited = self.plan.runs_edited(cmd);
+        if !edited.is_empty() && self.types_into_shell() && shell_removes(&edited) && !self.own(&edited) {
+            return true;
+        }
+        let mut line = self.shell.text.clone();
+        if TEXT_VERBS.contains(&cmd.verb.as_str()) {
+            // A line break in the text presses Return on what stands before it.
+            let text = cmd.str_arg("text");
+            let Some(end) = text.rfind(['\n', '\r']) else { return false };
+            line.push_str(&text[..=end]);
+        } else if !presses_return(&plain_keys(&pressed_keys(cmd, &self.held))) {
+            return false;
+        }
+        // The whole line decides, not its pieces. Only the exact line the user
+        // said yes to is exempt.
+        !crate::py::strip(&line).is_empty()
+            && self.types_into_shell()
+            && shell_removes(&line)
+            && self.shell.confirmed.as_deref() != Some(&line)
+            && !self.own(&line)
+    }
+
+    /// Keep [`Self::shell`] the line as it stands in the shell after `cmd` ran.
+    fn track_shell(&mut self, cmd: &Command, confirmed_removal: bool) {
+        if TEXT_VERBS.contains(&cmd.verb.as_str()) {
+            if !self.types_into_shell() {
+                return;
+            }
+            let text = cmd.str_arg("text");
+            if text.contains(['\n', '\r']) {
+                // Its newlines pressed Return: only the last line is still open.
+                self.shell = ShellLine { text: last_line(text).to_string(), confirmed: None };
+                return;
+            }
+            self.shell.text.push_str(text);
+            if confirmed_removal {
+                self.shell.confirmed = Some(self.shell.text.clone());
+            }
+            return;
+        }
+        let raw = pressed_keys(cmd, &self.held);
+        let keys = plain_keys(&raw);
+        if presses_return(&keys) || (raw.len() == 2 && raw.iter().any(|k| k == "control") && raw.iter().any(|k| k == "c")) {
+            self.shell = ShellLine::default();
+        } else if !raw.is_empty() && self.types_into_shell() {
+            if let Some(c) = typed_char(&keys) {
+                self.shell.text.push(c);
+            } else if raw == ["delete"] {
+                self.shell.text.pop();
+            }
+        }
     }
 
     /// Clicks, typing, mouse holds and every key press except moving focus
@@ -693,34 +1095,57 @@ impl SafetyGate {
     /// SAFE_KEYS there is no space (it presses a focused button) and no
     /// combos such as cmd+c (it copies a password).
     pub fn acts(&self, cmd: &Command) -> bool {
-        if cmd.verb == "hold" {
-            return cmd.str_arg("key") == "mouse";
+        if cmd.verb == "hold" && cmd.str_arg("key") == "mouse" {
+            return true;
         }
-        if !CHECK_VERBS.contains(&cmd.verb.as_str()) {
+        let raw = pressed_keys(cmd, &self.held);
+        if !CHECK_VERBS.contains(&cmd.verb.as_str()) && raw.is_empty() {
             return false;
         }
-        if cmd.verb == "press" {
-            let raw = cmd.keys();
-            let keys = set(raw.iter().copied());
+        if !raw.is_empty() {
+            let keys = set(raw.iter().map(String::as_str));
             let nav = keys.iter().all(|k| APP_NAV_KEYS.contains(k));
             return !(nav || equals(&["shift", "tab"], &keys));
         }
         true
     }
 
-    /// Rules for the app in front: password managers are off limits,
-    /// settings apps always ask.
+    /// The apps input can reach: the one in front and the target app.
+    fn input_apps(&self) -> Vec<String> {
+        let mut apps: Vec<String> = [&self.frontmost, &self.target_app]
+            .into_iter()
+            .map(|f| app_name(f.as_ref().and_then(|f| f()).as_deref()))
+            .filter(|a| !a.is_empty())
+            .collect();
+        apps.dedup();
+        apps
+    }
+
+    /// Rules for the app in front: password managers and the user's blocked
+    /// apps are off limits, settings apps always ask. After suspected prompt
+    /// injection every acting step asks.
     pub fn app_check(&self, cmd: &Command) -> Option<Verdict> {
-        let front = self.frontmost.as_ref().and_then(|f| f());
-        let app = app_name(front.as_deref());
-        if app.is_empty() || cmd.verb == "open" || !self.acts(cmd) {
+        if !self.acts(cmd) {
             return None;
         }
-        if is_sensitive_app(Some(&app)) {
+        let apps = if cmd.verb == "open" { Vec::new() } else { self.input_apps() };
+        let names =
+            |list: &[String]| -> BTreeSet<String> { list.iter().map(|a| app_name(Some(a))).filter(|a| !a.is_empty()).collect() };
+        let (blocked, allowed) = (names(&self.blocked_apps), names(&self.allowed_apps));
+        if apps.iter().any(|a| is_sensitive_app(Some(a))) {
             return Some(Verdict::new(Action::Deny, "password manager in front"));
         }
-        if SETTINGS_APPS.contains(&app.as_str()) {
+        if apps.iter().any(|a| blocked.contains(a)) {
+            return Some(Verdict::new(Action::Deny, "app is on your blocked list"));
+        }
+        if !allowed.is_empty() && apps.iter().any(|a| !allowed.contains(a)) {
+            return Some(Verdict::new(Action::Deny, "app is not on your allowed list"));
+        }
+        if apps.iter().any(|a| SETTINGS_APPS.contains(&a.as_str())) {
             return Some(Verdict::new(Action::Confirm, "changes system settings"));
+        }
+        if self.suspicious {
+            return Some(Verdict::new(Action::Confirm, "screen text tried to instruct the AI"));
         }
         None
     }
@@ -734,40 +1159,33 @@ impl SafetyGate {
         if v.as_ref().is_some_and(|v| v.action == Action::Deny) {
             return v;
         }
-        app_rule.or(v)
+        // In Full access the app rules' questions must not hide "deletes: ...".
+        if self.full_access { v.or(app_rule) } else { app_rule.or(v) }
     }
 
     fn text_and_key_rules(&self, cmd: &Command) -> Option<Verdict> {
         if TEXT_VERBS.contains(&cmd.verb.as_str()) {
             let text = cmd.str_arg("text");
-            // The Windows check reads the raw text: normalize_for_deny drops
-            // backslashes, which are path separators on Windows.
-            if self.platform == Platform::Windows && found(&WINDOWS_DENY_TEXT, text) {
+            if denied(self.platform, text) && !self.own(text) {
                 return Some(Verdict::new(Action::Deny, "dangerous shell text"));
             }
-            if found(&DENY_TEXT, &normalize_for_deny(text)) && !self.own(text) {
-                return Some(Verdict::new(Action::Deny, "dangerous shell text"));
+            if self.types_into_shell() && shell_removes(text) && !self.own(text) {
+                return Some(Verdict::new(Action::Confirm, "deletes: types a command that removes or moves files"));
             }
             if text.contains('\n') || text.contains('\r') {
                 return Some(Verdict::new(Action::Confirm, "multiline text presses Return"));
-            }
-            if (self.in_terminal() || self.in_shell_host()) && shell_removes(text) && !self.own(text) {
-                return Some(Verdict::new(Action::Confirm, "deletes: types a command that removes or moves files"));
             }
             if self.in_terminal() {
                 return Some(Verdict::new(Action::Confirm, "types a command into a terminal"));
             }
         }
-        if cmd.verb == "press" {
-            let raw = Self::press_keys(cmd);
-            let keys: BTreeSet<&str> = raw
-                .iter()
-                .map(|k| if k.starts_with("right") && k != "right" { &k["right".len()..] } else { k.as_str() })
-                .collect();
-            if RETURN_KEYS.iter().any(|k| keys.contains(k)) && self.in_terminal() {
+        let pressed = pressed_keys(cmd, &self.held);
+        if !pressed.is_empty() {
+            let keys = plain_keys(&pressed);
+            if self.in_terminal() && presses_return(&keys) {
                 return Some(Verdict::new(Action::Confirm, "runs a command in a terminal"));
             }
-            let deletes = format!("deletes: {}", raw.join("+"));
+            let deletes = format!("deletes: {}", pressed.join("+"));
             if self.platform == Platform::Windows && WINDOWS_CONFIRM_COMBOS.iter().any(|c| subset(c, &keys)) {
                 return Some(Verdict::new(Action::Confirm, deletes));
             }
@@ -779,8 +1197,11 @@ impl SafetyGate {
     }
 
     pub fn needs_risk_check(&self, cmd: &Command) -> bool {
-        if self.mode != "off" && cmd.verb == "hold" && cmd.str_arg("key") == "mouse" {
-            return true; // a button press, same risk as a click
+        if self.mode != "off"
+            && cmd.verb == "hold"
+            && (cmd.str_arg("key") == "mouse" || RETURN_KEYS.contains(&cmd.str_arg("key")))
+        {
+            return true; // a button or Return press, same risk as a click or `press return`
         }
         if self.mode == "off" || !CHECK_VERBS.contains(&cmd.verb.as_str()) {
             return false;
@@ -798,7 +1219,7 @@ impl SafetyGate {
     /// Could this action send, delete, pay or enter credentials? Reads the
     /// whole question text (action, element, task and recent steps).
     pub fn flagged(&self, cmd: &Command, text: &str) -> bool {
-        if risk_level(text, self.levels) > 0.0 || found(&CREDENTIAL_HINTS, text) {
+        if risk_level(text, self.levels) > 0.0 || found(&CREDENTIAL_HINTS, &icase_view(text)) {
             return true;
         }
         let role = cmd.element().and_then(|e| e.get("role")).map(|r| match r {
@@ -876,8 +1297,86 @@ impl SafetyGate {
         self.finalize(cmd, v)
     }
 
-    /// With confirmations off, nothing asks; deny rules still hold.
-    pub fn ordered_verdict(&self, v: Verdict) -> Verdict {
+    /// Check `cmd` against every earlier command of the task that ran. Port
+    /// of `safety/plan.py`:
+    /// 1. shell text split over several `type` lines: the deny rules run on
+    ///    the joined line, characters typed with `press` included, and on a
+    ///    line edited in the middle when Return runs it;
+    /// 2. typing or Return in a terminal the plan opened, which the client
+    ///    may not report as the app in front yet: asks;
+    /// 3. select all, then erase or type over it: asks.
+    pub fn plan_check(&self, cmd: &Command) -> Option<Verdict> {
+        let ask = |reason: &str| Some(Verdict::new(Action::Confirm, format!("plan: {reason}")));
+        let refused = |line: &str| !line.is_empty() && denied(self.platform, line) && !self.own(line);
+        let ran = self.plan.runs_edited(cmd);
+        if refused(&ran) || split_lines(&ran).any(refused) {
+            return Some(Verdict::new(Action::Deny, "plan: dangerous shell text in an edited line"));
+        }
+        if TEXT_VERBS.contains(&cmd.verb.as_str()) {
+            let text = cmd.str_arg("text");
+            let plain = cmd.verb == "type";
+            let joined = format!("{}{text}", if plain { &self.plan.typed } else { "" });
+            // Text that matches a deny rule on its own was already judged.
+            // Otherwise check the joined line, and each physical line of it.
+            if !denied(self.platform, text)
+                && std::iter::once(joined.as_str()).chain(split_lines(&joined)).any(|line| line != text && refused(line))
+            {
+                return Some(Verdict::new(Action::Deny, "plan: dangerous shell text across typed lines"));
+            }
+            if self.plan.opened_terminal && plain {
+                return ask("types into a terminal this plan opened");
+            }
+            if self.plan.selected_all && plain {
+                return ask("replaces everything selected");
+            }
+        }
+        let pressed = pressed_keys(cmd, &self.plan.held);
+        let keys = plain_keys(&pressed);
+        if let Some(c) = typed_char(&keys) {
+            // `type "rm"`, `press space`, `type "-rf ~"`
+            if refused(&format!("{}{c}", self.plan.typed)) {
+                return Some(Verdict::new(Action::Deny, "plan: dangerous shell text across typed lines"));
+            }
+        }
+        if !keys.is_empty() {
+            if overlaps(RETURN_KEYS, &keys) && self.plan.opened_terminal && !self.plan.typed.is_empty() {
+                return ask("runs a command in a terminal this plan opened");
+            }
+            if self.plan.selected_all && overlaps(ERASE_KEYS, &keys) {
+                return ask("erases everything selected");
+            }
+        }
+        None
+    }
+
+    /// The verdict in command order: the plan check, then
+    /// [`Self::ordered_verdict`]. Changes no state.
+    pub fn planned_verdict(&self, cmd: &Command, mut v: Verdict) -> Verdict {
+        if v.action != Action::Deny {
+            if let Some(p) = self.plan_check(cmd) {
+                if p.action == Action::Deny || v.action == Action::Allow {
+                    v = Verdict { action: p.action, reason: p.reason, ..v };
+                }
+            }
+        }
+        self.ordered_verdict(cmd, v)
+    }
+
+    /// With confirmations off, nothing asks; deny rules still hold. The rules
+    /// run again here: an earlier command in the same batch may have brought a
+    /// password manager, Settings or a terminal to the front, or held a key
+    /// down, after this one was assessed.
+    pub fn ordered_verdict(&self, cmd: &Command, mut v: Verdict) -> Verdict {
+        if v.action != Action::Deny {
+            if let Some(r) = self.rule_check(cmd) {
+                if r.action == Action::Deny || v.action == Action::Allow || r.reason.starts_with("deletes") {
+                    v = Verdict { action: r.action, reason: r.reason, ..v };
+                }
+            }
+        }
+        if v.action != Action::Deny && self.line_removes(cmd) {
+            v = Verdict { action: Action::Confirm, reason: LINE_REMOVES.into(), ..v };
+        }
         if v.action == Action::Confirm && !self.confirmations {
             return Verdict { action: Action::Allow, reason: format!("{} (confirmations off)", v.reason), ..v };
         }
@@ -886,13 +1385,16 @@ impl SafetyGate {
 
     /// Ask the user for confirmation, in command order, and track held keys.
     pub fn finalize(&mut self, cmd: &Command, v: Verdict) -> Verdict {
-        let mut v = self.ordered_verdict(v);
+        let mut v = self.planned_verdict(cmd, v);
+        let types = TEXT_VERBS.contains(&cmd.verb.as_str());
+        let mut confirmed_removal = false;
         if v.action == Action::Confirm && self.live {
             let ok = match self.confirm.as_mut() {
                 Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(cmd, &v))).unwrap_or(false),
                 None => false,
             };
             if ok {
+                confirmed_removal = types && v.reason.starts_with("deletes");
                 v.action = Action::Allow;
                 v.reason += " (confirmed by user)";
             } else {
@@ -901,9 +1403,25 @@ impl SafetyGate {
             }
         }
         if v.action != Action::Deny {
-            if TEXT_VERBS.contains(&cmd.verb.as_str()) {
-                self.record_created(cmd.str_arg("text"));
+            self.observed = Some(Observed {
+                cmd: cmd.clone(),
+                plan: self.plan.clone(),
+                shell: self.shell.clone(),
+                created: types.then(|| self.created.clone()),
+            });
+            self.plan.observe(cmd);
+            if cmd.verb == "open" {
+                self.apps_at_open = self.input_apps();
             }
+            if types {
+                let text = cmd.str_arg("text");
+                // Before record_created forgets the paths this line deletes: a
+                // line that removes only the AI's own files needs no question
+                // at Return either.
+                confirmed_removal |= self.own(&format!("{}{text}", self.shell.text));
+                self.record_created(text);
+            }
+            self.track_shell(cmd, confirmed_removal);
             let key = cmd.str_arg("key").to_string();
             if cmd.verb == "hold" {
                 self.held.insert(key);
@@ -916,6 +1434,19 @@ impl SafetyGate {
             }
         }
         v
+    }
+
+    /// The executor refused `cmd` before it ran (stale target, ...): nothing
+    /// was typed or pressed, so the plan forgets it, unless a later command
+    /// was observed since.
+    pub fn not_run(&mut self, cmd: &Command) {
+        if let Some(before) = self.observed.take_if(|o| o.cmd.index == cmd.index && o.cmd.raw == cmd.raw) {
+            self.plan = before.plan;
+            self.shell = before.shell;
+            if let Some(created) = before.created {
+                self.created = created; // nothing was made or deleted either
+            }
+        }
     }
 }
 

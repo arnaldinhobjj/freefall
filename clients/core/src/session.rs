@@ -12,9 +12,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
-use crate::lines::{self, Line};
+use crate::lines::{self, Button, Line, canonical_key};
 use crate::media::{self, MediaKind};
-use crate::plan::{self, Mapping};
+use crate::plan::{self, Mapping, PlannedEvent};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
@@ -42,8 +42,18 @@ impl ClientConfig {
     }
 }
 
-const KEEP_FRAMES: usize = 16;
+/// At one frame a second, a planner may take this many seconds over a turn
+/// before its frame is forgotten (the Swift client keeps as many).
+const KEEP_FRAMES: usize = 64;
 const KEEP_TABLES: usize = 8;
+
+/// One `computer.commands` message being run.
+struct Batch {
+    cmds: VecDeque<WireCommand>,
+    results: Vec<CommandResult>,
+    /// The first command is a wait that ends then.
+    wait_until: Option<Instant>,
+}
 
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
@@ -59,7 +69,11 @@ pub struct Client<T: Transport> {
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
-    in_flight: Vec<String>,
+    batches: VecDeque<Batch>,
+    /// The down events of keys and buttons the agent holds, in press order.
+    held: Vec<PlannedEvent>,
+    /// Where the agent last put the pointer, in global points.
+    pointer: Option<(f64, f64)>,
     stopped: bool,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
@@ -85,7 +99,9 @@ impl<T: Transport> Client<T> {
             last_table: None,
             table_serial: 0,
             arbiter: InputArbiter::new(),
-            in_flight: Vec::new(),
+            batches: VecDeque::new(),
+            held: Vec::new(),
+            pointer: None,
             stopped: false,
             log: Vec::new(),
             said: Vec::new(),
@@ -166,7 +182,13 @@ impl<T: Transport> Client<T> {
                 return Ok(false);
             }
         };
-        let frame = self.b.capture.grab(display, &plan)?;
+        let frame = match self.b.capture.grab(display, &plan) {
+            Ok(f) => f,
+            Err(why) => {
+                self.log.push(format!("no frame: {why}"));
+                return Ok(false);
+            }
+        };
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log.push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
@@ -198,7 +220,13 @@ impl<T: Transport> Client<T> {
     }
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
+        let tree = match self.b.ax.tree(target, region, size) {
+            Ok(t) => t,
+            Err(why) => {
+                self.log.push(format!("no element table: {why}"));
+                return Ok(()); // the brain works from the frame alone
+            }
+        };
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -229,30 +257,69 @@ impl<T: Transport> Client<T> {
         )
     }
 
-    /// Receive and handle at most one message.
+    /// Receive and handle at most one message, and finish a `wait` that is
+    /// due. Err means the connection is over; an event this client cannot
+    /// read is logged and skipped (a newer brain may send more kinds).
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
-        let text = match self.t.recv(timeout)? {
-            None | Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+        let due = self.batches.front().and_then(|b| b.wait_until);
+        let timeout = due.map_or(timeout, |t| timeout.min(t.saturating_duration_since(Instant::now())));
+        let event = match self.t.recv(timeout)? {
+            None | Some(Incoming::Binary(_)) => None, // agent voice: not in this skeleton
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
-            Some(Incoming::Text(t)) => t,
+            Some(Incoming::Text(t)) => match BrainEvent::parse(&t) {
+                Ok(event) => {
+                    self.handle(&event)?;
+                    Some(event)
+                }
+                Err(why) => {
+                    self.log.push(format!("event skipped: {why}"));
+                    None
+                }
+            },
         };
-        let event = BrainEvent::parse(&text)?;
-        self.handle(&event)?;
-        Ok(Some(event))
+        self.run_batches()?;
+        Ok(event)
+    }
+
+    /// Run queued commands up to a wait that is not over yet. A wait never
+    /// blocks, so Esc and new events still get through during it.
+    fn run_batches(&mut self) -> Result<(), String> {
+        while let Some(mut b) = self.batches.pop_front() {
+            while let Some(c) = b.cmds.front() {
+                if b.wait_until.is_none()
+                    && let Ok(Line::Wait { ms }) = lines::parse(&c.line)
+                {
+                    b.wait_until = Some(Instant::now() + Duration::from_millis(ms));
+                }
+                if !self.stopped && b.wait_until.is_some_and(|t| Instant::now() < t) {
+                    self.batches.push_front(b);
+                    return Ok(());
+                }
+                b.wait_until = None;
+                let result = self.execute(c);
+                b.results.push(result);
+                b.cmds.pop_front();
+            }
+            self.results.extend(b.results.iter().cloned());
+            self.send(ev::COMMAND_RESULTS, &CommandResults { results: b.results })?;
+        }
+        Ok(())
     }
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
         match event {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
-            BrainEvent::Label(l) => self.labels.push(l.label.clone()),
+            BrainEvent::Label(l) => {
+                if l.label == "Paused" || l.label == "Listening" {
+                    // No task is running any more: drop its commands, let go of its keys.
+                    self.halt();
+                }
+                self.labels.push(l.label.clone());
+            }
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
-                self.in_flight = c.cmds.iter().map(|c| c.cmd_id.clone()).collect();
-                let results: Vec<CommandResult> = c.cmds.iter().map(|c| self.execute(c)).collect();
-                self.in_flight.clear();
-                self.results.extend(results.iter().cloned());
-                self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
+                self.batches.push_back(Batch { cmds: c.cmds.clone().into(), results: Vec::new(), wait_until: None });
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -261,11 +328,15 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
-                    }
+                let target = self.binding().filter(|t| self.target_alive(*t));
+                let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
+                    (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
+                        Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
+                        Err(why) => {
+                            self.log.push(format!("no elements: {why}"));
+                            (Vec::new(), None)
+                        }
+                    },
                     _ => (Vec::new(), None),
                 };
                 let app = match &self.cfg.scope {
@@ -298,18 +369,157 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        if target.is_some_and(|t| !self.target_alive(t)) {
+            return Err("no_target_app".into());
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let events = plan::plan(&line, &mapping)?;
+        if line.point().is_some()
+            && let Some((_, now)) = self.frames.back()
+            && now.frame == mapping.frame
+            && now.region != mapping.region
+        {
+            // The target's window moved since. Its picture is the same, so the brain cannot tell.
+            return Err("stale_target".into());
+        }
+        let events = match &line {
+            Line::Hold { key } => self.hold_events(key),
+            Line::Release { key } => self.release_events(key),
+            _ => plan::plan(&line, &mapping)?,
+        };
         if self.cfg.mode == Mode::DryRun {
+            self.track(&events, true);
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        let via = self.b.input.post(&events, self.cfg.mode, target)?;
+        if events.is_empty() {
+            return Ok(json!({ "via": "noop" })); // already held, or nothing held to release
+        }
+        let events = self.keep_on_target(events)?;
+        let via = self.post(&events)?;
         Ok(json!({ "via": via }))
+    }
+
+    /// Is the bound app instance still the one the user picked? False for
+    /// good once the frame guard tripped.
+    fn target_alive(&self, t: TargetBinding) -> bool {
+        self.guard.tripped().is_none() && self.b.probe.start_time(t.pid) == Some(t.start_time)
+    }
+
+    /// Drive mode with a bound target: system input lands on whatever is
+    /// under the pointer, so refuse a press or scroll outside the target's
+    /// windows (the frame's padding, a gap between two windows).
+    fn keep_on_target(&self, mut events: Vec<PlannedEvent>) -> Result<Vec<PlannedEvent>, String> {
+        let Some(target) = self.binding().filter(|_| self.cfg.mode == Mode::Drive) else { return Ok(events) };
+        const REFUSED: &str = "off_target_window: that point is not on the target app's windows";
+        if matches!(events[0], PlannedEvent::MouseDown { .. }) {
+            // `hold mouse` presses where the pointer is: put it where the agent left it.
+            let (x, y) = self.pointer.ok_or(REFUSED)?;
+            events.insert(0, PlannedEvent::MouseMove { x, y });
+        }
+        let windows = self.b.capture.windows();
+        let mut at = None;
+        for e in &events {
+            match e {
+                PlannedEvent::MouseMove { x, y } => at = Some((*x, *y)),
+                PlannedEvent::MouseDown { .. } | PlannedEvent::MouseUp { .. } | PlannedEvent::Scroll { .. } => {
+                    let Some((x, y)) = at else { continue }; // a release alone always goes through
+                    let on = |r: [f64; 4]| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+                    if !windows.iter().any(|w| w.owner == target && w.on_screen && on(w.rect)) {
+                        return Err(REFUSED.into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(events)
+    }
+
+    /// Post input and keep track of what stays pressed.
+    fn post(&mut self, events: &[PlannedEvent]) -> Result<&'static str, String> {
+        let posted = self.b.input.post(events, self.cfg.mode, self.binding());
+        self.track(events, posted.is_ok());
+        if posted.is_err() {
+            self.release_all();
+        }
+        posted
+    }
+
+    fn track(&mut self, events: &[PlannedEvent], posted: bool) {
+        for e in events {
+            match e {
+                PlannedEvent::KeyDown { .. } | PlannedEvent::MouseDown { .. } => self.held.push(e.clone()),
+                // After an error, how far it got is unknown: count everything pressed as held.
+                PlannedEvent::KeyUp { .. } | PlannedEvent::MouseUp { .. } if posted => {
+                    if let Some(i) = self.held.iter().rposition(|d| release_of(d) == *e) {
+                        self.held.remove(i);
+                    }
+                }
+                PlannedEvent::MouseMove { x, y } => self.pointer = Some((*x, *y)),
+                _ => {}
+            }
+        }
+    }
+
+    fn hold_events(&self, key: &str) -> Vec<PlannedEvent> {
+        let down = match key {
+            "mouse_left" => PlannedEvent::MouseDown { button: Button::Left },
+            "mouse_right" => PlannedEvent::MouseDown { button: Button::Right },
+            "mouse_middle" => PlannedEvent::MouseDown { button: Button::Middle },
+            _ => PlannedEvent::KeyDown { key: key.into() },
+        };
+        let already = self.held.iter().any(|h| match (h, &down) {
+            (PlannedEvent::KeyDown { key: a }, PlannedEvent::KeyDown { key: b }) => canonical_key(a) == canonical_key(b),
+            (PlannedEvent::MouseDown { .. }, PlannedEvent::MouseDown { .. }) => true, // one button at a time
+            _ => false,
+        });
+        if already { Vec::new() } else { vec![down] }
+    }
+
+    fn release_events(&self, key: &str) -> Vec<PlannedEvent> {
+        let wanted = |e: &&PlannedEvent| match e {
+            PlannedEvent::MouseDown { .. } => matches!(key, "mouse" | "all"),
+            PlannedEvent::KeyDown { key: k } => key == "all" || canonical_key(k) == canonical_key(key),
+            _ => false,
+        };
+        self.held.iter().rev().filter(wanted).map(release_of).collect()
+    }
+
+    /// Release what the agent holds down; returns the names for the NACK.
+    fn release_all(&mut self) -> Vec<String> {
+        let held = std::mem::take(&mut self.held);
+        if self.cfg.mode == Mode::DryRun {
+            return Vec::new(); // only planned, never pressed
+        }
+        // One at a time, so that one that fails does not keep the others down.
+        for down in held.iter().rev() {
+            if let Err(why) = self.b.input.post(&[release_of(down)], self.cfg.mode, self.binding()) {
+                self.log.push(format!("release failed: {why}"));
+            }
+        }
+        held.iter()
+            .map(|e| match e {
+                PlannedEvent::MouseDown { button: Button::Left } => "mouse_left".into(),
+                PlannedEvent::MouseDown { button: Button::Right } => "mouse_right".into(),
+                PlannedEvent::MouseDown { button: Button::Middle } => "mouse_middle".into(),
+                PlannedEvent::KeyDown { key } => key.clone(),
+                other => other.to_string(),
+            })
+            .collect()
+    }
+
+    /// Drop commands still waiting and release held input. Returns the ids
+    /// that will get no result, and what was released.
+    fn halt(&mut self) -> (Vec<String>, Vec<String>) {
+        let mut ids = Vec::new();
+        for b in self.batches.drain(..) {
+            ids.extend(b.results.into_iter().map(|r| r.cmd_id));
+            ids.extend(b.cmds.into_iter().map(|c| c.cmd_id));
+        }
+        (ids, self.release_all())
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -361,9 +571,15 @@ impl<T: Transport> Client<T> {
     }
 
     /// Feed one user input event from the OS monitor. Esc twice stops the
-    /// session for good; other user input NACKs what is in flight.
+    /// session for good; other user input NACKs what is in flight. Both
+    /// release every key and button the agent holds down.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        let busy = !self.in_flight.is_empty();
+        // In background mode the user keeps working in other apps: only Esc twice stops the agent.
+        let busy = match self.cfg.mode {
+            Mode::Background => false,
+            Mode::DryRun => !self.batches.is_empty(),
+            Mode::Drive => !self.batches.is_empty() || !self.held.is_empty(),
+        };
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
@@ -373,8 +589,8 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
-        let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released: Vec::new() };
-        self.send(ev::INPUT_NACK, &nack)?;
+        let (cmd_ids, released) = self.halt();
+        self.send(ev::INPUT_NACK, &InputNack { scope, cmd_ids, released })?;
         Ok(d)
     }
 
@@ -388,5 +604,21 @@ impl<T: Transport> Client<T> {
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
         };
         self.send(ev::CLIENT_STATE, &state)
+    }
+}
+
+/// The event that lets go of a held key or button.
+fn release_of(down: &PlannedEvent) -> PlannedEvent {
+    match down {
+        PlannedEvent::MouseDown { button } => PlannedEvent::MouseUp { button: *button },
+        PlannedEvent::KeyDown { key } => PlannedEvent::KeyUp { key: key.clone() },
+        other => other.clone(),
+    }
+}
+
+/// However the session ends (brain gone, error, quit), nothing stays pressed.
+impl<T: Transport> Drop for Client<T> {
+    fn drop(&mut self) {
+        self.release_all();
     }
 }

@@ -25,9 +25,11 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from ..commands import POINTER, Rejected, parse_line
+from .. import instructions
+from ..commands import POINTER, STRING_VERBS, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
+from .addressee import words
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
@@ -48,7 +50,8 @@ Tools:
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
-- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends; delegate again while it works to change or add to that job), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+  Also delegate, in the user's exact words, anything about Freefall itself: "remember that...", "forget that...", "make your notes bigger", "clear your notes", "turn Live off".
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -57,7 +60,8 @@ PERMISSION_PROMPTS = {
     "default": (
         "\n\nPermission mode: Default. Before you call act or task delegate for a new request, repeat the "
         "request back in one short sentence and ask \"Should I go ahead?\". Act only after the user says yes; "
-        "if they say no or change it, do not act. find, check and say need no confirmation."
+        "if they say no or change it, do not act. find, check, say and requests about Freefall itself need no "
+        "confirmation."
     ),
     "full_access": (
         "\n\nPermission mode: Full access. For each request, first say in one short sentence what you are "
@@ -66,8 +70,9 @@ PERMISSION_PROMPTS = {
 }
 
 
-def live_prompt(permissions: str | None = None) -> str:
-    return LIVE_PROMPT + PERMISSION_PROMPTS.get(permissions or "", "")
+def live_prompt(permissions: str | None = None, rules: str | None = None) -> str:
+    """rules: the user's custom instructions (instructions.hint)."""
+    return LIVE_PROMPT + PERMISSION_PROMPTS.get(permissions or "", "") + (f"\n\n{rules}" if rules else "")
 
 
 TOOLS = [
@@ -111,6 +116,14 @@ TOOLS = [
 
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 RAW_TOLERANCE_PX = 16
+FAILED = re.compile(r"denied|refused|error|skipped|busy")
+
+
+def failed(line: str, status: str) -> bool:
+    """Did `line` fail? `status` is "<line> (<outcome>)": only the outcome
+    counts, not the words of the line (type "no error found")."""
+    outcome = status[len(line):] if status.startswith(line) else re.sub(r'"(?:[^"\\]|\\.)*"', "", status)
+    return FAILED.search(outcome) is not None
 
 
 @dataclass
@@ -191,6 +204,7 @@ class LiveAgent:
         self.video = video if video in VIDEO_MODES else "continuous"
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
+        self.cut_off = False  # muted mid-sentence: a cloud model may still act on the half it heard
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
@@ -201,11 +215,13 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.user_done = False
+        self.heard_text = ""  # the user's last sentences, as transcribed (_heard)
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(live_prompt(getattr(self.s, "permissions", None)), TOOLS)
+        await self.backend.connect(live_prompt(self.s.permissions, self.s.standing_rules()), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -232,6 +248,20 @@ class LiveAgent:
             if t is not me:  # a `hear` that stops the running task goes on to start the next
                 t.cancel()
 
+    def hearing(self) -> bool:
+        """The user is mid-sentence, or what they said is still being
+        transcribed or read (local Live only; a cloud model hears by itself)."""
+        return bool(getattr(self.backend, "hearing", False)) or any(
+            t.get_name() == "hear" and not t.done() for t in self.tasks)
+
+    def drop_speech(self) -> None:
+        """The user pressed or typed Stop: what was said before it must not
+        run after it. Not for other stops (the mouse moved, a permission is
+        missing, a new request): there the user may be saying what comes next."""
+        drop = getattr(self.backend, "drop_pending", None)
+        if drop is not None:
+            drop()
+
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
         try:
@@ -240,6 +270,16 @@ class LiveAgent:
             self.audio_dropped = getattr(self, "audio_dropped", 0) + 1
             if self.audio_dropped % 50 == 1:
                 live_log.warning("live dropped microphone audio: the audio queue is full (%d chunks)", self.audio_dropped)
+
+    async def mute(self) -> None:
+        """The user muted the microphone: a sentence cut off by it never runs."""
+        while not self.audio_q.empty():
+            self.audio_q.get_nowait()
+        self.cut_off = self.s.clock.now() - self.last_voice_t < self.s.cfg.live_silence_ms / 1000
+        try:
+            await self.backend.drop_audio()
+        except Exception as exc:
+            self.metrics.errors.append(f"mute: {exc}"[:200])
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
@@ -250,7 +290,34 @@ class LiveAgent:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+                self.cut_off = False
+            # A dropped socket (the backend reconnects by itself, or its event
+            # stream ends and closes Live) must not end this loop: the mic
+            # would stay deaf for the rest of the session. Try the same chunk
+            # again for a moment, so no word is lost.
+            for attempt in range(20):
+                try:
+                    await self.backend.send_audio(pcm, 24000)
+                    break
+                except Exception as exc:
+                    if attempt == 0:
+                        self._send_failed("audio", exc)
+                    await asyncio.sleep(0.1)
+
+    def _send_failed(self, what: str, exc: Exception) -> None:
+        self.metrics.errors.append(f"{what}: {type(exc).__name__}: {exc}"[:200])
+        del self.metrics.errors[:-50]
+        live_log.info("live could not send %s: %s", what, type(exc).__name__)
+
+    async def _send_frame(self, frame: Frame, note: str = "") -> bool:
+        """send_frame, except that a failure counts as "not sent": the next
+        frame tries again (see _audio)."""
+        try:
+            return await self.backend.send_frame(frame, note)
+        except Exception as exc:
+            self._send_failed("frame", exc)
+            await asyncio.sleep(0.1)
+            return False
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -283,7 +350,7 @@ class LiveAgent:
                 await asyncio.sleep(0.1)
                 continue
             last_sent = time.monotonic()
-            if await self.backend.send_frame(f):
+            if await self._send_frame(f):
                 self.metrics.frames_sent += 1
 
     async def _changes(self) -> None:
@@ -297,7 +364,7 @@ class LiveAgent:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)
                 if f is not None and prev is not None and idle > self.keepalive_s:
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+                    await self._send_frame(f)  # keeps the 120 s idle timer away
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
@@ -317,7 +384,7 @@ class LiveAgent:
             if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
                 send, note = self._crop(f, img, box)
                 self.metrics.crops_sent += 1
-            if await self.backend.send_frame(send, note):
+            if await self._send_frame(send, note):
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
@@ -333,6 +400,17 @@ class LiveAgent:
         return Frame(buf.getvalue(), x1 - x0, y1 - y0, f.t, seq=f.seq, meta=dict(f.meta, crop=[x0, y0, x1 - x0, y1 - y0])), note
 
     async def _events(self) -> None:
+        try:
+            await self._pump_events()
+        except Exception as exc:
+            # The stream broke without a "closed": nothing would be heard any
+            # more, so turn Live off instead of leaving it on and deaf.
+            self.metrics.errors.append(f"events: {type(exc).__name__}: {exc}"[:200])
+            live_log.warning("live event stream failed: %s", type(exc).__name__)
+            if self.s.live is self:
+                await self.s.live_stop(disconnected=True)
+
+    async def _pump_events(self) -> None:
         async for ev in self.backend.events():
             try:
                 await self._on_event(ev)
@@ -348,11 +426,13 @@ class LiveAgent:
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s
         if ev.kind == "tool_call":
-            t = asyncio.create_task(self._tool(ev))
+            t = asyncio.create_task(self._tool(ev), name=ev.name)
             self.tasks.add(t)
             t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_in":
-            self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            self.user_text = ev.text if ev.final or self.user_done else self.user_text + ev.text
+            self.user_done = ev.final  # the next words belong to a new sentence
+            self.heard_text = (self.heard_text + (" " if ev.final else "") + ev.text)[-1000:]
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
         elif ev.kind == "transcript_out":
@@ -365,6 +445,9 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                if self.backend.name == "local":
+                    s.warm_soon()  # speech-to-text, the judge and the planner come next
+                self.heard_text += " "
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
@@ -374,6 +457,7 @@ class LiveAgent:
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
+            self.cut_off = False
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
@@ -383,6 +467,11 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
+        # Local Live's hear and hear_partial only carry sentences that ended
+        # before the mute (LocalLiveBackend.drop_audio, Session.hear_partial).
+        if self.cut_off and ev.name not in ("hear", "hear_partial"):
+            await self._reply(ev, {"ok": False, "error": "the user muted the microphone mid-sentence: ignore it"})
+            return
         handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say,
                    "task": self.tool_task, "hear": self.tool_hear, "hear_partial": self.tool_hear_partial}.get(ev.name)
         try:
@@ -421,7 +510,8 @@ class LiveAgent:
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
-        m = REF.search(line)
+        verb = line.split(None, 1)[0].lower() if line.split() else ""
+        m = None if verb in STRING_VERBS and verb != "point" else REF.search(line)  # type "ping @t1" is text, not a target
         if m:
             desc = m.group(1) or m.group(2)
             if desc:
@@ -470,7 +560,7 @@ class LiveAgent:
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
-                if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
+                if failed(resolved or "", status):
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
@@ -509,11 +599,34 @@ class LiveAgent:
         await self.s.emit("say", text=text[:300])
         return {"ok": True}
 
+    HEARD_WAIT_S = 2.0
+
+    async def _heard(self, text: str) -> bool:
+        """Did the user say this? The transcript can arrive after the tool call."""
+        want = set(words(text))
+        end = time.monotonic() + self.HEARD_WAIT_S
+        while len(want & set(words(self.heard_text))) < 0.7 * len(want):
+            if time.monotonic() >= end:
+                return False
+            await asyncio.sleep(0.05)
+        return True
+
     async def tool_task(self, op: str = "status", text: str = "") -> dict:
         s = self.s
         if op == "delegate":
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
+            rule = instructions.parse(text)
+            if rule is not None and rule.kind != "show" and not await self._heard(rule.text or text):
+                # The model writes this text, and it reads the screen: a page
+                # must not be able to leave an instruction behind.
+                return {"ok": False, "error": "not saved: I did not hear the user say that; pass their exact words"}
+            if (line := await s.own_request(text)) is not None:
+                return {"ok": True, "note": line}
+            if await s.steer_job(text, always=True):
+                if s.job is None or s.job.done():
+                    return {"ok": True, "state": "stopped"}
+                return {"ok": True, "task_id": s.current, "note": "added to the job that is running"}
             try:
                 t = await s.start(text)
             except ValueError as exc:

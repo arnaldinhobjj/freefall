@@ -20,6 +20,7 @@ import http
 import json
 import logging
 import os
+import re
 import secrets
 import struct
 import sys
@@ -100,6 +101,36 @@ class Hub:
             self.sessions.discard(s)
             await s.close()
 
+    @staticmethod
+    async def hung_up(reader, writer):
+        """Return once the caller has closed its connection. End of file alone
+        may only mean that it has nothing more to send and still reads; after
+        a full close, writing fails too (on the first write or the next one).
+        Spaces in front of the JSON answer change nothing for a reader."""
+        await reader.read()
+        try:
+            while not writer.is_closing():
+                writer.write(b" ")
+                await writer.drain()
+                await asyncio.sleep(0.1)
+        except OSError:
+            pass
+
+    async def while_connected(self, reader, writer, call):
+        """Run `call` until it ends or its caller hangs up: an agent whose act
+        was cancelled, or that quit, must not go on clicking."""
+        work = asyncio.create_task(call)
+        gone = asyncio.create_task(self.hung_up(reader, writer))
+        try:
+            await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if not work.done():
+                raise ValueError("the caller disconnected")
+            return work.result()
+        finally:
+            for task in (work, gone):
+                task.cancel()
+            await asyncio.gather(work, gone, return_exceptions=True)
+
     async def control(self, reader, writer, *, token=None):
         try:
             req = json.loads(await asyncio.wait_for(reader.readline(), 5))
@@ -115,7 +146,8 @@ class Hub:
             else:
                 s = next(iter(self.sessions))
                 await s.agent_notice(req)
-                result = {"value": await s.call(**req)}
+                call = s.call(**req)
+                result = {"value": await (self.while_connected(reader, writer, call) if req.get("op") == "act" else call)}
         except ValueError as exc:
             result = {"error": str(exc)}
         except Exception:
@@ -123,6 +155,8 @@ class Hub:
         try:
             writer.write(json.dumps(result).encode() + b"\n")
             await writer.drain()
+        except OSError:
+            pass  # the caller is gone: nobody to answer
         finally:
             writer.close()
 
@@ -182,10 +216,20 @@ class _ProbeFilter(logging.Filter):
         return not probe
 
 
+class _TokenFilter(logging.Filter):
+    """At debug level websockets logs every handshake header, the token too."""
+    def filter(self, record):
+        text = record.getMessage()
+        if "bearer " in text.lower():
+            record.msg, record.args = re.sub(r"(?i)(bearer\s+)\S+", r"\1[hidden]", text), None
+        return True
+
+
 def ws_logger() -> logging.Logger:
     log = logging.getLogger("freefall.server.ws")
     if not any(isinstance(f, _ProbeFilter) for f in log.filters):
         log.addFilter(_ProbeFilter())
+        log.addFilter(_TokenFilter())
     return log
 
 

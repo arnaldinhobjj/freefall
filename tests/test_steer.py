@@ -17,7 +17,8 @@ from test_live import jpeg
 
 
 @pytest.mark.parametrize("said", [
-    "no, the second one", "No. The other tab.", "actually use Safari", "also cc Maria", "and make it bold",
+    "the blue one", "send it to Paulo", "change the date to Friday", "add Maria too", "use the blue one",
+    "don't send it to Maria", "no, the second one", "No. The other tab.", "actually use Safari", "also cc Maria", "and make it bold",
     "wait, not that file", "use the work account instead", "I meant the March invoice", "the last one",
     "send it to Paulo instead", "— not that one", "make it shorter", "go back", "wrong window",
 ])
@@ -27,6 +28,9 @@ def test_a_change_to_the_running_task_is_a_steer(said):
 
 @pytest.mark.parametrize("said", [
     "open Notes", "search the web for weather in Lisbon", "quit Calculator", "what is on my calendar today",
+    "use Safari to find flights to Lisbon", "use the calculator to add 5 and 7", "do not disturb on",
+    "the next meeting, when is it", "more info about this app", "pick a restaurant for tonight",
+    "don't let my screen sleep",
     "scroll down", "", "close the window", "notify me when the build ends",
 ])
 def test_a_new_request_is_not_a_steer(said):
@@ -57,7 +61,7 @@ class RunningBrain:
     def __init__(self):
         self.steered = []
 
-    def steer(self, text):
+    def steer(self, text, question=False):
         self.steered.append(text)
 
 

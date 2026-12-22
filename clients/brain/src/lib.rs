@@ -9,7 +9,7 @@
 //! | [`commands`]    | `commands.py`               |
 //! | [`elements`]    | `elements.py`               |
 //! | [`decide`]      | `decide/base.py`, `decide/local.py` |
-//! | [`safety`]      | `safety/gate.py`, `safety/killswitch.py` |
+//! | [`safety`]      | `safety/gate.py`, `safety/plan.py`, `safety/killswitch.py` |
 //! | [`redact`]      | `redact.py`                 |
 //! | [`instant`]     | `instant.py`                |
 //! | [`mapping`]     | `act/mapping.py`, `types.py` (geometry) |
@@ -20,6 +20,9 @@
 //!
 //! `tests/golden.rs` checks every module against outputs recorded from the
 //! Python code (`fixtures/golden.json`, made by `scripts/gen_golden.py`).
+
+// Nested `if let` predates let chains (Rust 1.88); either form is fine here.
+#![allow(clippy::collapsible_if)]
 
 pub mod clock;
 pub mod commands;

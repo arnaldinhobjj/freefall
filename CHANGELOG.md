@@ -6,6 +6,44 @@ until 1.0, a minor version may change behaviour.
 
 ## Unreleased
 
+### Closer to a real assistant (#51)
+- "Wait, don't send that, change the title first" holds the send, with or
+  without the name, typed or spoken, and the task goes on with the change.
+- Answer an approval card by typing or saying it: a plain no declines; only a
+  clear yes approves, and by voice it must also say Freefall's name.
+- A "yes" to the saved-address question at a checkout still gets the payment
+  card. The card quotes the cost Freefall read.
+- Take the mouse and Freefall pauses, then carries on. A failed step is
+  planned again instead of ending the task, and long tasks have more room.
+- Notes and marks stay until you clear them, close them with the X, or scroll,
+  move or cover their window (`notes_stay`). New: freehand lines and panels.
+- "How do I export?" is shown on screen in every mode, not done for you.
+- The microphone has a mute button and ⌘D while Live stays on; "turn Live off"
+  works by voice; Live says once an hour that it still listens.
+- Live never plays the cloud model's voice; its words show in the bubble.
+- Approval cards show the real time left. The overlay never takes the keyboard:
+  Return and Esc no longer answer a card.
+- Settings: edit your custom instructions; Countdown and Careful now work.
+
+### Bug fixes in the brain (#53)
+- Commands: a reply cut off by the token limit no longer runs its half-written
+  last line; "close all tabs" and "open google.com" are no longer taken for
+  app names; fields and buttons without a name work on Windows and Linux.
+- Voice: "ok, hold on" or "yes, but the other one" no longer counts as a yes;
+  "stop" also stops a request still being judged; a failed send no longer
+  leaves Live on but deaf.
+- Session: text typed during an instant command is no longer lost; turning
+  Live off stops the task it started; an agent that disconnects mid-act no
+  longer leaves its other lines running.
+- Safety: more ways around the delete and payment questions are closed (held
+  keys, edited lines, a background terminal). A project's `freefall.toml` can
+  only tighten your app and privacy limits, and its `data_dir` is ignored.
+- Settings: a mistyped on/off value is now an error instead of silently off.
+- Providers: refused, blocked or non-model answers are clear errors; the
+  connection is reused between turns; an API key never shows in an error.
+- Learning and instructions: "delete my instructions.docx" no longer wipes
+  your saved instructions; a damaged file no longer stops lessons.
+
 ### Hands free and the app
 - Freefall is silent by default and never speaks while Live listens, so it
   cannot hear itself and repeat a step; its words show in the bubble (#32, #38).
@@ -49,6 +87,11 @@ until 1.0, a minor version may change behaviour.
 - Brain token auth, a confirmation before typing into a terminal (#1).
 
 ### Speed
+- Quicker first action: planner turns reuse one connection per model host,
+  hands free the sentence is transcribed during the pause that ends it, and
+  speech opens the connections. `python -m freefall.bench_first_action`
+  measures the path against simulated models; the run log's `first_action`
+  event says which stage the wait was in.
 - The remote risk check runs only when offline checks flag an action; warm
   connections, click by name, streamed speech-to-text (#2).
 - The planner is warmed while you talk, OpenRouter picks its fastest host,
@@ -61,6 +104,14 @@ until 1.0, a minor version may change behaviour.
 ### Rust
 - The brain's core logic, providers, voice and server helpers are ported to
   Rust in `clients/brain` with parity tests against Python (#3, #7).
+- The Windows and Linux client core releases held keys and buttons on every
+  stop, waits when told to wait, scrolls the right way, reads command lines as
+  loosely as the brain does, and in Private mode never acts outside the
+  target's windows or on a process that took over its pid.
+- Linux: password fields of Qt and GTK 4 apps are recognised. Windows:
+  `delete` is the Delete key and a typed line break presses Return.
+- The Rust safety gate has the plan and app rules it lacked. Model calls never
+  follow redirects, which could have carried the API key to another host.
 
 ### Project
 - Windows brain tests pass and block CI; mypy checks every module (#8).

@@ -59,7 +59,21 @@ public final class Executor {
     public var targetApp: String?
     public let poster: EventPoster
     public let clock: SessionClock
-    public private(set) var held = HeldState()
+    /// Changed on the session's input queue, read from the main thread too.
+    public private(set) var held: HeldState {
+        get { lock.lock(); defer { lock.unlock() }; return _held }
+        set { lock.lock(); defer { lock.unlock() }; _held = newValue }
+    }
+    private var _held = HeldState()
+    private let lock = NSLock()
+    /// How often `stopRunning` was called. A command carries the count it was
+    /// queued at; once they differ it posts nothing more.
+    public var stops: Int { lock.lock(); defer { lock.unlock() }; return _stops }
+    private var _stops = 0
+    /// The count the running command was queued at (input queue only).
+    private var runningSince: Int?
+    /// A stop came while the running command was at work (input queue only).
+    private var stopped: Bool { runningSince.map { $0 != stops } ?? false }
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
@@ -135,6 +149,12 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// Drive in Private mode: keys go to the frontmost app, so they may be
+    /// posted only while that is the target. Replaceable in tests.
+    public lazy var targetIsFront: () -> Bool = { [unowned self] in
+        guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return false }
+        return self.frontmostPID() == pid
+    }
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
     /// How long `axType` polls `AXValue` after an AX write returns success, so
@@ -192,6 +212,11 @@ public final class Executor {
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
         if case .open(let name) = cmd { return open(name) }
+        if case .type(let text) = cmd, mode == .drive || mode == .background,
+           let body = Self.beforeReturn(text), typesIntoOneLine() {
+            let typed = body.isEmpty ? ExecOutcome(ok: true, via: "noop") : execute(.type(text: body), mapping: mapping)
+            return typed.ok ? pressReturn(after: typed, mapping: mapping) : typed
+        }
         var planHeld = held
         let planned: [OSEvent]
         do {
@@ -230,6 +255,11 @@ public final class Executor {
                     return out
                 }
             }
+            // Releases always go through; a new key or text must reach the target.
+            if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), !waitTargetFront() {
+                return ExecOutcome(ok: false, error: "off_target_window: \(targetApp ?? "the target app") is not in front, so keys would reach another app; "
+                    + "open it or click in it first", via: "none", planned: planned, cursor: cursor)
+            }
             let t = clock.now()
             do {
                 try postAll(planned, to: .system)
@@ -245,6 +275,7 @@ public final class Executor {
     func postAll(_ evs: [OSEvent], to target: PostTarget) throws {
         do {
             for e in evs {
+                if stopped { throw PostError.stopped }
                 try poster.post(e, to: target)
                 if e.kind != .sleep { postedCount += 1 }
                 // Track only events actually posted, including partial chords and drags.
@@ -257,6 +288,8 @@ public final class Executor {
                 default: break
                 }
             }
+        } catch PostError.stopped {
+            throw PostError.stopped  // whoever stopped it releases what is held
         } catch {
             releaseAll()
             throw error
@@ -289,15 +322,20 @@ public final class Executor {
         lastPID = pid
         let app = AXNode.application(pid: pid)
 
-        // AX first.
+        // Clicks, Tab, Return and Escape can move the focus: a field clicked
+        // before them is no longer where typed text belongs.
+        if Self.movesFocus(cmd) { lastFocused = nil }
+
+        // AX first. AX actions carry no modifiers, so while keys are held
+        // (cmd-click, shift-return) the events below do it.
         switch preferAX ? cmd : .wait(ms: 0) {
-        case .click(_, _, let button, let count) where button == .left && count == 1:
+        case .click(_, _, let button, let count) where button == .left && count == 1 && held.isEmpty:
             if let p = cursor, let hit = app.elementOrDeepest(at: p) {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
             }
         case .type(let text):
             if let out = axType(text, app: app, planned: planned) { return out }
-        case .press(let keys) where keys.count == 1:
+        case .press(let keys) where keys.count == 1 && held.isEmpty:
             if let out = axPress(keys[0], app: app, planned: planned) { return out }
         default:
             break
@@ -315,6 +353,44 @@ public final class Executor {
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
     }
 
+    /// `text` without the line breaks at its end, or nil when it has none.
+    static func beforeReturn(_ text: String) -> String? {
+        guard let last = text.last, last.isNewline else { return nil }
+        return String(text[..<(text.lastIndex { !$0.isNewline }.map(text.index(after:)) ?? text.startIndex)])
+    }
+
+    /// Whether text typed now lands in a one-line field (an address or search
+    /// bar). There a line break at the end means Return: put in as text it is
+    /// dropped and the page never opens. Replaceable in tests.
+    lazy var typesIntoOneLine: () -> Bool = { [unowned self] in
+        guard let pid = self.mode == .drive ? self.frontmostPID() : self.targetPID(at: nil) else { return false }
+        let focused = AXNode.application(pid: pid).focused
+        // Drive's keys follow the real focus; Background's text may go to the field clicked last (axType).
+        let nodes = self.mode == .drive ? [focused] : [focused, self.lastFocused]
+        return nodes.compactMap { $0 }.first { $0.isText && $0.pid == pid }.map { AXNode.singleLineRoles.contains($0.role) } ?? false
+    }
+
+    /// A real Return key after text that went in. The outcome keeps how and
+    /// what was typed; a Return that could not be sent is an error.
+    func pressReturn(after typed: ExecOutcome, mapping: Mapping?) -> ExecOutcome {
+        let key = run(eventsOnly: true) { execute(.press(keys: ["return"]), mapping: mapping) }
+        var out = typed
+        out.ok = key.ok
+        out.error = key.error
+        out.postedAt = key.postedAt ?? typed.postedAt
+        out.planned = typed.planned + key.planned
+        out.observed["return"] = key.ok ? "pressed" : "not pressed; the text is already in the field"
+        return out
+    }
+
+    static func movesFocus(_ cmd: Command) -> Bool {
+        switch cmd {
+        case .click, .double, .drag: return true
+        case .press(let keys): return keys.last.map { ["tab", "return", "escape"].contains($0) } ?? false
+        default: return false
+        }
+    }
+
     /// Press a button-like element, or focus a text element.
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
         var node: AXNode? = hit
@@ -325,6 +401,7 @@ public final class Executor {
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
                 lastFocused = n
                 replaceOnType = AXNode.singleLineRoles.contains(n.role) ? n : nil
+                if n.role == "AXTextArea" { n.placeCaret(at: cursor) }  // text goes where the click was
                 var obs = n.summary
                 obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
                 return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
@@ -427,6 +504,10 @@ public final class Executor {
     func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
         let candidates = [app.focused, lastFocused].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
         guard let node = candidates.first else { return nil }
+        return axType(text, into: node, planned: planned)
+    }
+
+    func axType(_ text: String, into node: AXNode, planned: [OSEvent]) -> ExecOutcome? {
         let replace = replaceOnType.map { CFEqual($0.element, node.element) } ?? false
         replaceOnType = nil
         return axType(text, field: AXTextField(node), planned: planned, replace: replace)
@@ -537,7 +618,44 @@ public final class Executor {
             }
         }
         if done.wait(timeout: .now() + 5) == .timedOut { return "open_timeout" }
-        return failed ? "open_failed" : nil
+        if failed { return "open_failed" }
+        // macOS may open an app and still refuse to bring it forward
+        // ("Denying Calculator the right to be in front"). Accessibility may
+        // do it all the same.
+        if activate, !Executor.frontIs(target), let pid = NSWorkspace.shared.runningApplications
+            .first(where: { Executor.isRunning($0, target) })?.processIdentifier {
+            _ = AXNode.application(pid: pid).set(kAXFrontmostAttribute, kCFBooleanTrue)
+        }
+        return nil
+    }
+
+    /// Whether a running app is the one `open` meant. By bundle id too:
+    /// Safari runs from another path than the one it is opened by.
+    static func isRunning(_ app: NSRunningApplication, _ target: OpenTarget) -> Bool {
+        switch target {
+        case .folder: return app.bundleIdentifier == "com.apple.finder"
+        case .app(let path):
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            if app.bundleURL?.standardizedFileURL.path == url.path { return true }
+            guard let id = app.bundleIdentifier else { return false }
+            return Bundle(url: url)?.bundleIdentifier == id
+        }
+    }
+
+    static func frontIs(_ target: OpenTarget) -> Bool { Apps.frontmost.map { isRunning($0, target) } ?? false }
+
+    /// Whether what `open` opened is the front app. Replaceable in tests.
+    public var isInFront: (OpenTarget) -> Bool = { Executor.frontIs($0) }
+    /// How long an opened app gets to come to the front, each of two tries.
+    public var openFrontWait: Double = 1
+
+    func waitInFront(_ target: OpenTarget) -> Bool {
+        let deadline = Date().addingTimeInterval(openFrontWait)
+        while true {
+            if isInFront(target) { return true }
+            if Date() >= deadline || stopped { return false }
+            usleep(20_000)
+        }
     }
 
     /// With a target app, `open` may only bring that app forward.
@@ -579,6 +697,14 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, bringsForward) { return fail(err) }
+        var observed = ["open": kind]
+        if bringsForward {
+            // "Opened" is not "in front": the next step would act on another app.
+            var front = waitInFront(target)
+            if !front, !stopped, performOpen(target, true) == nil { front = waitInFront(target) }
+            if stopped { return fail("\(PostError.stopped)") }
+            observed["front"] = front ? "yes" : "no"
+        }
         if mode == .background {
             // The app opened behind the user's: the next keys belong to it.
             let pid: pid_t?
@@ -591,7 +717,7 @@ public final class Executor {
                 lastPID = pid
             }
         }
-        return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
+        return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }
 
     // MARK: element commands (press #N, type #N "...", focus #N)
@@ -649,6 +775,7 @@ public final class Executor {
 
         switch cmd {
         case .pressElement:
+            if !node.isText { lastFocused = nil }
             if node.isText {
                 if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             } else if preferAX, node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
@@ -657,11 +784,22 @@ public final class Executor {
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
+            // A click focuses a text field, but it presses anything else, and
+            // the brain lets focus through without a safety check.
+            guard node.isText else { return fail("bad_command: that element cannot take focus") }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
-            var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus,
-                                      axInsert: { self.axType(text, app: app, planned: []) },
-                                      clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
+            let click = { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) }
+            let body = AXNode.singleLineRoles.contains(node.role) ? Self.beforeReturn(text) : nil
+            let typed = body ?? text
+            var out = typeIntoElement(typed, pid: pid, mapping: mapping, focus: focus,
+                                      // The named field itself: the app may still report another one as focused.
+                                      axInsert: {
+                                          if typed.isEmpty { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t) }
+                                          return node.isText ? self.axType(typed, into: node, planned: []) : self.axType(typed, app: app, planned: [])
+                                      },
+                                      clickCenter: click)
+            if out.ok, body != nil { out = returnInElement(after: out, pid: pid, mapping: mapping, clickCenter: click) }
             if out.ok { out.cursor = center }
             return out
         default:
@@ -702,6 +840,21 @@ public final class Executor {
         return execute(.type(text: text), mapping: mapping)  // keys to the focused field
     }
 
+    /// Return after `type #N`. Text goes in through AX while another app is in
+    /// front, but in drive mode the key goes to the frontmost app: bring the
+    /// target forward first, or press nothing.
+    func returnInElement(after typed: ExecOutcome, pid: pid_t, mapping: Mapping?, clickCenter: () -> ExecOutcome) -> ExecOutcome {
+        if mode == .drive && frontmostPID() != pid {
+            var out = typed
+            out.ok = false
+            out.observed["return"] = "not pressed; the text is already in the field"
+            let c = clickCenter()
+            guard c.ok else { out.error = c.error; out.localNote = c.localNote; return out }
+            guard waitFrontmost(pid) else { out.error = "off_target_element"; return out }
+        }
+        return pressReturn(after: typed, mapping: mapping)
+    }
+
     /// Run `body` with the AX path off when `eventsOnly` (a background retry
     /// after an AX press changed nothing): clicks and keys then go to the
     /// target's process as events. Call on the executor's queue.
@@ -711,6 +864,33 @@ public final class Executor {
         preferAX = false
         defer { preferAX = prev }
         return body()
+    }
+
+    /// Run a queued command unless a stop came after `since` (`stops` when it
+    /// was queued). Call on the executor's queue.
+    public func run<T>(since: Int, _ body: () -> T) -> T? {
+        guard since == stops else { return nil }
+        runningSince = since
+        defer { runningSince = nil }
+        return body()
+    }
+
+    /// Any thread: the running command ends before its next event, and queued
+    /// ones do not start. What it holds down is released by `releaseAll`.
+    public func stopRunning() {
+        lock.lock()
+        _stops += 1
+        lock.unlock()
+    }
+
+    /// The target comes forward a moment after a click in it or an `open`.
+    func waitTargetFront() -> Bool {
+        let deadline = Date().addingTimeInterval(frontmostWait)
+        while true {
+            if targetIsFront() { return true }
+            if Date() >= deadline { return false }
+            usleep(20_000)
+        }
     }
 
     func waitFrontmost(_ pid: pid_t) -> Bool {

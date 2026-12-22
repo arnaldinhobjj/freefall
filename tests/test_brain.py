@@ -235,7 +235,7 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
     assert result.status == "unverified" and "not repeating" in result.error
 
 
-def test_a_rejected_done_is_retried_once_then_the_batch_is_never_repeated():
+def test_a_rejected_done_is_retried_once_and_the_text_is_never_typed_again():
     """Overnight Mac test: open/type/press/done ran 6 times in 12 s (the keys
     went to another app, so the verifier kept saying not done). After one
     retry the task ends instead of typing the same text again."""
@@ -244,9 +244,9 @@ def test_a_rejected_done_is_retried_once_then_the_batch_is_never_repeated():
                                        max_turns=6, dry_run=False, app_response_timeout_s=0.01,
                                        early_done_threshold=None)
     result = asyncio.run(brain.run("type 12 plus 30 in the calculator"))
-    assert len(provider.calls) == 2 and len(clicks(backend)) == 2
-    # The second batch is line for line the first: the runaway check ends it.
-    assert result.status == "runaway" and "same actions" in result.error
+    # The text is typed once: the second time it is refused, and the task ends unconfirmed.
+    assert len(provider.calls) == 2 and typed_texts(brain) == 1
+    assert result.status == "unverified"
     assert "Do not run the same lines again" in provider.calls[1]["messages"][1].content
 
 
@@ -463,6 +463,10 @@ def test_runaway_cap_ends_a_task_after_max_actions():
     assert len(clicks(backend)) == 20
 
 
+def typed_texts(brain):
+    return sum(c.startswith("type ") and "(ok" in c for c in brain.confirmed)
+
+
 def test_a_turn_that_repeats_the_last_one_ends_the_task():
     batch = 'click 10 10\ntype "12+30="\npress return\n'
     brain, provider, backend, _ = make([batch] * 6, decider=FakeDecider({"risk": 0, "step_done": 0.1}),
@@ -470,7 +474,32 @@ def test_a_turn_that_repeats_the_last_one_ends_the_task():
                                        early_done_threshold=None)
     result = asyncio.run(brain.run("type 12 plus 30"))
     assert result.status == "runaway" and "same actions" in result.error
-    assert len(provider.calls) == 2 and len(clicks(backend)) == 2
+    assert len(provider.calls) == 4 and typed_texts(brain) == 1
+
+
+def test_typing_the_same_again_is_refused_and_the_task_goes_on():
+    """Bench: the page had not loaded yet, so the planner typed the address
+    again and the task ended there."""
+    batch = 'press cmd+a\ntype "play2048.co\\n"\n'
+    turns = [batch, batch + "press return\n", 'click 10 10\n', 'done "x"\n']
+    brain, provider, backend, _ = make(turns, decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+                                       max_turns=6, dry_run=False, app_response_timeout_s=0.01,
+                                       early_done_threshold=None)
+    result = asyncio.run(brain.run("open the game"))
+    assert result.status == "done" and typed_texts(brain) == 1 and len(clicks(backend)) == 1
+    assert not any(c.startswith("press return (ok") for c in brain.confirmed)  # nor the rest of that turn
+    assert "did exactly this" in provider.calls[2]["messages"][1].content
+
+
+def test_the_same_text_is_typed_again_when_the_user_asks_or_the_steps_differ():
+    batch = 'press tab\ntype "yes"\n'
+    turns = [batch, "press down\n" + batch, 'done "x"\n']
+    brain, _, _, _ = make(turns, decider=FakeDecider({"risk": 0, "step_done": 0.9}), max_turns=6, dry_run=False,
+                          app_response_timeout_s=0.01, early_done_threshold=None)
+    assert asyncio.run(brain.run("fill it in")).status == "done" and typed_texts(brain) == 2
+    brain._last_turn = ['press tab', 'type "yes"']
+    brain.steer("once more")
+    assert brain._last_turn == []
 
 
 def test_a_retry_after_a_failed_step_is_not_a_runaway():

@@ -6,6 +6,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -56,7 +57,7 @@ def _key_vendor(spec: str) -> str | None:
     """The vendor whose key a spec needs (None = no key needed)."""
     vendor, rest = split_spec(spec)
     if vendor in {"local", "heuristic", "none", "fake", "ollama", "lmstudio", "vllm", "openai-compatible",
-                  "chatgpt", "codex"}:
+                  "chatgpt", "codex", "claude-code"}:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
@@ -315,16 +316,20 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
     elif not usable:
         fixes.append("No model is reachable: no API key in the environment and no local server running. Pick one: "
                      "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
-                     "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
+                     "use your ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:, or "
+                     "use your Claude plan: install Claude Code, run claude auth login, then --provider claude-code:. "
                      "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
                      "only to the brain it starts, not to this terminal. To try it with no model at all: "
                      "freefall run --provider fake:demo --text hi")
     elif not _vendor_has_key(cfg, cfg.provider):
-        env = KEY_ENV_FOR.get(vendor, f"the {vendor} key")
+        env = KEY_ENV_FOR.get(_key_vendor(cfg.provider) or "", f"the {vendor} key")
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
         fixes.append(f"The configured model {cfg.provider} needs {env}, which is not set. "
                      f"Set {env} in your environment{hint}.")
+    elif vendor in ("ollama", "lmstudio", "vllm") and vendor not in local_up:
+        fixes.append(f"The configured model {cfg.provider} runs on a local {vendor} server, which does not answer. "
+                     "Start it, or pick another model with --provider.")
     return fixes
 
 
@@ -388,6 +393,25 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def claude_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for planning through Claude Code. Runs only
+    `claude auth status` and reports its category, never the CLI's own output."""
+    from .providers import claude_code
+
+    claude = (find or claude_code.find_claude)(cfg)
+    selected = split_spec(cfg.provider)[0] == "claude-code"
+    if not claude:
+        return ("Claude Code not found (optional: lets Freefall use your Claude plan, provider claude-code:)",
+                claude_code.install_hint() if selected else None)
+    state = (status or claude_code.login_status)(claude)
+    words = {"signed-in": "signed in", "signed-out": "not signed in", "unknown": "sign-in state unknown"}[state]
+    line = f"Claude Code at {claude}, {words}" + ("; selected" if selected else "; use it with --provider claude-code:")
+    fix = None
+    if selected and state != "signed-in":
+        fix = f"The Claude plan is selected but Claude Code is {words}. {claude_code.SIGN_IN_HINT}"
+    return line, fix
+
+
 def _port_open(host: str, port: int) -> bool:
     import socket
 
@@ -440,15 +464,21 @@ def cmd_doctor(args) -> int:
     print(f"Pointer lane: {point_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
+    claude_line, claude_fix = claude_plan_check(cfg)
+    print(f"Claude plan: {claude_line}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = {v for v, s in local if s.startswith("reachable")}
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if ", signed in" in claude_line:
+        up.add("claude-code")
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
     if point_fix:
         fixes.append(point_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if claude_fix:
+        fixes.append(claude_fix)
     for note in doctor_notes(cfg):
         print(f"\nNote: {note}")
     if not fixes:
@@ -472,7 +502,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .capture.ring import FrameRing
     from .clock import SessionClock
     from .decide import get_decider
-    from .providers import get_provider
+    from .providers import ProviderError, get_provider
     from .providers._http import aclose_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
@@ -485,13 +515,18 @@ async def _run_async(args, cfg: Config) -> int:
                      zero_retention=cfg.zero_retention)
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
-    provider = get_provider(cfg.provider, cfg)
-    decider_spec = cfg.decider
-    if not _vendor_has_key(cfg, decider_spec):
-        out(f"decider {decider_spec}: key missing, using offline 'local' decider")
-        decider_spec = "local"
-    decider = get_decider(decider_spec, cfg)
-    stt_note = local_stt_note(cfg)
+    try:
+        provider = get_provider(cfg.provider, cfg)
+        decider_spec = cfg.decider
+        if not _vendor_has_key(cfg, decider_spec):
+            out(f"decider {decider_spec}: key missing, using offline 'local' decider")
+            decider_spec = "local"
+        decider = get_decider(decider_spec, cfg)
+        stt_note = local_stt_note(cfg)
+    except (ValueError, ProviderError) as exc:  # unknown vendor, no model, refused base URL
+        out(f"error: {exc}")
+        tele.close()
+        return 2
     if stt_note:
         out(stt_note)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
@@ -532,7 +567,7 @@ async def _run_async(args, cfg: Config) -> int:
         telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
         ax_chain=None if sys.platform == "win32" else element_chain,
         learner=_learner(cfg),
-        config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
+        config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_actions=cfg.max_actions, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            first_turn_max_edge=cfg.first_turn_max_edge,
                            coordinate_space=cfg.coordinate_space,
@@ -565,6 +600,7 @@ async def _run_async(args, cfg: Config) -> int:
 
     task_text = args.text
     voice_task = None
+    own_task = None
     try:
         if args.voice or args.voice_file:
             try:
@@ -580,12 +616,17 @@ async def _run_async(args, cfg: Config) -> int:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
         out(f"task: {task_text}")
+        # The store is kept between runs: without a task of its own this run
+        # would carry on under the first request ever made.
+        own_task = tasks.add(task_text, activate=True)
         result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
     finally:
         executor.release_all()
+        if own_task:
+            tasks.done(own_task.id)  # a run is one request: nothing resumes it
         capturer.stop()
         if monitor:
             monitor.stop()
@@ -708,7 +749,7 @@ def _no_url_userinfo(value):
     """Copy of `value` with any user:password@ taken out of URL strings.
     redact() only knows configured key values, and a base URL can carry
     its own credentials (load_config keeps them; providers refuse them)."""
-    from urllib.parse import urlsplit, urlunsplit
+    from urllib.parse import urlsplit
 
     if isinstance(value, dict):
         return {k: _no_url_userinfo(v) for k, v in value.items()}
@@ -716,12 +757,11 @@ def _no_url_userinfo(value):
         return [_no_url_userinfo(v) for v in value]
     if isinstance(value, str) and "@" in value and "://" in value:
         try:
-            parts = urlsplit(value)
+            urlsplit(value)
         except ValueError:
             return "[unparsable URL removed]"
-        if "@" in parts.netloc:
-            host = parts.netloc.rsplit("@", 1)[1]
-            return urlunsplit(parts._replace(netloc="[credentials removed]@" + host))
+        # Anywhere in the string: a pointer spec holds its URL after "dexter:".
+        return re.sub(r"(://)[^/?#]*@", r"\1[credentials removed]@", value)
     return value
 
 
@@ -1218,7 +1258,12 @@ def cmd_serve(args):
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
-    for note in serve_notes(cfg):
+    try:
+        notes = serve_notes(cfg)
+    except ValueError as exc:  # a refused base URL
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for note in notes:
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
         exit_with_app()
@@ -1248,28 +1293,32 @@ def cmd_serve(args):
         return 0
 
 
-def mcp_command() -> str:
-    """The absolute path of this `freefall` command, for MCP client configs
-    (agents often start servers without your shell's PATH)."""
+def mcp_command() -> list[str]:
+    """How to start this `freefall` by absolute path, for MCP client configs
+    (agents often start servers without your shell's PATH). The Mac app's
+    bundled brain has no `freefall` script, only its own Python."""
     found = shutil.which("freefall")
     if found:
-        return str(Path(found).resolve())
+        return [str(Path(found).resolve())]
     argv0 = Path(sys.argv[0])
-    return str(argv0.resolve()) if argv0.name.startswith("freefall") and argv0.exists() else "freefall"
+    if argv0.name.startswith("freefall") and argv0.exists():
+        return [str(argv0.resolve())]
+    return [sys.executable, "-m", "freefall.cli"] if sys.executable else ["freefall"]
 
 
-def mcp_configs(command: str) -> dict[str, str]:
+def mcp_configs(command: str, *before: str) -> dict[str, str]:
     q = json.dumps(command)
+    args = [*before, "mcp"]
     return {
-        "claude": f"claude mcp add freefall -- {shlex.quote(command)} mcp",
-        "codex": f"# ~/.codex/config.toml\n[mcp_servers.freefall]\ncommand = {q}\nargs = [\"mcp\"]",
+        "claude": f"claude mcp add freefall -- {shlex.join([command, *args])}",
+        "codex": f"# ~/.codex/config.toml\n[mcp_servers.freefall]\ncommand = {q}\nargs = {json.dumps(args)}",
         "cursor": "// .cursor/mcp.json\n" + json.dumps(
-            {"mcpServers": {"freefall": {"command": command, "args": ["mcp"]}}}, indent=2),
+            {"mcpServers": {"freefall": {"command": command, "args": args}}}, indent=2),
     }
 
 
 def cmd_mcp_config(args) -> int:
-    configs = mcp_configs(mcp_command())
+    configs = mcp_configs(*mcp_command())
     names = list(configs) if args.client == "all" else [args.client]
     for i, name in enumerate(names):
         if len(names) > 1:

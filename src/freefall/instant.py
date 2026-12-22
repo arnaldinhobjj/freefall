@@ -4,6 +4,9 @@
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     next tab | previous tab    -> press control+tab | press control+shift+tab
     zoom in | zoom out         -> press cmd+= | press cmd+-  (control on Windows)
+    clear your notes           -> clear   (wipes what Freefall drew; "the
+                                  notes" and "clear the screen" too, while
+                                  something Freefall drew is still up)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     click|press|tap <name> [button]      -> press #N, when exactly one element
@@ -28,7 +31,7 @@ import re
 import sys
 from dataclasses import dataclass
 
-from .act.keys import parse_combo
+from .act.keys import parse_combo, wire_combo
 from .commands import MAX_TYPE_CHARS, quote
 
 REPEAT_WINDOW_S = 15.0
@@ -41,6 +44,18 @@ MAX_OPEN_CHARS = 60
 _TASKY = re.compile(r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I)
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
+# "close all tabs", "exit full screen": a part of an app, not an app to
+# quit ("no app or folder by that name").
+_PART_OF_APP = re.compile(
+    r"^(?:all|every|other|current)\b|^browser$|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar"
+    r"|(?<!control )panel|menu|document|file|page|full\s*screen)$", re.I)
+# "open up Safari", "open the file": not the name of an app or folder.
+_NOT_APP = re.compile(r"^up\s|^(?:browser|file|document|page|link|menu)$", re.I)
+# "open google.com", "open report.pdf": a site or a file, not an app or a folder.
+# Only common endings: apps have dots too (Paint.NET, Battle.net, notepad.exe).
+_ADDRESS = re.compile(
+    r"^(?!(?:paint|battle)\.net$)[^~/].*\w\.(?:com|org|net|edu|gov|html?|pdf|docx?|xlsx?|pptx?|csv|txt|png|jpe?g|gif"
+    r"|mp[34]|mov|zip)$", re.I)
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
@@ -48,18 +63,31 @@ _SCROLL = re.compile(
 )
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
+# "clear your notes": wipe what Freefall drew. "Remove the highlights" may mean
+# the user's own document: that form counts only while Freefall's ink is up
+# (`inked`), else it goes to the model. "Close the notes" is the Notes app.
+_INK = r"(?:notes?|marks?|drawings?|annotations?|callouts?|arrows?|circles?|highlights?|panels?|labels?)"
+_CLEAR_INK = re.compile(
+    rf"^(?:clear|remove|hide|erase|close|dismiss)\s+(?:all\s+(?:of\s+)?)?your\s+{_INK}$", re.I)
+_CLEAR_SHOWN = re.compile(
+    r"^(?:(?:clear|remove|hide|erase|dismiss|close(?!.*\bnotes?$))\s+"
+    rf"(?:all|(?:all\s+(?:of\s+)?)?(?:the|those|these))\s+{_INK}|clear\s+(?:the\s+)?screen)$", re.I)
 _CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
 _NAMED = re.compile(r"^(?:click|press|tap|hit)\s+(?:on\s+)?(.+)$", re.I)
 # A role word after the name: "click the Save button".
 _ROLE_WORD = re.compile(
     r"\s+(button|link|tab|checkbox|check\s+box|menu\s+item|menu|item|icon|field|switch|toggle)$", re.I)
+# Roles as the Mac app sends them (AX...) and as the Windows and Linux clients do.
 ROLE_HINTS = {
-    "button": {"AXButton", "AXMenuButton", "AXPopUpButton"}, "link": {"AXLink"}, "tab": {"AXTab", "AXRadioButton"},
-    "checkbox": {"AXCheckBox"}, "check box": {"AXCheckBox"}, "switch": {"AXCheckBox"}, "toggle": {"AXCheckBox"},
-    "menu item": {"AXMenuItem"}, "menu": {"AXMenuButton", "AXPopUpButton", "AXMenuItem"},
-    "field": {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"},
+    "button": {"AXButton", "AXMenuButton", "AXPopUpButton", "button"}, "link": {"AXLink", "link"},
+    "tab": {"AXTab", "AXRadioButton", "tab"}, "checkbox": {"AXCheckBox", "checkbox"},
+    "check box": {"AXCheckBox", "checkbox"}, "switch": {"AXCheckBox", "checkbox"}, "toggle": {"AXCheckBox", "checkbox"},
+    "menu item": {"AXMenuItem", "menuitem"}, "menu": {"AXMenuButton", "AXPopUpButton", "AXMenuItem", "menuitem"},
+    "field": {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"},
 }
 MAX_NAME_WORDS = 6
+# By opening quote: another quoted part inside the text ('don't stop' is one text).
+_MORE_QUOTES = {'"': re.compile('"'), "“": re.compile("[“”]"), "'": re.compile(r"'\s")}
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
@@ -73,7 +101,7 @@ class InstantError(ValueError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | quit | scroll | press | click | type | repeat | named | element
+    kind: str  # open | quit | scroll | press | click | type | repeat | named | element | clear
     text: str = ""  # open: the name; type: the text; named: the element's name
     role: str = ""  # named: a role word the user said ("button"), or ""
     element: int = 0  # element: the table id it resolved to
@@ -101,11 +129,13 @@ def _quoted(s: str) -> str | None:
     return None
 
 
-def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None) -> Intent | None:
+def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None,
+          inked: bool = False) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
     `last_scroll` is (time, dx, dy) of the last scroll that ran in this
     session; "again" and "a little more" match only within 15 s of it.
+    `inked`: something Freefall drew is still on the screen.
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
@@ -120,6 +150,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
     if verb == "type" and rest:
         q = _quoted(rest)
         if q is not None:
+            if _MORE_QUOTES[rest[0]].search(q):
+                return None  # type "hello" and press "enter": two steps, not one text
             body = q
         else:
             # Unquoted: literal text only when it does not read like a task
@@ -130,6 +162,10 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
         return Intent("type", text=body)
+
+    # Before "close X" quits an app: "close your panel" is no app.
+    if _CLEAR_INK.match(low) or (inked and _CLEAR_SHOWN.match(low)):
+        return Intent("clear")
 
     if verb in ("quit", "close", "exit") and rest:
         # "quit Spotify": bring it to the front, then its own Quit shortcut.
@@ -143,6 +179,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
+            or _PART_OF_APP.search(name)
+            or _ADDRESS.search(name)
             or name.lower() in {"tab", "window", "it", "this", "that", "all", "everything", "freefall",
                                 "this tab", "this window", "the window", "tabs", "windows", "app", "the app"}
         ):
@@ -161,6 +199,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
+            or _NOT_APP.search(name)
+            or _ADDRESS.search(name)
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
@@ -256,6 +296,8 @@ def resolve(intent: Intent, table) -> Intent | None:
     from .elements import ACTIONABLE
 
     want = _norm(intent.text)
+    if not want:
+        return None  # "click …": no name left, and every untitled element has none either
     roles = ROLE_HINTS.get(intent.role)
     hits = [n for n, el in table.elements.items()
             if _norm(element_name(el)) == want and el.get("enabled") is not False
@@ -293,7 +335,9 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
-        return ["press " + "+".join(intent.keys)]
+        return ["press " + wire_combo(intent.keys)]
+    if k == "clear":
+        return ["clear"]
     if k == "type":
         return ["type " + quote(intent.text)]
     if k == "open":

@@ -39,6 +39,8 @@ public enum BrainLaunch {
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+        Provider(name: ClaudePlan.providerName, vendor: "claude-code", keyAccount: nil,
+                 defaultModel: "default", keyHint: "Uses your own Claude Code (claude auth login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
@@ -85,6 +87,16 @@ public enum BrainLaunch {
         env["FREEFALL_EXIT_WITH_APP"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         return env
+    }
+
+    /// The brain's `review_pause_s`: how long it waits before a send or a
+    /// delete that it does not ask about, so the user can stop it.
+    public static let reviewPauseEnv = "FREEFALL_REVIEW_PAUSE_S"
+
+    /// Its value for Settings > Safety > Countdown. Nil until the user picks
+    /// one, so the brain's own config still counts. Never 0: that is no pause.
+    public static func reviewPause(countdown: Int?) -> String? {
+        countdown.map { String(min(max($0, 1), 10)) }
     }
 
     // MARK: - Brain token
