@@ -8,11 +8,19 @@ use crate::protocol::Mode;
 /// input from the user's. Same value as the Python core and the Swift client.
 pub const EVENT_TAG: i64 = 0x05C7_D1FE;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct KillSwitch {
     window_s: f64,
     last_escape: Option<f64>,
     reason: Option<String>,
+}
+
+impl Default for KillSwitch {
+    /// The same as `new`: a derived default would have a 0 s window, so Esc
+    /// twice would never stop anything.
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl KillSwitch {
@@ -174,5 +182,12 @@ mod tests {
         assert!(check_mode(Mode::Drive, None, false, true).is_err());
         assert!(check_mode(Mode::Drive, None, true, false).is_ok());
         assert_eq!(ConfirmPolicy::default(), ConfirmPolicy::Deny);
+    }
+
+    #[test]
+    fn a_default_arbiter_still_stops_on_escape_twice() {
+        let mut a = InputArbiter::default();
+        assert_eq!(a.observe(key(true, 0.0), false), Decision::Ignore);
+        assert_eq!(a.observe(key(true, 0.4), false), Decision::KillAll);
     }
 }
