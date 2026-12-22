@@ -889,7 +889,7 @@ public final class ClientSession {
             self.work.async {
                 guard let out = backend.run(since: since, {
                     backend.run(eventsOnly: cmd.events_only == true) {
-                        backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
+                        backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping, frame: cmd.frame_seq)
                     }
                 }) else { return }
                 DispatchQueue.main.async {

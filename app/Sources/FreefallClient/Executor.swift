@@ -84,10 +84,16 @@ public final class Executor {
     public private(set) var postedCount = 0
     /// Element focused by the last background click, used by `type`.
     var lastFocused: AXNode?
-    /// A one-line field Freefall itself just clicked into (Background): the
-    /// next `type` replaces what it holds, as a real click in an address bar
+    /// A one-line field Freefall itself just clicked into (Background) or
+    /// focused by its number (`press #N`, `focus #N`, `type #N`): the next
+    /// `type` replaces what it holds, as a real click in an address bar
     /// selects it all. Mac test: the old URL plus the new text went to Google.
     var replaceOnType: AXNode?
+    /// The field the last command, a `type #N`, typed into, and the frame that
+    /// line was written for: a second one in the same turn goes on with the text.
+    var typedLast: (node: AXNode, frame: UInt32?)?
+    /// The element with the keyboard focus in an app. Replaceable in tests.
+    var focusedNode: (pid_t) -> AXNode? = { AXNode.application(pid: $0).focused }
     /// Drive mode with a target app refuses clicks that would land on another
     /// app's window. Sessions set this from the capture mode: on in Private
     /// mode, off when the whole screen is shared (the agent may act on any window).
@@ -211,6 +217,8 @@ public final class Executor {
         if cmd.element != nil {  // only executeElement acts on table ids
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
+        typedLast = nil
+        if case .type = cmd {} else if !cmd.isShow { replaceOnType = nil }  // only the very next step replaces
         if case .open(let name) = cmd { return open(name) }
         if case .type(let text) = cmd, mode == .drive || mode == .background,
            let body = Self.beforeReturn(text), typesIntoOneLine() {
@@ -255,6 +263,7 @@ public final class Executor {
                     return out
                 }
             }
+            if case .type(let text) = cmd, !text.isEmpty { selectOldText() }
             // Releases always go through; a new key or text must reach the target.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), !waitTargetFront() {
                 return ExecOutcome(ok: false, error: "off_target_window: \(targetApp ?? "the target app") is not in front, so keys would reach another app; "
@@ -298,7 +307,6 @@ public final class Executor {
 
     func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
-        if case .type = cmd {} else { replaceOnType = nil }  // only the very next step replaces
 
         switch cmd {
         case .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
@@ -342,6 +350,7 @@ public final class Executor {
         }
 
         // Fallback: events to the process; the real pointer stays put.
+        if case .type(let text) = cmd, !text.isEmpty { selectOldText() }
         let t = clock.now()
         do {
             try postAll(planned, to: .process(pid))
@@ -351,6 +360,21 @@ public final class Executor {
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
+    }
+
+    /// The next `type` replaces what `node` holds, when it is a one-line field.
+    /// A password field is left alone: what it holds cannot be read back.
+    func replaceNext(in node: AXNode) {
+        replaceOnType = AXNode.singleLineRoles.contains(node.role) && !node.isSecure ? node : nil
+    }
+
+    /// Before typed keys: Cmd+A in the field whose text they replace. Only
+    /// while that field has the focus, or it would select something else.
+    func selectOldText() {
+        guard let n = replaceOnType else { return }
+        replaceOnType = nil
+        guard held.isEmpty, n.value != "", let f = focusedNode(n.pid), CFEqual(f.element, n.element) else { return }
+        _ = execute(.press(keys: ["cmd", "a"]), mapping: nil)
     }
 
     /// `text` without the line breaks at its end, or nil when it has none.
@@ -400,7 +424,7 @@ public final class Executor {
                 let t = clock.now()
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
                 lastFocused = n
-                replaceOnType = AXNode.singleLineRoles.contains(n.role) ? n : nil
+                replaceNext(in: n)
                 if n.role == "AXTextArea" { n.placeCaret(at: cursor) }  // text goes where the click was
                 var obs = n.summary
                 obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
@@ -422,6 +446,8 @@ public final class Executor {
         var readValue: () -> String?
         var isSettable: (String) -> Bool
         var set: (String, String) -> Bool
+        /// Select everything the field holds; false when that did not work.
+        var selectAll: () -> Bool
         var summary: () -> [String: String]
 
         init(_ node: AXNode) {
@@ -429,16 +455,18 @@ public final class Executor {
             readValue = { node.value }
             isSettable = { node.isSettable($0) }
             set = { node.set($0, $1 as CFString) }
+            selectAll = { node.selectAllText() }
             summary = { node.summary }
         }
 
         init(isSecure: Bool = false, readValue: @escaping () -> String?, isSettable: @escaping (String) -> Bool,
-             set: @escaping (String, String) -> Bool, summary: @escaping () -> [String: String] = { ["role": "AXTextArea"] })
+             set: @escaping (String, String) -> Bool, selectAll: @escaping () -> Bool = { false }, summary: @escaping () -> [String: String] = { ["role": "AXTextArea"] })
         {
             self.isSecure = isSecure
             self.readValue = readValue
             self.isSettable = isSettable
             self.set = set
+            self.selectAll = selectAll
             self.summary = summary
         }
     }
@@ -509,8 +537,9 @@ public final class Executor {
 
     func axType(_ text: String, into node: AXNode, planned: [OSEvent]) -> ExecOutcome? {
         let replace = replaceOnType.map { CFEqual($0.element, node.element) } ?? false
-        replaceOnType = nil
-        return axType(text, field: AXTextField(node), planned: planned, replace: replace)
+        let out = axType(text, field: AXTextField(node), planned: planned, replace: replace)
+        if out != nil { replaceOnType = nil }  // else the typed keys replace it
+        return out
     }
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent], replace: Bool = false) -> ExecOutcome? {
@@ -518,11 +547,12 @@ public final class Executor {
         let before = field.readValue() ?? ""
         let t = clock.now()
         // 0) Right after Freefall's own click into a one-line field: replace it.
-        if replace, !field.isSecure, !before.isEmpty, field.isSettable(kAXValueAttribute) {
+        let replacing = replace && !field.isSecure && !before.isEmpty
+        if replacing {
             if Self.normalizeAXText(before) == Self.normalizeAXText(text) {
                 return ExecOutcome(ok: true, via: "ax-replace", postedAt: t, observed: field.summary(), planned: planned)
             }
-            if field.set(kAXValueAttribute, text) {
+            if field.isSettable(kAXValueAttribute), field.set(kAXValueAttribute, text) {
                 if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: false) {
                     var obs = field.summary()
                     obs["value"] = after
@@ -530,6 +560,7 @@ public final class Executor {
                 }
                 if let out = changedAnyway(before: before, field: field, via: "ax-replace", at: t, planned: planned) { return out }
             }
+            guard field.selectAll() else { return nil }  // then 1) replaces it
         }
         // 1) Replace the selection (inserts at the caret, like typing).
         if field.isSettable(kAXSelectedTextAttribute), field.set(kAXSelectedTextAttribute, text) {
@@ -543,6 +574,7 @@ public final class Executor {
             }
             if let out = changedAnyway(before: before, field: field, via: "ax-insert", at: t, planned: planned) { return out }
         }
+        if replacing { return nil }  // never add to the old text
         // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
         // fields report `"\n"` as their empty-block sentinel; drop it so we do
         // not prepend a stray leading newline/space before the dictated text.
@@ -728,7 +760,8 @@ public final class Executor {
     /// Dry-run only re-reads it. Otherwise the AX action comes first; when the
     /// element has none, the command falls back to a click or typed keys at
     /// the element (the same path, and checks, as pixel commands).
-    public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?) -> ExecOutcome {
+    /// `frame` is the frame the line was written for: it tells one turn from the next.
+    public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?, frame: UInt32? = nil) -> ExecOutcome {
         func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
@@ -756,11 +789,23 @@ public final class Executor {
         lastPID = pid
         let app = AXNode.application(pid: pid)
         let t = clock.now()
+        // A second `type #N` for this field in the same turn: long text in parts.
+        var goesOn = false
+        if case .typeElement = cmd, let last = typedLast { goesOn = last.frame == frame && CFEqual(last.node.element, node.element) }
+        typedLast = nil
+        replaceOnType = nil
 
         func focus() -> Bool {
+            if goesOn, let f = focusedNode(pid), CFEqual(f.element, node.element) { return true }  // focusing again could select the text
             guard node.set(kAXFocusedAttribute, kCFBooleanTrue) else { return false }
             lastFocused = node
+            if !goesOn { replaceNext(in: node) }
             return true
+        }
+        func click() -> ExecOutcome {
+            let out = atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            if out.ok { if goesOn { replaceOnType = nil } else { replaceNext(in: node) } }
+            return out
         }
         // The pixel path at the element's centre, for elements without the AX action.
         func atCenter(_ c: Command) -> ExecOutcome {
@@ -781,15 +826,14 @@ public final class Executor {
             } else if preferAX, node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
                 return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center)
             }
-            return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            return click()
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             // A click focuses a text field, but it presses anything else, and
             // the brain lets focus through without a safety check.
             guard node.isText else { return fail("bad_command: that element cannot take focus") }
-            return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
+            return click()
         case .typeElement(_, let text):
-            let click = { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) }
             let body = AXNode.singleLineRoles.contains(node.role) ? Self.beforeReturn(text) : nil
             let typed = body ?? text
             var out = typeIntoElement(typed, pid: pid, mapping: mapping, focus: focus,
@@ -799,6 +843,8 @@ public final class Executor {
                                           return node.isText ? self.axType(typed, into: node, planned: []) : self.axType(typed, app: app, planned: [])
                                       },
                                       clickCenter: click)
+            replaceOnType = nil
+            if out.ok, !typed.isEmpty, body == nil { typedLast = (node, frame) }
             if out.ok, body != nil { out = returnInElement(after: out, pid: pid, mapping: mapping, clickCenter: click) }
             if out.ok { out.cursor = center }
             return out
