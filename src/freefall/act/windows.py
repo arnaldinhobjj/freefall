@@ -216,6 +216,9 @@ class WindowsBackend:
             inputs = []
             for i in range(0, len(units), 2):
                 code_unit = units[i] | (units[i + 1] << 8)
+                if code_unit == 0x0A:  # a line break is the Return key, not a line feed character
+                    inputs += self._vk_inputs(VK_NAMES["return"], up=False) + self._vk_inputs(VK_NAMES["return"], up=True)
+                    continue
                 inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE))
                 inputs.append(_key_input(scan=code_unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
             self._dispatch(inputs)
