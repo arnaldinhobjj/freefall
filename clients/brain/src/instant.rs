@@ -45,7 +45,9 @@ static TASKY: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]")
 });
 static ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(a|an|the|my|some|this|that|new)\b"));
-static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\w .'&+~/-]+$"));
+/// Python's `\w` is letters, numbers and `_`; the regex crate's also takes
+/// combining marks and joiners, and lacks numbers like "²".
+static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\p{L}\p{N}_ .'&+~/-]+$"));
 static POLITE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+"));
 static PLEASE_END: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+please$"));
