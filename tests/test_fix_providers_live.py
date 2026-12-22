@@ -1,0 +1,107 @@
+"""Realtime session bugs, against a local WebSocket server or a stub socket."""
+import asyncio
+import json
+
+import pytest
+from websockets.asyncio.server import serve
+
+from freefall.live.gemini import GeminiLiveBackend
+from freefall.live.openai import OpenAIRealtimeBackend
+from freefall.live.qwen import QwenOmniBackend
+from freefall.providers.base import Message
+from freefall.providers.gemini_live import GeminiLiveProvider
+from freefall.types import Frame, ToolSpec
+
+FRAME = Frame(b"jpg", 4, 2, 0.0)
+
+
+def test_gemini_microphone_survives_a_dropped_socket():
+    """The server drops the socket: the session resumes, and audio sent
+    meanwhile waits for the new socket instead of ending the sender."""
+    got: list[list[dict]] = []
+
+    async def server(ws):
+        mine: list[dict] = []
+        got.append(mine)
+        mine.append(json.loads(await ws.recv()))
+        if len(got) == 1:
+            await ws.send(json.dumps({"setupComplete": {}}))
+            await ws.send(json.dumps({"sessionResumptionUpdate": {"newHandle": "h1", "resumable": True}}))
+            mine.append(json.loads(await ws.recv()))
+            await ws.close(1011)
+            return
+        # Anything sent before setupComplete breaks the Live API's rules.
+        try:
+            early = await asyncio.wait_for(ws.recv(), 0.4)
+        except TimeoutError:
+            early = None
+        mine.append({"early": early})
+        await ws.send(json.dumps({"setupComplete": {}}))
+        async for raw in ws:
+            mine.append(json.loads(raw))
+
+    async def go():
+        async with serve(server, "127.0.0.1", 0) as srv:
+            port = next(iter(srv.sockets)).getsockname()[1]
+            b = GeminiLiveBackend(api_key="k", base_url=f"http://127.0.0.1:{port}/v1beta")
+            await b.connect("sys", [])
+
+            async def mic():
+                while True:  # like LiveAgent._audio: one failed send ends the microphone
+                    await b.send_audio(b"\1\0" * 160, 16000)
+                    await asyncio.sleep(0.02)
+
+            async def pump():
+                async for _ in b.events():
+                    pass
+
+            tasks = [asyncio.create_task(mic()), asyncio.create_task(pump())]
+            for _ in range(150):
+                await asyncio.sleep(0.02)
+                if tasks[0].done() or (len(got) == 2 and len(got[1]) > 4):
+                    break
+            failed = tasks[0].exception() if tasks[0].done() else None
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await b.close()
+            return failed
+
+    assert asyncio.run(go()) is None
+    assert got[1][0]["setup"]["sessionResumption"] == {"handle": "h1"}
+    assert got[1][1] == {"early": None}
+    assert "audio" in got[1][2]["realtimeInput"]
+
+
+class StubSocket:
+    def __init__(self):
+        self.sent: list[dict] = []
+        self.q: asyncio.Queue = asyncio.Queue()
+
+    async def send(self, raw):
+        self.sent.append(json.loads(raw))
+
+    async def recv(self):
+        return json.dumps(await self.q.get())
+
+    def creates(self):
+        return sum(m["type"] == "response.create" for m in self.sent)
+
+
+async def attach(backend):
+    ws = backend._ws = StubSocket()
+    seen = []
+
+    async def pump():
+        async for ev in backend.events():
+            seen.append(ev)
+
+    task = asyncio.create_task(pump())
+
+    async def feed(*events):
+        for e in events:
+            ws.q.put_nowait(e)
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+    return ws, seen, feed, task

@@ -233,6 +233,7 @@ class GeminiLiveSession:
         self._last_frame_at: float | None = None
         self._cancel_event = asyncio.Event()
         self._closed = False
+        self._always_on = False  # recv_message() is reading, and reopens a lost socket
         self.last_send_at: float | None = None
 
     async def __aenter__(self) -> GeminiLiveSession:
@@ -252,7 +253,7 @@ class GeminiLiveSession:
             ssl=ssl_ctx,
             additional_headers={"x-goog-api-key": self._key},
         )
-        self._ws = await self._ws_cm.__aenter__()
+        ws = await self._ws_cm.__aenter__()
         if timing is not None:
             timing.mark_headers()
 
@@ -264,14 +265,18 @@ class GeminiLiveSession:
             max_tokens=self.max_tokens,
             resumption_handle=self.state.valid_handle(self._clock()),
         )
-        await self._send_json(setup_msg)
-        await self._await_setup_complete()
+        await ws.send(json.dumps(setup_msg))
+        await self._await_setup_complete(ws)
+        # Only now: nothing else may be sent before `setupComplete`, and the
+        # microphone and frame senders wait for this socket.
+        self._ws = ws
+        self.last_send_at = self._clock()
 
-    async def _await_setup_complete(self) -> None:
+    async def _await_setup_complete(self, ws: Any) -> None:
         deadline = self._clock() + self.config.recv_timeout_s
         while True:
             remaining = max(0.1, deadline - self._clock())
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=remaining)
+            raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             if "error" in msg:
@@ -306,17 +311,28 @@ class GeminiLiveSession:
         return True
 
     async def _send_json(self, payload: dict[str, Any]) -> None:
-        if self._ws is None and not self._closed:
-            # A socket rotation (goAway or drop) is in progress: wait for it.
-            for _ in range(50):
-                await asyncio.sleep(0.1)
-                if self._ws is not None or self._closed:
-                    break
-        if self._ws is None:
-            raise ProviderError("Gemini Live WebSocket is not connected")
-        async with self._send_lock:
-            await self._ws.send(json.dumps(payload))
-        self.last_send_at = self._clock()
+        raw = json.dumps(payload)
+        lost: Any = None  # the socket that closed under this message
+        # A socket rotation (goAway or drop) can be in progress: wait for it.
+        # Closing the old socket and setting up the new one take a while.
+        now = asyncio.get_running_loop().time
+        deadline = now() + (self.config.recv_timeout_s + 20.0 if self._always_on else 5.0)
+        while True:
+            ws = self._ws
+            if ws is not None and ws is not lost:
+                try:
+                    async with self._send_lock:
+                        await ws.send(raw)
+                except ConnectionClosed:
+                    if self._closed or not self._always_on or not self.state.valid_handle(self._clock()):
+                        raise
+                    lost = ws
+                    continue
+                self.last_send_at = self._clock()
+                return
+            if self._closed or now() >= deadline:
+                raise ProviderError("Gemini Live WebSocket is not connected")
+            await asyncio.sleep(0.1)
 
     async def send_tool_response(self, responses: Sequence[Mapping[str, Any]]) -> None:
         """Answer `toolCall.functionCalls` (each: id, name, response)."""
@@ -329,6 +345,7 @@ class GeminiLiveSession:
         rotates proactively after `goAway` so the 10-minute socket cap never
         ends the session.
         """
+        self._always_on = True
         while True:
             if self.state.go_away_received and self.state.valid_handle(self._clock()):
                 await self._rotate()
