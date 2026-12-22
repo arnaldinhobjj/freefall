@@ -210,6 +210,11 @@ public final class Executor {
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
         if case .open(let name) = cmd { return open(name) }
+        if case .type(let text) = cmd, mode == .drive || mode == .background,
+           let body = Self.beforeReturn(text), typesIntoOneLine() {
+            let typed = body.isEmpty ? ExecOutcome(ok: true, via: "noop") : execute(.type(text: body), mapping: mapping)
+            return typed.ok ? pressReturn(after: typed, mapping: mapping) : typed
+        }
         var planHeld = held
         let planned: [OSEvent]
         do {
@@ -344,6 +349,36 @@ public final class Executor {
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
+    }
+
+    /// `text` without the line breaks at its end, or nil when it has none.
+    static func beforeReturn(_ text: String) -> String? {
+        guard let last = text.last, last.isNewline else { return nil }
+        return String(text[..<(text.lastIndex { !$0.isNewline }.map(text.index(after:)) ?? text.startIndex)])
+    }
+
+    /// Whether text typed now lands in a one-line field (an address or search
+    /// bar). There a line break at the end means Return: put in as text it is
+    /// dropped and the page never opens. Replaceable in tests.
+    lazy var typesIntoOneLine: () -> Bool = { [unowned self] in
+        guard let pid = self.mode == .drive ? self.frontmostPID() : self.targetPID(at: nil) else { return false }
+        let focused = AXNode.application(pid: pid).focused
+        // Drive's keys follow the real focus; Background's text may go to the field clicked last (axType).
+        let nodes = self.mode == .drive ? [focused] : [focused, self.lastFocused]
+        return nodes.compactMap { $0 }.first { $0.isText && $0.pid == pid }.map { AXNode.singleLineRoles.contains($0.role) } ?? false
+    }
+
+    /// A real Return key after text that went in. The outcome keeps how and
+    /// what was typed; a Return that could not be sent is an error.
+    func pressReturn(after typed: ExecOutcome, mapping: Mapping?) -> ExecOutcome {
+        let key = run(eventsOnly: true) { execute(.press(keys: ["return"]), mapping: mapping) }
+        var out = typed
+        out.ok = key.ok
+        out.error = key.error
+        out.postedAt = key.postedAt ?? typed.postedAt
+        out.planned = typed.planned + key.planned
+        out.observed["return"] = key.ok ? "pressed" : "not pressed; the text is already in the field"
+        return out
     }
 
     static func movesFocus(_ cmd: Command) -> Bool {
@@ -707,10 +742,17 @@ public final class Executor {
             guard node.isText else { return fail("bad_command: that element cannot take focus") }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
-            var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus,
+            let click = { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) }
+            let body = AXNode.singleLineRoles.contains(node.role) ? Self.beforeReturn(text) : nil
+            let typed = body ?? text
+            var out = typeIntoElement(typed, pid: pid, mapping: mapping, focus: focus,
                                       // The named field itself: the app may still report another one as focused.
-                                      axInsert: { node.isText ? self.axType(text, into: node, planned: []) : self.axType(text, app: app, planned: []) },
-                                      clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
+                                      axInsert: {
+                                          if typed.isEmpty { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t) }
+                                          return node.isText ? self.axType(typed, into: node, planned: []) : self.axType(typed, app: app, planned: [])
+                                      },
+                                      clickCenter: click)
+            if out.ok, body != nil { out = returnInElement(after: out, pid: pid, mapping: mapping, clickCenter: click) }
             if out.ok { out.cursor = center }
             return out
         default:
@@ -749,6 +791,21 @@ public final class Executor {
         preferAX = false
         defer { preferAX = prevPreferAX }
         return execute(.type(text: text), mapping: mapping)  // keys to the focused field
+    }
+
+    /// Return after `type #N`. Text goes in through AX while another app is in
+    /// front, but in drive mode the key goes to the frontmost app: bring the
+    /// target forward first, or press nothing.
+    func returnInElement(after typed: ExecOutcome, pid: pid_t, mapping: Mapping?, clickCenter: () -> ExecOutcome) -> ExecOutcome {
+        if mode == .drive && frontmostPID() != pid {
+            var out = typed
+            out.ok = false
+            out.observed["return"] = "not pressed; the text is already in the field"
+            let c = clickCenter()
+            guard c.ok else { out.error = c.error; out.localNote = c.localNote; return out }
+            guard waitFrontmost(pid) else { out.error = "off_target_element"; return out }
+        }
+        return pressReturn(after: typed, mapping: mapping)
     }
 
     /// Run `body` with the AX path off when `eventsOnly` (a background retry
