@@ -159,7 +159,11 @@ impl ProviderConfig {
 
     pub fn api_key(&self, vendor: &str) -> Option<String> {
         let names: Vec<String> = match self.key_envs.iter().find(|(v, _)| v == vendor) {
-            Some((_, n)) => n.clone(),
+            Some((_, n)) => {
+                // Scrub its value from errors, whatever the variable is called.
+                n.iter().for_each(|name| crate::redact::remember_env(name));
+                n.clone()
+            }
             None => DEFAULT_KEY_ENVS
                 .iter()
                 .find(|(v, _)| *v == vendor)

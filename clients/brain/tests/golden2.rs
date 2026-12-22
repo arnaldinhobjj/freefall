@@ -651,6 +651,21 @@ fn odd_brackets_and_ports_are_not_valid_urls() {
     }
 }
 
+/// `set_key_env` makes Python scrub the value of a key env var whatever its
+/// name is.
+#[test]
+fn a_custom_key_env_is_scrubbed_from_errors() {
+    // Cargo sets this in every test process, so nothing has to be planted.
+    let secret = std::env::var("CARGO_PKG_NAME").unwrap();
+    let config = ProviderConfig {
+        env: vec![("CARGO_PKG_NAME".into(), secret.clone())],
+        key_envs: vec![("openrouter".into(), vec!["CARGO_PKG_NAME".into()])],
+        ..Default::default()
+    };
+    assert_eq!(config.api_key("openrouter").as_deref(), Some(secret.as_str()));
+    assert_eq!(providers::ProviderError::new(format!("rejected {secret}!")).0, "rejected [redacted]!");
+}
+
 /// The same for speech to text, whose Gemini key goes in `x-goog-api-key`.
 #[test]
 fn transcription_does_not_follow_redirects() {
