@@ -55,3 +55,34 @@ private func step(_ id: String, _ line: String) -> Step {
     let tasks = try JSONDecoder().decode([TaskRecord].self, from: Data(json.utf8))
     #expect(tasks.count == 1 && tasks[0].id == "2" && tasks[0].run == nil && tasks[0].steps.count == 1)
 }
+
+@Test func tasksCutOffByAQuitOrCrashEnd() {
+    let started = Date(timeIntervalSince1970: 1000), now = Date(timeIntervalSince1970: 1060)
+    func records() -> [TaskRecord] {
+        ["active", "queued", "done"].map { TaskRecord(id: $0, title: $0, state: $0, started: started, mode: "background") }
+    }
+    var closed = records()
+    #expect(TaskBook.endOrphans(in: &closed, at: now))
+    #expect(closed.map(\.state) == ["stopped", "stopped", "done"])
+    #expect(closed[0].ended == now && closed[2].ended == nil)
+    #expect(!TaskBook.endOrphans(in: &closed, at: now))
+
+    var loaded = records()  // nobody knows when it really ended
+    TaskBook.endOrphans(in: &loaded, at: nil)
+    #expect(loaded[0].ended == started)
+}
+
+@Test func speechBeforeTheBrainAnswersIsKept() {
+    var h = HeldSpeech()
+    h.released()
+    #expect(h.take().1 == false)  // nothing was said
+    h.add(Data([1]))
+    h.add(Data([2]))
+    h.released()
+    h.add(Data([3]))  // after the release: not part of it
+    let (chunks, ended) = h.take()
+    #expect(chunks == [Data([1]), Data([2])] && ended)
+    #expect(h.take().0.isEmpty)
+    for _ in 0..<(HeldSpeech.limit + 10) { h.add(Data([0])) }
+    #expect(h.chunks.count == HeldSpeech.limit)
+}

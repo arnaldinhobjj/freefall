@@ -293,6 +293,7 @@ public final class OverlayController {
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
+            p.sharingType = visibleToCapture ? .readOnly : .none
             let b = CGDisplayBounds(id)
             let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
             p.contentView = host

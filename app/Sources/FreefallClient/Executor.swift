@@ -135,6 +135,12 @@ public final class Executor {
 
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
+    /// Drive in Private mode: keys go to the frontmost app, so they may be
+    /// posted only while that is the target. Replaceable in tests.
+    public lazy var targetIsFront: () -> Bool = { [unowned self] in
+        guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return false }
+        return self.frontmostPID() == pid
+    }
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
     /// How long `axType` polls `AXValue` after an AX write returns success, so
@@ -230,6 +236,11 @@ public final class Executor {
                     return out
                 }
             }
+            // Releases always go through; a new key or text must reach the target.
+            if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), !targetIsFront() {
+                return ExecOutcome(ok: false, error: "off_target_window: \(targetApp ?? "the target app") is not in front, so keys would reach another app; "
+                    + "open it or click in it first", via: "none", planned: planned, cursor: cursor)
+            }
             let t = clock.now()
             do {
                 try postAll(planned, to: .system)
@@ -289,15 +300,20 @@ public final class Executor {
         lastPID = pid
         let app = AXNode.application(pid: pid)
 
-        // AX first.
+        // Clicks, Tab, Return and Escape can move the focus: a field clicked
+        // before them is no longer where typed text belongs.
+        if Self.movesFocus(cmd) { lastFocused = nil }
+
+        // AX first. AX actions carry no modifiers, so while keys are held
+        // (cmd-click, shift-return) the events below do it.
         switch preferAX ? cmd : .wait(ms: 0) {
-        case .click(_, _, let button, let count) where button == .left && count == 1:
+        case .click(_, _, let button, let count) where button == .left && count == 1 && held.isEmpty:
             if let p = cursor, let hit = app.elementOrDeepest(at: p) {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
             }
         case .type(let text):
             if let out = axType(text, app: app, planned: planned) { return out }
-        case .press(let keys) where keys.count == 1:
+        case .press(let keys) where keys.count == 1 && held.isEmpty:
             if let out = axPress(keys[0], app: app, planned: planned) { return out }
         default:
             break
@@ -315,6 +331,14 @@ public final class Executor {
         return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
     }
 
+    static func movesFocus(_ cmd: Command) -> Bool {
+        switch cmd {
+        case .click, .double, .drag: return true
+        case .press(let keys): return keys.last.map { ["tab", "return", "escape"].contains($0) } ?? false
+        default: return false
+        }
+    }
+
     /// Press a button-like element, or focus a text element.
     func axClick(_ hit: AXNode, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
         var node: AXNode? = hit
@@ -325,6 +349,7 @@ public final class Executor {
                 guard n.set(kAXFocusedAttribute, kCFBooleanTrue) else { return nil }
                 lastFocused = n
                 replaceOnType = AXNode.singleLineRoles.contains(n.role) ? n : nil
+                if n.role == "AXTextArea" { n.placeCaret(at: cursor) }  // text goes where the click was
                 var obs = n.summary
                 obs["focused"] = String(AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false)
                 return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
@@ -649,6 +674,7 @@ public final class Executor {
 
         switch cmd {
         case .pressElement:
+            if !node.isText { lastFocused = nil }
             if node.isText {
                 if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             } else if preferAX, node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
@@ -657,10 +683,14 @@ public final class Executor {
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
+            // A click focuses a text field, but it presses anything else, and
+            // the brain lets focus through without a safety check.
+            guard node.isText else { return fail("bad_command: that element cannot take focus") }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
             var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus,
-                                      axInsert: { self.axType(text, app: app, planned: []) },
+                                      // The named field itself: the app may still report another one as focused.
+                                      axInsert: { node.isText ? self.axType(text, field: AXTextField(node), planned: []) : self.axType(text, app: app, planned: []) },
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
             if out.ok { out.cursor = center }
             return out

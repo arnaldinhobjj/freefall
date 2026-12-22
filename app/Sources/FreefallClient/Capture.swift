@@ -64,6 +64,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     let clock: SessionClock
     let onFrame: (CapturedFrame) -> Void
     public var onError: ((String) -> Void)?
+    /// macOS ended the stream (display unplugged or asleep, or the user ended
+    /// screen sharing: `true`). Not called for our own stop().
+    public var onStreamEnded: ((Bool) -> Void)?
     /// Diagnostics (target window changes, region switches), logged only,
     /// never sent to the brain.
     public var onLog: ((String) -> Void)?
@@ -175,6 +178,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         try await s.startCapture()
         stream = s
         lastRegionCheck = clock.now()
+        queue.async { [weak self] in self?.startHeartbeat() }
         if stopped { stop() }  // stop() raced the asynchronous start
     }
 
@@ -204,7 +208,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.maxFPS.rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.showsCursor = true
-        cfg.queueDepth = 3
+        cfg.queueDepth = 4  // one stays with us for the heartbeat
         return cfg
     }
 
@@ -299,14 +303,47 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         stopLock.unlock()
         let s = stream
         stream = nil
+        queue.async { [self] in endHeartbeat() }
         Task { try? await s?.stopCapture() }
+    }
+
+    // MARK: heartbeat (capture queue)
+
+    /// The newest complete frame and its geometry. ScreenCaptureKit sends no
+    /// pixels while the screen is still, so the heartbeat repeats this one.
+    private var lastFrame: (pb: CVPixelBuffer, area: DisplayGeometry)?
+    private var heartbeat: DispatchSourceTimer?
+
+    private func startHeartbeat() {
+        guard !stopped, heartbeat == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        let every = max(0.25, options.heartbeat)
+        t.schedule(deadline: .now() + every, repeating: every, leeway: .milliseconds(50))
+        t.setEventHandler { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.refreshRegionIfDue()
+            guard !self.regionPending, let f = self.lastFrame, f.area == self.display else { return }
+            self.heartbeatIfDue(f.pb, area: f.area)
+        }
+        heartbeat = t
+        t.resume()
+    }
+
+    private func endHeartbeat() {
+        heartbeat?.cancel()
+        heartbeat = nil
+        lastFrame = nil
     }
 
     /// The target process instance this capture is bound to (nil without a target app).
     var bound: ProcessIdentity?
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
+        queue.async { [self] in endHeartbeat() }  // never repeat a picture nobody updates
         onError?("capture stopped: \(error.localizedDescription)")
+        guard !stopped else { return }
+        let e = error as NSError
+        onStreamEnded?(e.domain == SCStreamErrorDomain && e.code == SCStreamError.Code.userStopped.rawValue)
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -317,11 +354,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let area = geometry(of: pb, displayTime: (info?[.displayTime] as? NSNumber)?.uint64Value) else { return }
         // Only complete frames carry new pixels; idle/blank/suspended do not.
         if let raw = info?[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete {
-            if status != .idle { return }
+            if status != .idle {
+                lastFrame = nil  // blank or suspended: the picture is gone
+                return
+            }
             heartbeatIfDue(pb, area: area)
             return
         }
         framesSeen += 1
+        lastFrame = (pb, area)
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         let grid = CVPixelBufferGetBaseAddress(pb).map {

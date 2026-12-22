@@ -108,6 +108,8 @@ public final class ClientSession {
 
     func backend(for command: WireCommand) -> Executor? {
         guard !stopped else { return nil }
+        // Private mode with no app picked shares nothing and acts on nothing.
+        if config.captureMode == .app, config.targetApp == nil, command.mode != InputMode.dryRun.rawValue { return nil }
         if command.mode == InputMode.dryRun.rawValue { return simulation }
         guard command.mode == config.mode.rawValue,
               config.mode != .drive || config.driveConsent else { return nil }
@@ -175,7 +177,9 @@ public final class ClientSession {
         let interrupts = config.interruptsOnInput
         t.agentBusy = { [weak self] in
             guard let self, interrupts else { return false }
-            return self.busy || !self.executor.held.isEmpty
+            // Also in the pause before a send, and after a takeover, so the
+            // session knows whether the user is still busy.
+            return self.busy || !self.executor.held.isEmpty || self.reviewing || self.tookOverAt != nil
         }
         t.onDecision = { [weak self] d, _ in
             DispatchQueue.main.async { self?.userInput(d) }
@@ -207,6 +211,8 @@ public final class ClientSession {
         halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
+        if let o = screenObserver { NotificationCenter.default.removeObserver(o) }
+        screenObserver = nil
         capturing = true  // no more retries
         closed = true
         captureRetry?.invalidate()
@@ -214,6 +220,7 @@ public final class ClientSession {
         frameWindow.reset()
         tap?.stop()
         stateTimer?.invalidate()
+        if let m = overlay?.model, m.state != .error { m.set(state: .idle) }  // "Working" must not outlive the session
         connection.close()
     }
 
@@ -239,10 +246,24 @@ public final class ClientSession {
             DispatchQueue.main.async { self?.sendFrame(f) }
         }
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
-        c.onError = { [weak self] e in
+        c.onError = { [weak self, weak c] e in
             DispatchQueue.main.async {
-                self?.events.log(e)
-                if e.contains("target app exited") { self?.capturing = false }
+                guard let self else { return }
+                self.events.log(e)
+                if e.contains("target app exited"), self.capturer === c { self.capturing = false }
+            }
+        }
+        c.onStreamEnded = { [weak self, weak c] byUser in
+            DispatchQueue.main.async {
+                guard let self, self.capturer === c, !self.closed else { return }
+                if byUser {  // the user ended screen sharing: do not start it again
+                    self.sharingEnded = true
+                    self.overlay?.model.showError("Screen sharing was stopped")
+                    return
+                }
+                // Without frames the brain would keep acting on the last picture.
+                self.capturing = false
+                self.retryCaptureLater()
             }
         }
         capturer = c
@@ -250,6 +271,7 @@ public final class ClientSession {
         Task {
             do { try await c.start() } catch {
                 await MainActor.run {
+                    guard self.capturer === c else { return }  // replaced meanwhile
                     self.capturing = false
                     self.events.log("capture failed: \(error.localizedDescription)")
                     self.retryCaptureLater()
@@ -257,6 +279,29 @@ public final class ClientSession {
             }
         }
         watchTargetApp()
+        watchDisplays()
+    }
+
+    /// The user ended screen sharing from macOS: capture stays off for this session.
+    var sharingEnded = false
+    var screenObserver: NSObjectProtocol?
+    /// Frames up to this number were taken with a display layout that is gone.
+    var staleLayoutSeq: UInt32 = 0
+
+    /// A new resolution or display arrangement: the running capture still maps
+    /// with the old one, so clicks would land in the wrong place. Start again.
+    func watchDisplays() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.closed, self.capturing, !self.sharingEnded, let c = self.capturer,
+                  !Displays.all().contains(c.fullDisplay) else { return }
+            self.events.log("capture: the display changed, starting again")
+            self.staleLayoutSeq = self.frameSeq
+            self.latest = nil
+            c.stop()
+            self.startCapture()
+        }
     }
 
     /// False when target-app capture refused (app not on screen yet) or the
@@ -270,7 +315,7 @@ public final class ClientSession {
     /// grant belongs to an earlier build): try again every few seconds, so
     /// granting it in System Settings starts frames without a reconnect.
     func retryCaptureLater() {
-        guard !closed, captureRetries < 120 else { return }
+        guard !closed, !sharingEnded, captureRetries < 120 else { return }
         captureRetries += 1
         captureRetry?.invalidate()
         captureRetry = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
@@ -297,7 +342,7 @@ public final class ClientSession {
         let ws = NSWorkspace.shared.notificationCenter
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let self, self.connection.isOpen, !self.capturing else { return }
+                guard let self, self.connection.isOpen, !self.capturing, !self.sharingEnded else { return }
                 self.capturer?.stop()
                 self.events.log("capture: retrying target app")
                 self.startCapture()
@@ -306,6 +351,14 @@ public final class ClientSession {
         appObservers = [
             ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: retry),
             ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: retry),
+            // Its exit is otherwise noticed only while encoding a frame, and a
+            // closed app sends none, so the relaunch would be ignored.
+            ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+                guard let self, let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let pid = self.capturer?.bound?.pid, a.processIdentifier == pid else { return }
+                self.capturer?.stop()
+                self.capturing = false
+            },
         ]
     }
 
@@ -327,6 +380,7 @@ public final class ClientSession {
 
     public func resumeInput() {
         stopped = false
+        tookOverAt = nil  // this input is a request, not a takeover
         tap?.resetKillSwitch()
     }
 
@@ -335,7 +389,10 @@ public final class ClientSession {
         send(EventType.inputTextAppend, ["text": text])
     }
 
+    /// Nothing before the brain's session.created: it closes a socket whose
+    /// first message is not session.create.
     public func sendAudio(_ chunk: Data, seq: UInt32) {
+        guard sessionID != nil else { return }
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
@@ -343,6 +400,7 @@ public final class ClientSession {
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
+        guard sessionID != nil else { return }
         let p = Displays.pointer
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
     }
@@ -388,8 +446,16 @@ public final class ClientSession {
     /// screen that sat in a send queue.
     var frameWindow = FrameSendWindow<CapturedFrame>(limit: 2)
 
-    func sendFrame(_ f: CapturedFrame) {
+    /// Frames are numbered per session, not per capturer: the brain refuses a
+    /// number it has passed, so a restarted capture must carry on counting.
+    var frameSeq: UInt32 = 0
+
+    func sendFrame(_ frame: CapturedFrame) {
         guard connection.isOpen else { return }
+        captureRetries = 0
+        frameSeq &+= 1
+        var f = frame
+        f.seq = frameSeq
         if let now = frameWindow.offer(f) { transmit(now) }
     }
 
@@ -482,7 +548,7 @@ public final class ClientSession {
         guard !busy else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
-                                               hasTarget: config.isPrivate, targetPID: targetPID)
+                                               hasTarget: config.captureMode == .app, targetPID: targetPID)
         let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded())
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
@@ -508,6 +574,8 @@ public final class ClientSession {
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
+                reviewing = BuddyState.isReview(l.label)
+                if l.label == "Listening" { tookOverAt = nil }  // nothing runs any more
                 if l.label == "Paused" || l.label == "Listening" { halt(nack: nil) }
                 overlay?.model.setLabel(l.label, detail: l.detail)
                 events.label(l)
@@ -530,7 +598,13 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                // The brain sends its whole list again, old finished tasks
+                // included: only the one that was running is news.
+                if t.state == "active" { activeTask = t.task_id }
+                if t.state == "done", t.task_id == activeTask {
+                    activeTask = nil
+                    if overlay?.model.state != .error { overlay?.model.setUnlessAsking(.done) }
+                }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -557,7 +631,7 @@ public final class ClientSession {
                 // A new hands-free request: frames and commands flow again
                 // after a stop, as they do when the user presses to talk.
                 if a.addressed == true { resumeInput() }
-                if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
+                if a.who == "user", a.active, !busy { overlay?.model.setUnlessAsking(.listening) }
                 events.liveActivity(a)
             }
         case EventType.agentNotice:
@@ -689,6 +763,15 @@ public final class ClientSession {
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
+        if let t = tookOverAt {
+            if clock.now() - t < Self.takeoverQuiet {
+                // The user is still typing or moving the mouse: refuse, and
+                // the brain waits again (session.py pause_for_user).
+                halt(nack: .userInput)
+                return
+            }
+            tookOverAt = nil
+        }
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
@@ -707,6 +790,10 @@ public final class ClientSession {
         }
         if command.element != nil {
             runElement(cmd, command, backend: backend, ticket: ticket)
+            return
+        }
+        if command.point != nil, let seq = cmd.frame_seq, seq <= staleLayoutSeq {
+            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
         if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
@@ -811,10 +898,24 @@ public final class ClientSession {
 
     // MARK: - Stop paths
 
+    /// The task the overlay says "Done" for.
+    var activeTask: String?
+    /// The brain is counting down before a send or a delete. No command runs
+    /// then, but the user's input must still cancel it.
+    var reviewing = false
+    /// The user took over (Drive, Dry-run): when they last touched anything.
+    var tookOverAt: Double?
+    /// How long the input must be quiet before commands run again; the brain
+    /// waits as long before it carries on.
+    static let takeoverQuiet = 1.5
+
     func userInput(_ d: InputArbiter.Decision) {
         switch d {
         case .ignore: return
-        case .interrupt: halt(nack: .userInput)
+        case .interrupt:
+            let acting = busy || reviewing || !executor.held.isEmpty
+            tookOverAt = clock.now()
+            if acting { halt(nack: .userInput) }
         case .killAll:
             halt(nack: .escape)
             stopped = true
@@ -832,6 +933,8 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
+        let wasReviewing = reviewing
+        reviewing = false
         if scope == .escape {
             voice.flush()
             escapePressed()
@@ -844,7 +947,7 @@ public final class ClientSession {
             return executor.releaseAll()
         }
         guard let scope else { return }
-        if !ids.isEmpty || scope == .escape || !released.isEmpty {
+        if !ids.isEmpty || scope == .escape || !released.isEmpty || wasReviewing {
             send(EventType.inputNack, InputNack(scope: scope, cmdIDs: ids, released: released))
             events.log("nack \(scope.rawValue) cmds=\(ids) released=\(released)")
         }

@@ -57,6 +57,22 @@ enum TaskBook {
         }
     }
 
+    /// Ends tasks whose session is gone (closed, crashed, or saved by an
+    /// earlier run): the brain's last update for them never comes, and an
+    /// "active" record would keep Freefall in a session forever. Returns
+    /// whether anything changed. `at` nil: the end is unknown (loaded from
+    /// disk), so the task ends when it started.
+    @discardableResult
+    static func endOrphans(in tasks: inout [TaskRecord], at now: Date?) -> Bool {
+        var changed = false
+        for i in tasks.indices where tasks[i].state == "active" || tasks[i].state == "queued" {
+            tasks[i].state = "stopped"
+            tasks[i].ended = tasks[i].ended ?? now ?? tasks[i].started
+            changed = true
+        }
+        return changed
+    }
+
     /// The active task of this session (never a stale record from history).
     static func activeIndex(session: String?, in tasks: [TaskRecord]) -> Int? {
         let prefix = run(session: session, task: "")
@@ -78,6 +94,24 @@ enum TaskBook {
             if let j = tasks[i].steps.firstIndex(where: { $0.id == cmd }) { return (i, j) }
         }
         return nil
+    }
+}
+
+/// Push-to-talk audio waiting for the brain: at most 30 s (40 ms chunks).
+struct HeldSpeech {
+    static let limit = 750
+    private(set) var chunks: [Data] = []
+    private(set) var ended = false
+
+    mutating func add(_ c: Data) {
+        guard !ended, chunks.count < Self.limit else { return }
+        chunks.append(c)
+    }
+    mutating func released() { ended = !chunks.isEmpty }
+    mutating func drop() { self = HeldSpeech() }
+    mutating func take() -> ([Data], Bool) {
+        defer { drop() }
+        return (chunks, ended)
     }
 }
 
@@ -110,6 +144,8 @@ final class AppState: ObservableObject {
                 active.close()
                 session = nil
                 status = .off
+                endOrphans()
+                if live { connect() }  // the mic is open: Live carries on in the new mode
             }
         }
     }
@@ -127,7 +163,7 @@ final class AppState: ObservableObject {
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "buddyFollowsCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
-    @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall"); captureChanged(oldValue != letModelSeeFreefall) } }
     /// Zero retention: no history on disk, and the brain writes no prompts
     /// or typed text (FREEFALL_ZERO_RETENTION, read when the brain starts).
     @Published var zeroRetention: Bool {
@@ -160,8 +196,10 @@ final class AppState: ObservableObject {
     /// Who receives data right now (with the Live model while Live is on or asked for).
     var shownRecipients: [String] { recipients(includeLive: live || wantsLive) }
     /// Accepted, and the acceptance covers everyone who would receive data now.
-    /// No frame is sent before this (connect() waits for it).
-    var disclosureAccepted: Bool { consent.covers(shownRecipients) }
+    /// No frame is sent before this (connect() waits for it). Live that is
+    /// only asked for does not count: setLive checks its company itself, and
+    /// saying no to it must not lock typed requests out.
+    var disclosureAccepted: Bool { consent.covers(recipients(includeLive: live)) }
     /// Set when something wanted to connect before the disclosure was accepted.
     @Published var needsDisclosure = false
     /// Shows the disclosure window (set by the app delegate).
@@ -273,7 +311,9 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = HistoryStore.load()
+        var saved = HistoryStore.load()
+        TaskBook.endOrphans(in: &saved, at: nil)  // cut off by a quit or a crash
+        tasks = saved
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -284,9 +324,16 @@ final class AppState: ObservableObject {
             d.set(consent.stored, forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
         }
+        mic.onLost = { [weak self] in
+            guard let self else { return }
+            if self.live { self.setLive(false) }
+            if self.listening { self.stopListening() }
+            self.overlay.model.showError("Microphone unavailable")
+        }
         sessionGuard.onPause = { [weak self] _ in
             guard let self else { return }
             self.stop()
+            if self.listening { self.stopListening() }  // the bar's mic button leaves it open
             if self.live { self.setLive(false) }
         }
     }
@@ -299,15 +346,30 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
+        // The brain the app starts inherits the app's environment, so a key
+        // set there counts as much as one saved in the Keychain.
+        let env = ProcessInfo.processInfo.environment
+        let own = startsOwnBrain
+        return Disclosure.recipients(
+            provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+            openAIKey: KeychainStore.has(account: "OPENAI_API_KEY") || (own && Disclosure.hasKey(["OPENAI_API_KEY"], env: env)),
+            localBaseURL: localBaseURL, geminiKey: own && Disclosure.hasKey(["GEMINI_API_KEY", "GOOGLE_API_KEY"], env: env),
+            speechBaseURL: brainBaseURL("openai-compatible"), ownBrain: own, brainURL: brainURL)
+    }
+
+    /// False when the user points the app at a brain they run themselves.
+    var startsOwnBrain: Bool {
+        guard let url = BrainLaunch.sessionURL(brainURL) else { return autoStartBrain }
+        return autoStartBrain && BrainLaunch.localEndpoint(url.absoluteString) != nil
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
-    var localBaseURL: String? {
+    var localBaseURL: String? { brainBaseURL("ollama") }
+
+    func brainBaseURL(_ vendor: String) -> String? {
         let config = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/freefall/config.toml")
-        return Disclosure.ollamaBaseURL(env: ProcessInfo.processInfo.environment,
-                                        configText: try? String(contentsOf: config, encoding: .utf8))
+        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment,
+                                  configText: try? String(contentsOf: config, encoding: .utf8))
     }
 
     var disclosureText: String { Disclosure.firstRun(recipients: shownRecipients) }
@@ -403,9 +465,15 @@ final class AppState: ObservableObject {
         connectionAttempt = attempt
         session?.close()
         session = nil
+        endOrphans()
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
+            dropSpeech()
+            if live {  // no open mic while we wait; accepting turns Live back on
+                endLive(notify: false)
+                wantsLive = true
+            }
             needsDisclosure = true
             showDisclosure()
             return
@@ -419,8 +487,15 @@ final class AppState: ObservableObject {
         }
         status = .connecting
         guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
-            brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
-            openSession(at: url)
+            brainNote = externalBrainNote  // keys are never pushed to a brain we did not start
+            // Our own brain would hold the port and keep its keys: stop it first.
+            DispatchQueue.global().async { [self] in
+                brain.stop()
+                DispatchQueue.main.async {
+                    guard self.connectionAttempt == attempt else { return }
+                    self.openSession(at: url, token: nil)
+                }
+            }
             return
         }
         brainNote = brain.running ? nil : "Starting the brain"
@@ -431,7 +506,7 @@ final class AppState: ObservableObject {
             switch outcome {
             case .started:
                 self.brainNote = nil
-                self.openSession(at: url)
+                self.openSession(at: url, token: self.brain.token)
             case .alreadyRunning:
                 // Something we did not start holds the local brain port. With
                 // auto-start on, the user expects our own brain: never stream
@@ -454,25 +529,45 @@ final class AppState: ObservableObject {
             if session != nil { connect() }  // re-apply the effective mode (Demo = dry run)
             return
         }
+        // Close the session first, or the brain going away reads as a lost
+        // connection and turns Live off.
+        let attempt = UUID()
+        connectionAttempt = attempt
+        session?.close()
+        session = nil
+        status = .connecting
         DispatchQueue.global().async { [self] in
             brain.stop()
-            DispatchQueue.main.async { self.connect() }
+            DispatchQueue.main.async {
+                if self.connectionAttempt == attempt { self.connect() }
+            }
         }
     }
 
     func failPending(_ why: String) {
         pendingText.removeAll()
+        dropSpeech()
+        // Nobody is listening: close the mic.
+        if listening { stopListening() }
+        if live { endLive(notify: false) }
         if demo == .running {
             demo = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
         }
     }
 
-    func openSession(at url: URL) {
+    /// Records of a session that is gone: stopped, and saved that way.
+    func endOrphans() {
+        guard TaskBook.endOrphans(in: &tasks, at: Date()) else { return }
+        HistoryStore.save(tasks)
+    }
+
+    /// `token`: of the brain the app started; nil for any other brain.
+    func openSession(at url: URL, token: String?) {
         session?.close()
         var cfg = SessionConfig()
         cfg.brainURL = url
-        cfg.brainToken = brain.running ? brain.token : nil
+        cfg.brainToken = token
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
@@ -495,6 +590,7 @@ final class AppState: ObservableObject {
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
+            self.sendHeldSpeech(to: s)
             if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
             else { self.startLiveByDefault() }
         }
@@ -502,8 +598,8 @@ final class AppState: ObservableObject {
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
             self.status = .unreachable(why)
+            self.endOrphans()
             self.failPending(why)
-            if self.live { self.endLive(notify: false) }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
@@ -589,8 +685,20 @@ final class AppState: ObservableObject {
         connect()
     }
 
+    /// Leave a dry run that is still going (Skip in onboarding, Stop before
+    /// it began): the next session uses the mode the user picked.
+    func cancelDemo() {
+        guard demo == .running else { return }
+        demo = .idle
+        forcedMode = nil
+        demoTaskID = nil
+        pendingText.removeAll()
+    }
+
     func stop() {
+        if demoTaskID == nil { cancelDemo() }
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        dropSpeech()
         session?.userStop()
     }
 
@@ -635,8 +743,9 @@ final class AppState: ObservableObject {
     static let livePickedKey = "liveProviderPicked"
 
     func setLive(_ on: Bool, byUser: Bool = true) {
+        if !on { wantsLive = false }
         if on == live { return }
-        if !on { wantsLive = false; endLive(notify: true); return }
+        if !on { endLive(notify: true); return }
         // The Live model's company must be in what the user accepted; if it
         // is new, ask first (accepting turns Live on). No audio or frame before.
         guard consent.covers(recipients(includeLive: true)) else {
@@ -648,15 +757,18 @@ final class AppState: ObservableObject {
         if listening { stopListening() }
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
         mic.onChunk = { [weak self] c in
-            guard let self, self.live else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            DispatchQueue.main.async {  // the audio thread must not touch the session
+                guard let self, self.live else { return }
+                self.audioSeq &+= 1
+                self.session?.sendAudio(c, seq: self.audioSeq)
+            }
         }
         do { try mic.start() } catch {
             overlay.model.showError("Microphone unavailable")
             return
         }
         live = true
+        overlay.model.micOpen = true
         if byUser { defaults.set(true, forKey: Self.liveOptInKey) }
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
@@ -679,9 +791,21 @@ final class AppState: ObservableObject {
         setLive(true, byUser: false)
     }
 
+    /// Settings > Voice > Live model. The brain gets only the key of the Live
+    /// model it was started with, so a model that needs another key restarts it.
+    func pickLive(_ spec: String) {
+        defaults.set(true, forKey: Self.livePickedKey)
+        let wasLive = live, keys = keyAccountsForBrain
+        if wasLive { setLive(false) }
+        liveProvider = spec
+        if brain.running, keyAccountsForBrain != keys { brainSettingsChanged() }
+        if wasLive { setLive(true) }
+    }
+
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        overlay.model.micOpen = false
         liveDetail = nil
         mic.stop()
         if notify { session?.stopLive() }
@@ -689,24 +813,31 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .idle)
     }
 
+    /// The user closed the disclosure without accepting: Live stays off.
+    func declineDisclosure() {
+        if needsDisclosure { wantsLive = false }
+    }
+
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
-        if session == nil || status != .connected { connect() }
+        dropSpeech()
+        if status != .connecting, session == nil || status != .connected { connect() }
+        guard status == .connected || status == .connecting else { return }  // the reason is on the bar
+        let id = UUID()
+        talk = id
         session?.resumeInput()
         mic.onLevel = { [weak self] lv in DispatchQueue.main.async { self?.overlay.model.setMicLevel(lv) } }
-        mic.onChunk = { [weak self] c in
-            guard let self else { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
-        }
+        mic.onChunk = { [weak self] c in DispatchQueue.main.async { self?.pushToTalkChunk(c, talk: id) } }
         do {
             try mic.start()
             listening = true
-            overlay.model.set(state: .listening)
+            overlay.model.micOpen = true
+            overlay.model.setUnlessAsking(.listening)  // the answer to a question may be spoken
         } catch {
+            talk = nil
             overlay.model.showError("Microphone unavailable")
         }
     }
@@ -715,8 +846,48 @@ final class AppState: ObservableObject {
         guard listening, !live else { return }
         mic.stop()
         listening = false
-        session?.endAudio()
-        overlay.model.set(state: .thinking)
+        overlay.model.micOpen = false
+        overlay.model.setMicLevel(0)
+        guard let id = talk else {  // stopped or disconnected while talking
+            overlay.model.setUnlessAsking(.idle)
+            return
+        }
+        overlay.model.setUnlessAsking(.thinking)
+        // After the last chunk, which is on its way to the main queue too.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.talk == id else { return }
+            self.talk = nil
+            if self.status == .connected { self.session?.endAudio() } else { self.pushToTalk.released() }  // sent when the brain answers
+        }
+    }
+
+    /// What was said before the brain answered (it takes a few seconds to start).
+    private var pushToTalk = HeldSpeech()
+    /// The press being recorded; nil once released, stopped or disconnected.
+    private var talk: UUID?
+
+    private func dropSpeech() {
+        pushToTalk.drop()
+        talk = nil
+    }
+
+    private func pushToTalkChunk(_ c: Data, talk id: UUID) {
+        guard talk == id else { return }
+        guard status == .connected, let session else {
+            pushToTalk.add(c)
+            return
+        }
+        audioSeq &+= 1
+        session.sendAudio(c, seq: audioSeq)
+    }
+
+    private func sendHeldSpeech(to s: ClientSession) {
+        let (chunks, ended) = pushToTalk.take()
+        for c in chunks {
+            audioSeq &+= 1
+            s.sendAudio(c, seq: audioSeq)
+        }
+        if ended { s.endAudio() }
     }
 
     // MARK: - Task bookkeeping
