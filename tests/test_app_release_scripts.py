@@ -118,6 +118,10 @@ esac
     shutil.move(app / "build" / "Freefall.app", moved)
     r = sh([moved / "Freefall.app/Contents/Resources/brain/bin/freefall", "mcp", "a b"], tmp_path)
     assert (r.returncode, r.stdout.strip()) == (0, "ran -I -m freefall.cli mcp a b"), r.stderr
+    # Also through a link on the PATH, the way people reach a command in an app.
+    (tmp_path / "link").symlink_to(moved / "Freefall.app/Contents/Resources/brain/bin/freefall")
+    r = sh([tmp_path / "link", "doctor"], tmp_path)
+    assert (r.returncode, r.stdout.strip()) == (0, "ran -I -m freefall.cli doctor"), r.stderr
 
 
 @pytest.mark.parametrize(("body", "code", "ok", "log", "shown"), [

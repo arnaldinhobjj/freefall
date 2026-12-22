@@ -23,8 +23,7 @@ cask "freefall" do
 
   app "Freefall.app"
 
-  # A menu-bar app with no Dock icon is usually running: quit it (and with it
-  # its brain) before its files go.
+  # Quit the app (and with it its brain) before its files go.
   uninstall quit: "ai.freefall.app"
 
   zap trash: [

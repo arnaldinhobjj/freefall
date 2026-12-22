@@ -72,7 +72,12 @@ rm -rf "$ROOT/build/lib"
 # does not exist where the app is installed.
 cat > "$DEST/bin/freefall" <<'SH'
 #!/bin/sh
-exec "$(dirname "$0")/python3" -I -m freefall.cli "$@"
+f="$0"
+while [ -L "$f" ]; do  # run through a link, such as /usr/local/bin/freefall
+  l="$(readlink "$f")"
+  case "$l" in /*) f="$l" ;; *) f="$(dirname "$f")/$l" ;; esac
+done
+exec "$(dirname "$f")/python3" -I -m freefall.cli "$@"
 SH
 
 echo "==> trim"
