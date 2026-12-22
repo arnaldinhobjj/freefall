@@ -256,6 +256,7 @@ class Session:
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.request_t: float | None = None  # end of the latest request (speech end or typed), until its first action
         self.request_source = ""
+        self.stages: dict[str, float] = {}  # stage of the current request -> when it was reached (mark)
         self.warming = None  # task opening model connections at push to talk
         self.warmed_at = None  # brain clock of the last warm-up
         self.stt_stream = None  # realtime transcription of the current push to talk
@@ -279,10 +280,18 @@ class Session:
                                        keep_days=cfg.runs_keep_days, keep_files=cfg.runs_keep_files,
                                        zero_retention=getattr(cfg, "zero_retention", False))
 
-    def mark_request(self, source: str) -> None:
-        """The user just finished asking (speech end or typed request): the
-        next action sent closes the request-to-first-action clock."""
-        self.request_t, self.request_source = self.clock.now(), source
+    def mark_request(self, source: str, at: float | None = None) -> None:
+        """The user just finished asking (speech end or typed request; `at`:
+        that was a moment ago): the next action sent closes the
+        request-to-first-action clock."""
+        self.request_t, self.request_source = self.clock.now() if at is None else at, source
+        self.stages = {}
+
+    def mark(self, stage: str, at: float | None = None) -> None:
+        """The request that is waiting for its first action reached `stage`
+        (first time only): the run log shows where the wait went."""
+        if self.request_t is not None and stage not in self.stages:
+            self.stages[stage] = self.clock.now() if at is None else at
 
     async def emit(self, kind, **data):
         if kind == "computer.commands" and live_log.isEnabledFor(logging.INFO):
@@ -297,12 +306,13 @@ class Session:
             # The one number behind the 200 ms goal: from the end of the
             # request to the first action on its way to the app.
             first_ms = round((self.clock.now() - request_t) * 1000, 1)
+            stages = {k: round((t - request_t) * 1000, 1) for k, t in self.stages.items()}
             self.request_t = None
             live_log.info("task %s: first command %.0f ms after the request (%s)",
                           self.current, first_ms, self.request_source)
             log.debug("request to first action: %.1f ms (%s)", first_ms, self.request_source)
             if self.telemetry:
-                self.telemetry.event("first_action", ms=first_ms, source=self.request_source)
+                self.telemetry.event("first_action", ms=first_ms, source=self.request_source, stages=stages)
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -1091,6 +1101,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        self.mark("started")
         if partial:
             b.task_from_partial = True
             self.early_brain = b
@@ -1587,6 +1598,7 @@ class Session:
         the judge says it was meant for Freefall (a new request replaces a
         running one)."""
         text = text.strip()
+        heard_t = self.clock.now()
         # A final transcript arrived: a partial still being judged is stale.
         self.finals_heard += 1
         if not text or self.guard_tripped():
@@ -1673,7 +1685,10 @@ class Session:
             await self.no_screen()
             return {"ok": False, "error": "no screen frames"}
         self.request_pointer = None
-        self.mark_request("speech")
+        # From the transcript, not from the end of the judging: the wait for
+        # "was that meant for Freefall?" is part of what the user feels.
+        self.mark_request("speech", at=heard_t)
+        self.mark("judged")
         self.last_heard_request = (self.clock.now(), words)
         try:
             t = await self.start(request, ask=True)
