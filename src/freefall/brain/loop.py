@@ -262,6 +262,7 @@ class Brain:
         self._user_acted = False  # guide coaching: the screen changed while waiting
         self._shown_t: float | None = None  # guide coaching: when this turn first showed a step
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        self._turn_wrote: set[str] = set()  # verbs this turn wrote, malformed lines included
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -942,8 +943,10 @@ class Brain:
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    self._turn_wrote.update(p.raw.split()[:1])
                     continue
                 n_cmds += 1
+                self._turn_wrote.add(p.verb)
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
@@ -1026,8 +1029,9 @@ class Brain:
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
-        no pointing or inspecting, no done."""
-        return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+        no pointing or inspecting, no done. Lines it wrote that did not run
+        (malformed, or dropped when the screen changed) count too: it meant to act."""
+        return "say" in self._turn_verbs and self._turn_verbs | self._turn_wrote <= {"say", "note", "task"}
 
     async def _replan_watch(self, request_t: float) -> None:
         """Mid-stream stale-plan detection: an unexpected screen change (not
@@ -1279,6 +1283,7 @@ class Brain:
             self._inspected = self._showed = self._refused_turn = False
             self._shown_t = None
             self._turn_verbs = set()
+            self._turn_wrote = set()
             self._turn_open = None
             previous_acts, self._turn_acts = self._turn_acts, []
             previous_failed, self._turn_failed = self._turn_failed, False
@@ -1342,7 +1347,7 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
-            if self._done_summary is None and self._asked():
+            if self._done_summary is None and not stopped and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.
