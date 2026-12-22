@@ -70,7 +70,8 @@ class SimMac:
         self.running: asyncio.Task | None = None
         self.held: list[str] = []
         self.mouse_down = None
-        self.replace = False  # Freefall just clicked a one-line field: typing replaces its text
+        self.replace = False  # Freefall just clicked or focused a one-line field: typing replaces its text
+        self.last_typed = None  # the field the step before typed into with `type #N`
         self.pointer = (640, 400)
         self.speech: list[tuple[str, float, float]] = []  # what the simulated user said: (words, start, end)
         self.voice: asyncio.Queue = asyncio.Queue()
@@ -383,6 +384,7 @@ class SimMac:
     async def act(self, p: Command, el, events_only) -> str:
         a, v, m = p.args, p.verb, self.page.mouse
         replace, self.replace = self.replace, False
+        last_typed, self.last_typed = self.last_typed, None
         if v in ("say", "done", "note", "task", "inspect"):
             return "noop"
         if v == "wait":
@@ -408,8 +410,11 @@ class SimMac:
                 await self.page.evaluate("Sim.hit.focus()")
             else:
                 await self.click(el["x"] + el["w"] / 2, el["y"] + el["h"] / 2)
-            if v == "el_type":
-                return await self.type(a["text"], False)
+            line = text and el["role"] != "AXTextArea"
+            if v == "el_type":  # a second one in a row for the same field adds to it
+                self.last_typed = [el[k] for k in "xywh"]
+                return await self.type(a["text"], line and self.last_typed != last_typed)
+            self.replace = line
             return "ax-focus" if text else "ax-press" if el["role"] in PRESSED and not events_only else "pid-events"
         if v == "move":
             await self.move(a["x"], a["y"])

@@ -155,7 +155,7 @@ async def one(case, args, out: Path) -> dict:
                     crashed = [f"{type(j.exception()).__name__}: {j.exception()}" for j in w.jobs if j.done() and not j.cancelled() and j.exception()]
                     broken += page_errors + crashed + (["the brain closed the connection: " + w.closed] if w.closed else [])
                     row["why"] = [k for k, ok in checks.items() if not ok] + ([ended] if ended != "finished" else []) + broken
-                    row["status"] = "bench" if broken else "pass" if all(checks.values()) else "known" if case.intended else "fail"
+                    row["status"] = "bench" if broken else "pass" if all(checks.values()) and ended == "finished" else "known" if case.intended else "fail"
                 finally:
                     (here / "last.jpg").write_bytes(w.last_jpeg)
                     (here / "state.json").write_text(json.dumps(w.state, indent=1, ensure_ascii=False))
