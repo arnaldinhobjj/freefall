@@ -95,6 +95,17 @@ public final class BuddyModel: ObservableObject {
         /// Panels: the heading above `text`.
         public var title: String? = nil
 
+        /// The place it points at, global points; nil for a panel, which
+        /// points at nothing.
+        var place: CGPoint? {
+            switch shape {
+            case "panel": return nil
+            case "callout": return rect.origin
+            case "arrow": return end
+            default: return CGPoint(x: rect.midX, y: rect.midY)
+            }
+        }
+
         public func opacity(at t: Double) -> Double {
             guard fade > 0 else { return t < until ? 1 : 0 }
             return max(0, min(1, (until - t) / fade))
@@ -299,6 +310,21 @@ public final class BuddyModel: ObservableObject {
         guard let hit = ink.first(where: { $0.id == id }) else { return }
         ink.removeAll { $0.id == id || (hit.group != nil && $0.group == hit.group) }
         pruneInk()
+    }
+
+    /// These marks no longer point at what they were drawn on (MarkWatch):
+    /// they fade out now, with whatever was drawn together with them.
+    func fadeInk(_ ids: Set<UUID>) {
+        guard ink.contains(where: { ids.contains($0.id) }) else { return }
+        let groups = Set(ink.filter { ids.contains($0.id) }.compactMap(\.group)), t = Self.now
+        ink = ink.map { i in
+            guard ids.contains(i.id) || i.group.map({ groups.contains($0) }) == true else { return i }
+            var i = i
+            i.until = min(i.until, t + i.fade)
+            i.closable = false
+            return i
+        }
+        if let c = inkClose, !ink.contains(where: { $0.id == c.id && $0.closable }) { inkClose = nil }
     }
 
     /// `clear`, and Esc: every drawing goes at once.
