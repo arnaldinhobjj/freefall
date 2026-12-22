@@ -219,6 +219,7 @@ class Session:
         self.overlay_style = overlay_style.load(cfg)
         # How the user wants Freefall to work, kept between sessions (instructions.py).
         self.instructions = instructions.load(cfg)
+        self.instructions_unsaved = False  # changed by asking, but not written (zero retention, a full disk)
         # Drive mode: when the user took over (first input, last input); see pause_for_user.
         self.takeover: tuple[float | None, float] = (None, 0.0)
         self.takeover_told = None
@@ -1016,10 +1017,7 @@ class Session:
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
         if planning:
-            # Read again for each task: Settings or an editor may have changed the file.
-            saved = instructions.path(cfg)
-            if saved is not None and saved.exists():
-                self.instructions = instructions.load(cfg)
+            self.refresh_instructions()
             if rules := instructions.hint(self.instructions):
                 b.hints.append(rules)
         recent = self.recent_conversation() if planning and not guide else []
@@ -1029,6 +1027,14 @@ class Session:
             b.hints.append("Earlier in this conversation (oldest first; the new request may follow up on it):\n"
                            + "\n".join(f"- User asked: {q!r}; outcome: {a}" for q, a in recent))
         return b
+
+    def refresh_instructions(self):
+        """Read them again for each use: Settings or an editor may have changed
+        the file. Not once a change made by asking could not be written: the
+        file would undo it."""
+        saved = instructions.path(self.cfg)
+        if not self.instructions_unsaved and saved is not None and saved.exists():
+            self.instructions = instructions.load(self.cfg)
 
     def recent_conversation(self):
         now = self.clock.now()
@@ -1366,11 +1372,14 @@ class Session:
         return self.describe(t)
 
     async def run_instruction(self, t, change):
+        self.refresh_instructions()
         self.instructions, line = instructions.apply(self.instructions, change)
         if change.kind != "show":
             try:
                 instructions.save(self.cfg, self.instructions)
+                self.instructions_unsaved = bool(getattr(self.cfg, "zero_retention", False))
             except OSError as exc:
+                self.instructions_unsaved = True
                 live_log.warning("could not save the instructions: %s", type(exc).__name__)
         await self.emit("say", text=line[:300])
         self.tasks.note(line[:200], t.id)
