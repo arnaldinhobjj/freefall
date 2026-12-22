@@ -41,6 +41,44 @@ import Testing
         #expect(!s.canMoveCapture)
     }
 
+    // MARK: Replies and questions
+
+    @Test func aQuestionWaitsForItsAnswer() {
+        func bubble(_ t: String) -> BuddyModel.Bubble { .init(text: t, style: .say, start: 0) }
+        #expect(bubble("Which one, the first or the second?").isQuestion)
+        #expect(bubble("Shall I send \"Hi\"? ").isQuestion && !bubble("Done.").isQuestion)
+        #expect(!bubble("Which one?").expired(at: 60) && bubble("Which one?").opacity(at: 60) == 1)
+        #expect(bubble("Which one?").expired(at: BuddyModel.Bubble.questionSeconds + 5))  // not for ever
+        // A reply stays long enough to read: 40 words take more than the old 5 s.
+        let long = bubble(Array(repeating: "word", count: 40).joined(separator: " "))
+        #expect(!long.expired(at: 9) && long.expired(at: 20))
+    }
+
+    @MainActor @Test func anAnswerOrANewRequestTakesTheQuestionDown() {
+        let o = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: o)
+        func task(_ id: String, _ state: String) {
+            s.handle(Envelope(type: EventType.taskUpdated, ts: 0, data: ["task_id": .string(id), "state": .string(state), "title": "t"]))
+        }
+        task("1", "active")
+        s.say("Which one?")
+        task("1", "active")  // the task list is sent again: same request
+        task("1", "done")
+        #expect(o.model.bubble != nil)
+        task("2", "active")
+        #expect(o.model.bubble == nil)
+        s.say("Which one?")
+        s.sendText("the first")
+        #expect(o.model.bubble == nil)
+        s.say("Opened Mail.")
+        s.sendText("thanks")
+        #expect(o.model.bubble != nil)  // a plain reply fades on its own
+        o.model.requestConfirm(id: "c", summary: "open Safari", countdown: 30)
+        o.model.say("You asked me to open Safari. Should I go ahead?")
+        o.model.answerConfirm(true)
+        #expect(o.model.bubble == nil)
+    }
+
     // MARK: Live is silent, its words show
 
     @Test func liveIsSilentUnlessAskedFor() {

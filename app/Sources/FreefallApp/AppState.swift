@@ -195,6 +195,8 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    /// What Freefall said last, for the notch bar (kept in memory only).
+    @Published var lastReply: String?
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -512,7 +514,13 @@ final class AppState: ObservableObject {
             }
             if !l.on && self.live { self.endLive(notify: false) }
         }
-        s.events.say = { [weak self] text in self?.demoSaid = text }
+        s.events.say = { [weak self] text in
+            self?.demoSaid = text
+            self?.lastReply = text
+        }
+        s.events.liveTranscript = { [weak self] t in
+            if t.role == "agent" { self?.lastReply = t.text }
+        }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
@@ -528,6 +536,7 @@ final class AppState: ObservableObject {
     func ask(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
+        lastReply = nil
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t)  // also resumes input after a stop
         } else {

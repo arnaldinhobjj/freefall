@@ -107,6 +107,12 @@ struct SessionBar: View {
                 .accessibilityElement(children: .combine)
                 .transition(.opacity)
             }
+            if let reply = state.lastReply {
+                Text(reply).font(T.body).foregroundStyle(P.ink).lineLimit(8)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(reply)
+                    .accessibilityLabel("Freefall said: \(reply)")
+            }
             if let note = state.brainNote, state.status != .connected {
                 Text(note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             }

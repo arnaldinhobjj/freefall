@@ -38,15 +38,25 @@ public final class BuddyModel: ObservableObject {
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
             return min(text.count, max(0, Int((time - start) / per)))
         }
+        /// It asks the user something: it waits for the answer
+        /// (`BuddyModel.dismissQuestion`) instead of fading in seconds.
+        public var isQuestion: Bool {
+            let t = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "\"'\u{201D}\u{2019})*")))
+            return style == .say && (t.hasSuffix("?") || t.hasSuffix("\u{FF1F}"))
+        }
+        /// How long a question stays when nobody answers it (seconds).
+        public static let questionSeconds = 120.0
+        /// Time to read it, once it is typed.
+        var readTime: Double {
+            isQuestion ? Self.questionSeconds : 3 + 0.2 * Double(text.split(separator: " ").count)
+        }
         public func expired(at time: Double) -> Bool {
             guard style == .say else { return false }
-            let words = Double(text.split(separator: " ").count)
-            return time > start + typeTime + 3 + 0.04 * words + Theme.Duration.slow
+            return time > start + typeTime + readTime + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
             guard style == .say else { return 1 }
-            let words = Double(text.split(separator: " ").count)
-            let fadeStart = start + typeTime + 3 + 0.04 * words
+            let fadeStart = start + typeTime + readTime
             return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
         }
     }
@@ -197,6 +207,10 @@ public final class BuddyModel: ObservableObject {
         if !typed { b.start -= b.typeTime }
         bubble = b
     }
+    /// The question was answered, or a new request started: it goes now.
+    public func dismissQuestion() {
+        if bubble?.isQuestion == true { bubble = nil }
+    }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {
@@ -208,6 +222,7 @@ public final class BuddyModel: ObservableObject {
     public func answerConfirm(_ approved: Bool) {
         guard let c = confirm else { return }
         confirm = nil
+        dismissQuestion()  // the read-back asked the same thing
         onConfirm?(c.id, approved)
         set(state: approved ? .working : .idle)
     }

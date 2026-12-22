@@ -262,11 +262,17 @@ struct PillTextButton: ButtonStyle {
 /// Rounded bubble with a tail toward the buddy.
 public struct BubbleShape: Shape {
     public var tailOnLeft: Bool
+    /// The bubble rises from the buddy (tail near its bottom) or hangs down
+    /// beside it (tail near its top). One line looks the same either way.
+    public var growsUp = true
+    /// The tail's distance from the near edge.
+    static let tailInset: CGFloat = 18
     public func path(in r: CGRect) -> Path {
         let tail: CGFloat = 8
         let rect = CGRect(x: tailOnLeft ? r.minX + tail : r.minX, y: r.minY, width: r.width - tail, height: r.height)
         var p = Path(roundedRect: rect, cornerRadius: min(Theme.Radius.bubble, rect.height / 2), style: .continuous)
-        let cy = r.midY
+        let inset = min(r.height / 2, Self.tailInset)
+        let cy = growsUp ? r.maxY - inset : r.minY + inset
         if tailOnLeft {
             p.move(to: CGPoint(x: rect.minX + 1, y: cy - 5))
             p.addQuadCurve(to: CGPoint(x: r.minX, y: cy), control: CGPoint(x: rect.minX - 2, y: cy - 1))
@@ -284,6 +290,11 @@ public struct SpeechBubble: View {
     public let bubble: BuddyModel.Bubble
     public let time: Double
     public let tailOnLeft: Bool
+    public var growsUp = true
+    /// Longer replies are cut here; the notch bar shows more of them.
+    static let maxLines = 10
+    /// Room `maxLines` need.
+    static let maxHeight: CGFloat = 200
 
     public var body: some View {
         let shown = String(bubble.text.prefix(bubble.visible(at: time)))
@@ -296,13 +307,13 @@ public struct SpeechBubble: View {
                     .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
             }
         }
-        .lineLimit(4)
+        .lineLimit(Self.maxLines)
         .frame(maxWidth: 240 - 24, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 9)
         .padding(.leading, 12 + (tailOnLeft ? 8 : 0))
         .padding(.trailing, 12 + (tailOnLeft ? 0 : 8))
-        .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft), material: .regularMaterial)
+        .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft, growsUp: growsUp), material: .regularMaterial)
         .opacity(bubble.opacity(at: time))
         .offset(y: -4 * (1 - bubble.opacity(at: time)))
         .accessibilityHidden(true)

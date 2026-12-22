@@ -383,6 +383,7 @@ public final class ClientSession {
 
     public func sendText(_ text: String) {
         resumeInput()
+        overlay?.model.dismissQuestion()
         send(EventType.inputTextAppend, ["text": text])
     }
 
@@ -394,6 +395,7 @@ public final class ClientSession {
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
+        overlay?.model.dismissQuestion()  // what was just said answers it
         let p = Displays.pointer
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
     }
@@ -583,7 +585,10 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "active" { runningTask = t.task_id } else if t.task_id == runningTask { runningTask = nil }
+                if t.state == "active" {
+                    if t.task_id != runningTask { overlay?.model.dismissQuestion() }  // a new request
+                    runningTask = t.task_id
+                } else if t.task_id == runningTask { runningTask = nil }
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
@@ -610,7 +615,10 @@ public final class ClientSession {
                 }
                 // A new hands-free request: frames and commands flow again
                 // after a stop, as they do when the user presses to talk.
-                if a.addressed == true { resumeInput() }
+                if a.addressed == true {
+                    resumeInput()
+                    overlay?.model.dismissQuestion()
+                }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -918,6 +926,7 @@ public final class ClientSession {
     }
 
     public func userStop() {
+        overlay?.model.dismissQuestion()
         stopped = true
         halt(nack: .escape)
     }
