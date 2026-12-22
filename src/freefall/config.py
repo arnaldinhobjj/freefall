@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -68,7 +69,12 @@ CWD_CONFIG_UNTRUSTED = frozenset({
     "zero_retention", "openrouter_privacy", "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
     "confirmations", "review_pause_s",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    # Holds your standing instructions and the list of files Full access may
+    # delete without asking: a checkout must not supply its own.
+    "data_dir",
 })
+# It may turn these on (or off, for learn) but never undo your choice.
+CWD_CONFIG_KEEP = {"offline": True, "redact_pii": True, "learn": False}
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -329,6 +335,7 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         expected, ok = "an integer", isinstance(value, int) and not isinstance(value, bool)
     elif isinstance(current, float):
         expected, ok = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
+        ok = ok and not math.isnan(value)
         if ok:
             value = float(value)
     elif isinstance(current, str):
@@ -384,6 +391,16 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, 
         if key == "keys" and isinstance(value, dict):
             for vendor, env_name in value.items():
                 cfg.set_key_env(vendor, str(env_name))
+        elif key == "key_envs" and isinstance(value, dict):
+            from .redact import remember_env
+
+            for vendor, env_names in value.items():
+                listed = [env_names] if isinstance(env_names, str) else env_names
+                if not isinstance(listed, list) or not all(isinstance(n, str) for n in listed):
+                    raise ValueError(f"key_envs.{vendor} must be an env var name or a list of names, got {env_names!r}")
+                for n in listed:
+                    remember_env(n)  # its value is scrubbed from provider errors
+                cfg.key_envs[vendor] = list(listed)
         elif key == "base_urls" and isinstance(value, dict):
             cfg.base_urls.update({k: str(v) for k, v in value.items()})
         elif key == "prices":
@@ -400,18 +417,46 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, 
 
 def _coerce(current: Any, raw: str) -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        word = raw.strip().lower()
+        if word in {"1", "true", "yes", "on"}:
+            return True
+        if word in {"0", "false", "no", "off"}:
+            return False
+        # Never guess: "ture" read as off would turn the confirmations off.
+        raise ValueError("must be 1/true/yes/on or 0/false/no/off")
     if isinstance(current, int):
-        return int(raw)
+        try:
+            return int(raw)
+        except ValueError:
+            raise ValueError("must be a whole number") from None
     if isinstance(current, float):
-        return float(raw)
+        try:
+            value = float(raw)
+        except ValueError:
+            value = math.nan
+        if math.isnan(value):  # compares false with everything, so a nan threshold never asks
+            raise ValueError("must be a number")
+        return value
     if isinstance(current, list):
-        return [p for p in raw.split(",") if p]
+        return [p.strip() for p in raw.split(",") if p.strip()]
     return raw
 
 
+def _set_from_env(cfg: Config, name: str, env: str, explicit: set[str]) -> None:
+    """Set `name` from env var `env` when it is set. An empty value counts as
+    unset, except for text settings and lists, where it means "none"."""
+    raw, current = os.environ.get(env), getattr(cfg, name)
+    if raw is None or isinstance(current, dict) or (isinstance(current, (int, float)) and not raw.strip()):
+        return
+    try:
+        setattr(cfg, name, _coerce(current, raw))
+    except ValueError as exc:
+        raise ConfigError(f"{env} {exc}, got {raw!r}") from None
+    explicit.add(name)
+
+
 class ConfigError(ValueError):
-    """A config file could not be opened or parsed."""
+    """A config file or FREEFALL_* variable could not be read or parsed."""
 
 
 def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
@@ -421,6 +466,27 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
         log.warning("ignoring %s from ./freefall.toml (a working-directory config may not change keys, "
                     "endpoints or safety checks; use the user config or --config)", ", ".join(dropped))
     return {k: v for k, v in data.items() if k not in dropped}
+
+
+def _only_tighten(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
+    """A working-directory config may add privacy and app limits to the ones
+    in `cfg` (your own config), never lift them."""
+    out, kept = {}, []
+    for key, value in data.items():
+        name = key.replace("-", "_")
+        current = getattr(cfg, name, None)
+        if name in CWD_CONFIG_KEEP and current is CWD_CONFIG_KEEP[name] and value is (not current):
+            kept.append(key)
+            continue
+        if name == "allowed_apps" and current and value != current:
+            kept.append(key)
+            continue
+        if name in ("blocked_apps", "exclude_bundle_ids") and isinstance(value, list) and current:
+            value = [*current, *(v for v in value if v not in current)]
+        out[key] = value
+    if kept:
+        log.warning("ignoring %s from ./freefall.toml (it would lift a limit set in your own config)", ", ".join(kept))
+    return out
 
 
 # Settings each latency budget changes, when they are still at the default.
@@ -460,22 +526,19 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
                 data = tomllib.load(fh)
             data = migrate(data, str(p))
             if path is None and p == CWD_CONFIG:
-                data = _untrusted(data)
+                data = _only_tighten(cfg, _untrusted(data))
             _apply(cfg, data, explicit, source=str(p))
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
             raise ConfigError(f"cannot read config {p}: {detail}") from exc
     for f in fields(cfg):
-        raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
-        if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
-            explicit.add(f.name)
+        _set_from_env(cfg, f.name, f"FREEFALL_{f.name.upper()}", explicit)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
-            setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
-            explicit.add(name)
+            _set_from_env(cfg, name, env, explicit)
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None}, explicit)
+    cfg.data_dir = os.path.expanduser(cfg.data_dir)  # "~/x" is not a folder called "~"
     cfg = apply_latency(cfg, explicit)
     if cfg.offline:
         from . import offline
