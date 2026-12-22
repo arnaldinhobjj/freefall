@@ -154,3 +154,30 @@ def test_an_early_start_whose_final_never_came_does_not_swallow_the_next_request
         s.start.assert_awaited_once()
 
     asyncio.run(run())
+
+
+def test_a_stop_that_is_cancelled_does_not_leave_the_session_busy():
+    """Live turned off while "stop" was still ending a task."""
+    async def run():
+        s = session()
+        release = asyncio.Event()
+
+        async def slow_to_end():
+            try:
+                await asyncio.sleep(30)
+            finally:
+                await release.wait()
+
+        s.current = task = s.tasks.add("open Mail", activate=True).id
+        s.job = asyncio.create_task(slow_to_end())
+        await asyncio.sleep(0)
+        stopping = asyncio.create_task(s.stop())
+        await asyncio.sleep(0.02)  # the task is ending
+        stopping.cancel()
+        await asyncio.gather(stopping, return_exceptions=True)
+        release.set()
+        await asyncio.gather(s.job, return_exceptions=True)
+        s.idle()  # raises "busy" when the stop never finished
+        assert s.current is None and s.describe(s.tasks.get(task))["state"] == "stopped"
+
+    asyncio.run(run())

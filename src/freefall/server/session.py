@@ -1741,32 +1741,36 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
-        self.audio.clear()
-        # A partial-transcript watcher holds its own copy of the audio: end
-        # the utterance so it cannot start the cancelled request afterwards.
-        self.talking = False
-        self.early_brain = None
-        watch, self.partial_watch = self.partial_watch, None
-        if watch is not None and not watch.done() and watch != asyncio.current_task():
-            watch.cancel()
-            await asyncio.gather(watch, return_exceptions=True)
-        if self.live is not None:
-            self.live.cancel_tools()
-        self.fresh_after = self.clock.now()
-        for task in (self.warming, self.prewarming):
-            if task is not None and not task.done():
-                task.cancel()
-        self.drop_stt_stream()
-        for job in (self.transcription, self.job):
-            if job and not job.done() and job != asyncio.current_task():
-                job.cancel()
-                await asyncio.gather(job, return_exceptions=True)
-        if self.current:
-            live_log.info("task %s stopped", self.current)
-            self.stopped.add(self.current)
-            self.tasks.done(self.current)
-            self.current = None
-        self.stopping = False
+        try:
+            self.audio.clear()
+            # A partial-transcript watcher holds its own copy of the audio: end
+            # the utterance so it cannot start the cancelled request afterwards.
+            self.talking = False
+            self.early_brain = None
+            watch, self.partial_watch = self.partial_watch, None
+            if watch is not None and not watch.done() and watch != asyncio.current_task():
+                watch.cancel()
+                await asyncio.gather(watch, return_exceptions=True)
+            if self.live is not None:
+                self.live.cancel_tools()
+            self.fresh_after = self.clock.now()
+            for task in (self.warming, self.prewarming):
+                if task is not None and not task.done():
+                    task.cancel()
+            self.drop_stt_stream()
+            for job in (self.transcription, self.job):
+                if job and not job.done() and job != asyncio.current_task():
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
+        finally:
+            # Also when this stop is itself cancelled (Live turned off meanwhile):
+            # left set, `stopping` would refuse every later request as busy.
+            if self.current:
+                live_log.info("task %s stopped", self.current)
+                self.stopped.add(self.current)
+                self.tasks.done(self.current)
+                self.current = None
+            self.stopping = False
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
