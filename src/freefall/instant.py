@@ -4,7 +4,9 @@
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     next tab | previous tab    -> press control+tab | press control+shift+tab
     zoom in | zoom out         -> press cmd+= | press cmd+-  (control on Windows)
-    clear your notes           -> clear   (wipes what Freefall drew)
+    clear your notes           -> clear   (wipes what Freefall drew; "the
+                                  notes" and "clear the screen" too, while
+                                  something Freefall drew is still up)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     click|press|tap <name> [button]      -> press #N, when exactly one element
@@ -61,11 +63,15 @@ _SCROLL = re.compile(
 )
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
-# "clear your notes": wipe what Freefall drew. Only "your": "remove the
-# highlights" may mean the user's own document, so it goes to the model.
+# "clear your notes": wipe what Freefall drew. "Remove the highlights" may mean
+# the user's own document: that form counts only while Freefall's ink is up
+# (`inked`), else it goes to the model. "Close the notes" is the Notes app.
+_INK = r"(?:notes?|marks?|drawings?|annotations?|callouts?|arrows?|circles?|highlights?|panels?|labels?)"
 _CLEAR_INK = re.compile(
-    r"^(?:clear|remove|hide|erase)\s+(?:all\s+(?:of\s+)?)?your\s+"
-    r"(?:notes?|marks?|drawings?|annotations?|callouts?|arrows?|circles?|highlights?)$", re.I)
+    rf"^(?:clear|remove|hide|erase|close|dismiss)\s+(?:all\s+(?:of\s+)?)?your\s+{_INK}$", re.I)
+_CLEAR_SHOWN = re.compile(
+    r"^(?:(?:clear|remove|hide|erase|dismiss|close(?!.*\bnotes?$))\s+"
+    rf"(?:all|(?:all\s+(?:of\s+)?)?(?:the|those|these))\s+{_INK}|clear\s+(?:the\s+)?screen)$", re.I)
 _CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
 _NAMED = re.compile(r"^(?:click|press|tap|hit)\s+(?:on\s+)?(.+)$", re.I)
 # A role word after the name: "click the Save button".
@@ -123,11 +129,13 @@ def _quoted(s: str) -> str | None:
     return None
 
 
-def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None) -> Intent | None:
+def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None,
+          inked: bool = False) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
     `last_scroll` is (time, dx, dy) of the last scroll that ran in this
     session; "again" and "a little more" match only within 15 s of it.
+    `inked`: something Freefall drew is still on the screen.
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
@@ -154,6 +162,10 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
         return Intent("type", text=body)
+
+    # Before "close X" quits an app: "close your panel" is no app.
+    if _CLEAR_INK.match(low) or (inked and _CLEAR_SHOWN.match(low)):
+        return Intent("clear")
 
     if verb in ("quit", "close", "exit") and rest:
         # "quit Spotify": bring it to the front, then its own Quit shortcut.
@@ -212,8 +224,6 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
         return Intent("press", keys=keys)
 
-    if _CLEAR_INK.match(low):
-        return Intent("clear")
     m = _ZOOM.match(low)
     if m:
         # Win+= / Win+- would drive the Windows Magnifier, not the app.

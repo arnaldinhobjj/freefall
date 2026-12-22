@@ -22,8 +22,8 @@ from ..act.executor import ExecResult
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
-    GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, element_name,
-    element_role, parse_line, quote,
+    GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, SHOW_VERBS, Command, LineParser, Rejected, coordinate_space,
+    element_name, element_role, parse_line, quote,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
@@ -90,6 +90,9 @@ class BrainConfig:
     # no other action between is refused, and the planner is told to try
     # something else or ask: a stuck loop clicking a dead button. 0 = off.
     max_repeats: int = 3
+    # The client has an overlay: offer the drawing lines (point X Y, circle,
+    # callout...) outside Guide mode too.
+    marks: bool = False
     # Runaway cap: a task that has sent this many actions (clicks, keys,
     # typing, opens) ends instead of going on, and a turn that repeats the
     # previous turn's actions line for line ends it too. 0 = no cap.
@@ -272,6 +275,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._marked = False  # this task drew on the overlay (SHOW_VERBS)
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
         self._turn_failed = False  # one of them failed (refused as stale, an error...)
@@ -527,6 +531,10 @@ class Brain:
             self._log("repeat_blocked", raw=cmd.raw, repeats=self._repeats)
         else:
             verdict = await self.gate.finalize(cmd, await assessment)
+            if verdict.action == "deny" and verdict.review and self.interrupted.is_set():
+                # The user changed the task during the review pause (steer):
+                # the step is dropped, and the next turn plans with their words.
+                timing.extra["recoverable"] = True
         timing.extra["verdict"] = verdict.action
         if verdict.reason:
             # Which rule fired ("types a command into a terminal", ...): no
@@ -574,6 +582,8 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} failed: {res.error}{self._dead_end(cmd, res.error)}")
         elif getattr(res, "note", None):
             self.feedback.append(f"{cmd.as_written}: {res.note}")
+        if cmd.verb in SHOW_VERBS and res.error is None:
+            self._marked = True
         self._finish_timing(timing)
 
     def _learning(self) -> bool:
@@ -682,7 +692,7 @@ class Brain:
             timing.extra["error"] = "no_pointer"
             self.confirmed.append(f"{cmd.raw} (error: no pointer lane)")
             self.feedback.append("point is unavailable here: it needs FREEFALL_POINTER and a client with a target app. "
-                                 "Use click/move/scroll lines instead.")
+                                 "Use click/move/scroll lines to act, or point X Y \"label\" to show a place.")
             self._finish_timing(timing)
             return
         sub_index = 0
@@ -882,7 +892,7 @@ class Brain:
         if lane and str(getattr(self.pointer, "name", "")).startswith("grounder:"):
             lane = "grounder"  # clicks and hovers only: drags and scrolls are the planner's
         return system_prompt(self.space, pointer=lane, elements=bool(table),
-                             guide=self.cfg.guide)
+                             guide=self.cfg.guide, marks=self.cfg.marks)
 
     def model_images(self, turn: int, frames: list, table) -> list:
         """The frames as the planner sees them: smaller on the first turn when
@@ -1388,9 +1398,12 @@ class Brain:
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
-                p = await self._verify_done(summary) if self.cfg.verify_done else None
+                # A task that only drew marks changed no app, and the marks are
+                # not in the frames: there is nothing for step_done to see.
+                verify = self.cfg.verify_done and not (self._marked and self._actions == 0)
+                p = await self._verify_done(summary) if verify else None
                 result.verified_p = p
-                if self.cfg.verify_done and not self.cfg.dry_run and p is None:
+                if verify and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but step_done returned no verdict"

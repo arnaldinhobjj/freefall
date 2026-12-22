@@ -233,6 +233,9 @@ HAND_INSTANT = [
     "press foo", "click", "double click here", "right-click", "type hello world", "type a reply to Anna",
     "type \"a reply to Anna\"", "type “quoted”", "again", "a little more", "keep scrolling", "Hey freefall, scroll down please.",
     "can you click", "type", "", "open", "open it", "scroll down 0", "press a b c d e f",
+    "clear your notes", "Freefall, hide all of your drawings", "remove all your labels", "close your panel",
+    "dismiss your callout.", "close your notes", "close your notes app", "clear the arrows", "hide the panel",
+    "clear the screen", "clear your notes in Bear",
 ]
 
 

@@ -50,11 +50,11 @@ TAIL = (r"(?:[\s,]+(?:please|now|right now|again|for me|so far|today|you have|yo
 OWN = r"(?:all\s+)?(?:of\s+)?(?:your\s+(?:custom\s+)?|(?:my|the)\s+custom\s+)(?:instructions?|rules)(?:\s+list)?" + TAIL
 SHOW = re.compile(
     r"^(?:what(?:'s| is| are)|show(?: me)?|list|tell me|read(?: me)?)\s+"
-    rf"(?:{OWN}|my\s+(?:instructions?|rules){TAIL})", re.I)
-CLEAR = re.compile(rf"^(?:please\s+)?(?:forget|clear|delete|remove|reset|erase)\s+{OWN}", re.I)
+    rf"(?:{OWN}|my\s+(?:instructions?|rules)(?:\s+list)?{TAIL})", re.I)
+CLEAR = re.compile(rf"^(?:please\s+)?(?:forget|clear|delete|remove|reset|erase)\s+(?:{OWN}|my\s+(?:instructions?|rules)(?:\s+list)?{TAIL})", re.I)
 # "delete that email" is a task: only "forget" may leave out "the rule".
 REMOVE = re.compile(
-    r"^(?:please\s+)?(?:forget\s+(?:that|about)|(?:forget|remove|delete|drop)\s+(?:the|that|my|your)\s+(?:rule|instruction)"
+    r"^(?:please\s+)?(?:forget\s+(?:that|about)(?!\s+(?:rule|instruction)\b)|(?:forget|remove|delete|drop)\s+(?:the|your|that|my)\s+(?:rule|instruction)"
     r"(?:\s+(?:that|about))?)\s+(.{3,})$", re.I | re.S)
 WORD = re.compile(r"[\w'’-]+")
 SMALL = {"i", "the", "a", "an", "to", "in", "on", "of", "my", "that", "you", "your", "is", "it", "for", "and", "should"}
