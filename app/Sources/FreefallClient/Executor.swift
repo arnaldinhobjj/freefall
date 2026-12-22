@@ -656,6 +656,9 @@ public final class Executor {
         default: return nil
         }
         guard f.actions.contains(action) else { return nil }
+        // Finder's Go to Folder box takes the action and does nothing (Mac
+        // recording, Dec 22): a real Return key goes there.
+        if key == "return", NSRunningApplication(processIdentifier: app.pid)?.bundleIdentifier == "com.apple.finder" { return nil }
         let t = clock.now()
         guard f.perform(action) else { return nil }
         return ExecOutcome(ok: true, via: "ax-confirm", postedAt: t, observed: f.summary, planned: planned)
@@ -844,7 +847,7 @@ public final class Executor {
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
         let found = targetApp == nil ? frontmostPID() : targetApp.flatMap { Apps.find($0)?.processIdentifier }
         guard let pid = found else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid else {
+        guard (expected.owner ?? expected.pid) == pid, node.pid == expected.pid else {
             return fail("off_target_element", targetApp == nil ? "another app is in front now" : nil)
         }
         let now = ElementReader.snapshot(node)

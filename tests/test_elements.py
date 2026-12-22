@@ -255,14 +255,16 @@ def test_denied_element_text_never_reaches_the_client():
     asyncio.run(run())
 
 
-def test_tables_only_from_a_target_app_client():
+def test_the_whole_screen_has_a_table_too():
+    """Mac test: from the picture alone the planner missed Calculator's keys."""
     async def run():
         async with client(target=None) as (ws, s):
-            await send(ws, "ax.elements", **payload(FIELD))
-            err = await until(ws, "error")
-            assert s.elements.latest is None and err
             with pytest.raises(ValueError):
-                await s.call("act", lines=["press #1"])  # no table: rejected, nothing sent
+                await s.call("act", lines=["press #1"])  # no table yet: rejected, nothing sent
+            await send(ws, "ax.elements", **payload(FIELD))
+            await asyncio.sleep(0.05)
+            assert len(s.elements.latest) == 1
+            assert s.brain().elements is s.elements
 
     asyncio.run(run())
 

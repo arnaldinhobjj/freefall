@@ -124,4 +124,4 @@ def test_the_planner_hands_over_captchas_and_consent_and_names_what_is_unfinishe
     assert "name anything not sent, saved or finished" in p and "any choice you made for the user" in p
     assert "several matches, open them on screen first" in p
     # Every line is sent every turn: keep the whole prompt in check.
-    assert len(p) < 5600
+    assert len(p) < 5900

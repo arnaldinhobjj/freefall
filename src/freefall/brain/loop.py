@@ -24,7 +24,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
     describe_command,
-    GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, SHOW_VERBS, Command, LineParser, Rejected, coordinate_space,
+    ELEMENT_VERBS, GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, SHOW_VERBS, Command, LineParser, Rejected, coordinate_space,
     element_name, element_role, parse_line, quote,
 )
 from ..decide import base as dq
@@ -52,6 +52,12 @@ REPEAT_VERBS = {"click", "double", "el_press"}
 # (arrows, tab, delete, plain letters, undo, zoom, back) after MAX_STEP_REPEATS.
 MAX_KEY_REPEATS = 2
 KEY_WORDS = {"cmd", "command", "ctrl", "control", "shift", "option", "alt", "enter", "return", "esc", "escape", "tab", "backspace"}
+# The same spot, clicked again within one turn: the planner has not seen what
+# the first click did (Mac: three clicks on a heading in Finder).
+MAX_BLIND_CLICKS = 2
+# The prompt asks for 6 lines a turn. A small model wrote Cmd+Shift+G, a name
+# and Return over and over for 27 s: past this many acting lines, look again.
+MAX_TURN_ACTS = 12
 MAX_REFUSED = 3  # refused repeats in a row before the rest of the turn is dropped
 # The same click, select all, delete (up to MAX_GROUP lines) this often ends the task.
 GROUP_TIMES = 4
@@ -67,6 +73,10 @@ MAX_FAILED_TURNS = 4
 MAX_IDLE_TURNS = 6
 # Turns in a row refused for typing or sending the previous turn's lines again.
 MAX_REPLAYS = 2
+# "Can you open Safari?" is a request; "can you tell me if ..." is a question.
+ASKS = re.compile(r"(?:(?:and|so|but|okay|ok|wait|sorry|hey|hm+),?\s+)*(?:(?:what|who|whose|when|where|which|why|how|is|are|was|were|am|"
+                  r"do|does|did|has|have|will it|would it|should)\b|"
+                  r"(?:can|could|would|will) you (?:please |just |also )*(?:tell|confirm|check|see|say|explain|hear|read)\b)", re.I)
 # The same turn again is fine while the screen changes (next, next...), this
 # many times, and never when it types, sends or submits.
 MAX_SAME_TURNS = 10
@@ -94,7 +104,7 @@ class BrainConfig:
     # After a turn that acted but did not say done, ask step_done about the
     # whole task while the next planner turn starts; at or above this the task
     # ends verified and that turn's commands never run. None disables it.
-    early_done_threshold: float | None = 0.8
+    early_done_threshold: float | None = 0.9
     closing_wait_s: float = 2.5  # after that check passes, how long to wait for the planner's own closing words
     replan_check: bool | None = None  # default: on in live mode only
     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan
@@ -326,12 +336,17 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self.marks: list[str] = []  # the marks and panels still up from this task, as written
         self._marked = False  # this task drew on the overlay (SHOW_VERBS)
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
+        self._turn_named: list[str] = []  # the same lines with the name of what each was on
         self._turn_failed = False  # one of them failed (refused as stale, an error...)
         self._noted: set[str] = set()  # the different notes written this task
         self._history: list[list[str]] = []  # the actions of each turn, oldest first
+        # With names: a tab that slid into the place of the one just moved is
+        # another tab, so the same two clicks on it are progress, not a circle.
+        self._history_named: list[list[str]] = []
         self._idle_turns = 0
         self._same_turns = 1  # the last turn ran this many times in a row
         self._turn_commits = False  # this turn typed, sent or submitted something
@@ -341,6 +356,7 @@ class Brain:
         self._step_failed = False  # any line failed this turn, acting or not
         self._failed_turns = 0  # turns in a row with a failed line
         self._last_key, self._key_repeats = "", 0  # the same key press in a row, this turn
+        self._turn_clicks = 0  # the same click in a row, this turn
         self._before: Frame | None = None  # the screen when the task started
         self._turn_ran = False  # a line of this turn was handed on to run
         self._closing: asyncio.Future | None = None  # the text of `done` when an overlapped turn begins with it
@@ -393,11 +409,11 @@ class Brain:
         verb = "asked" if question else "added"
         self.task = f"{self.task}\nWhile you were working the user {verb}: {text.strip()}"
         self.feedback.append(steer.note(text, question))
-        self._turn_acts, self._last_turn = [], []  # the next batch answers the user, it is not a repeat
+        self._turn_acts, self._turn_named, self._last_turn = [], [], []  # the next batch answers the user, it is not a repeat
         self._replayed = False
         self._extra_turns += 1
         self._failed_turns = self._idle_turns = 0
-        self._history = []
+        self._history, self._history_named = [], []
         self._interrupted_by = "steer"
         self.interrupted.set()
         self._log("steer")
@@ -635,6 +651,14 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} was refused: that would write the word {key!r} into the app. "
                                  f"To press a key, write press KEY or press KEY+KEY (press {key}).")
             self._log("key_as_text")
+        elif advice := getattr(self.gate, "advice", lambda _: "")(cmd):
+            assessment.cancel()
+            verdict = Verdict("deny", "a line break could send it")
+            timing.extra["recoverable"] = True
+            self._step_failed = True
+            self.feedback.append(f"{cmd.as_written} was refused: {advice}")
+            self.interrupt("command rejected")  # what follows was planned with it
+            self._log("line_break_held")
         elif repeat := self._repeat_check(cmd):
             # Refused before the gate, so the user is never asked about it.
             assessment.cancel()
@@ -647,7 +671,7 @@ class Brain:
                    if cmd.verb == "press" else
                    "was refused: it already ran {n} times in a row without the task moving on. "
                    "Try another way, or say what is blocking you.")
-            n = key_limit(cmd.args["keys"]) if cmd.verb == "press" else self.cfg.max_repeats
+            n = key_limit(cmd.args["keys"]) if cmd.verb == "press" else min(self._repeats - 1, self.cfg.max_repeats)
             skipped = f"{cmd.as_written} {why.format(n=n)}"
             if skipped not in self.feedback:
                 self.feedback.append(skipped)
@@ -697,6 +721,7 @@ class Brain:
                 return
             self._actions += 1
             self._turn_acts.append(cmd.as_written)
+            self._turn_named.append(cmd.as_written + self._touched(cmd))
             if cmd.verb == "open":
                 self._turn_open = cmd.args["text"]
             self._turn_commits = self._turn_commits or commits(cmd)
@@ -727,7 +752,7 @@ class Brain:
             # The user took over while it was on its way: nobody's failure,
             # and doing it again afterwards is not a loop.
             timing.extra["error"] = res.error
-            self._turn_acts = []
+            self._turn_acts, self._turn_named = [], []
             self.feedback.append(f"{cmd.as_written} did not run: {res.error}")
         elif res.error:
             self._step_failed = True
@@ -748,6 +773,7 @@ class Brain:
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         if cmd.verb in SHOW_VERBS and res.error is None:
             self._marked = True
+            self.marks = [] if cmd.verb == "clear" else [*self.marks, cmd.as_written][-4:]
         self._finish_timing(timing)
 
     def _skip(self, cmd: Command, timing: ActionTiming) -> None:
@@ -885,7 +911,10 @@ class Brain:
             return ""
         key = self._act_key(cmd)
         self._repeats = self._repeats + 1 if key == self._last_act else 1
+        self._turn_clicks = self._turn_clicks + 1 if key == self._last_act else 1
         self._last_act = key
+        if cmd.verb != "el_press" and self._turn_clicks > MAX_BLIND_CLICKS:
+            return f"same spot {self._turn_clicks} times on one screenshot"
         if self._repeats > self.cfg.max_repeats:
             return f"same click {self._repeats} times in a row"
         return ""
@@ -1177,9 +1206,12 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        acts = 0  # acting lines of this turn
+        opened = refused_act = False  # this turn wrote `open`; a line that would act was rejected
+        full = ""  # why the rest of this reply is not read
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, acts, opened, refused_act, full
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
@@ -1188,12 +1220,35 @@ class Brain:
                     self.print(f"ignored after done: {p.raw}")
                     self._log("after_done", turn=turn, raw=p.raw)
                     continue
+                if full:
+                    continue
+                p = press_by_name(p, table)
+                blind = opened and (("#" in p.raw.split('"')[0]) if isinstance(p, Rejected) else p.verb in ELEMENT_VERBS)
+                if (blind or acts >= MAX_TURN_ACTS) and not self.cfg.guide:  # Guide refuses every acting line anyway
+                    # Numbers after `open` come from the list of the app before
+                    # it (Mac: #1 for every key of Calculator).
+                    full = ("numbers written before the app was open are not its elements. Use the new list"
+                            if blind else f"one reply runs at most {MAX_TURN_ACTS} steps. Look at the screen and go on")
+                    self.feedback.append(f"{p.raw} and the lines after it did not run: {full}.")
+                    self._log("turn_cut", raw=p.raw, reason=full)
+                    self._turn_wrote.add("(cut off)")
+                    continue
                 if isinstance(p, Rejected):
+                    refused_act = refused_act or p.raw.split()[0].lower() in MUTATING | {"rightclick", "right_click", "focus"}
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     self._turn_wrote.update(p.raw.split()[:1])
                     continue
+                if p.verb == "done" and refused_act:
+                    # Mac: every Calculator key was rejected, then `done "... = 408"`.
+                    full = "a step was rejected, so the task is not done"
+                    self.feedback.append(f"{p.raw} was not taken: {full}. Do that step another way.")
+                    self._log("done_after_rejected", raw=p.raw)
+                    self._turn_wrote.add("(cut off)")
+                    continue
+                acts += p.verb in MUTATING
+                opened = opened or (p.verb == "open" and not self._already_in_front(p.args.get("text") or ""))
                 n_cmds += 1
                 self._turn_wrote.add(p.verb)
                 t = ActionTiming(
@@ -1229,6 +1284,8 @@ class Brain:
                     parsed = parser.feed(chunk)
                     handle(parsed, now, line_start)
                     line_start = now if parser.buffer.strip() else None
+                    if full:
+                        break  # nothing more of this reply will run
                 else:
                     parser.feed(chunk)
             else:
@@ -1253,7 +1310,7 @@ class Brain:
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
-            if stopped and aclose:
+            if (stopped or full) and aclose:
                 try:
                     await aclose()
                 except Exception:
@@ -1563,6 +1620,8 @@ class Brain:
         """Nothing but opening apps, waiting and scrolling so far. A small judge
         called "find a free slot and book it" done once Calendar was open, so
         the planner, which is already looking at the frame, says when it is."""
+        if self.confirmed and self.confirmed[-1].startswith(("press cmd+a ", "press ctrl+a ")):
+            return True  # the old text is selected and the new text not yet typed: "Done." in mid edit
         return all(c.startswith(("open ", "wait ", "scroll ", "say ", "note ", "task ")) for c in self.confirmed)
 
     async def _early_done(self) -> float | None:
@@ -1595,11 +1654,11 @@ class Brain:
         if frame is None:
             return None
         question, effect = dq.step_done(), summary
-        if self._actions == 0 and self.said and not self._marked:
+        if self._actions == 0 and (self.said or asks_only(self.task)) and not self._marked:
             # "Can you hear me?": it only spoke, so the screen shows no effect.
             # Judge the words, or the answer is given twice and then doubted.
             question.instructions = ANSWERED
-            effect = f"{summary}\nThe assistant did nothing on the computer. It told the user: {' / '.join(self.said[-3:])[:600]}"
+            effect = f"{summary}\nThe assistant did nothing on the computer. It told the user: {' / '.join(self.said[-3:] or [summary])[:600]}"
         images, compare = self._before_after(frame)
         answers = await self._decide(
             [question],
@@ -1648,6 +1707,7 @@ class Brain:
         self._lessons(task)
         result = RunResult("max_turns")
         turn = 0
+        pointed = False  # the turn before only showed something, and nothing has been done yet
         last_talk: tuple[str, ...] = ()  # what the turn before said, when it did nothing else
         rejected = 0  # done claims the verifier turned down
         coaching = self.cfg.guide and self.cfg.coach
@@ -1700,11 +1760,12 @@ class Brain:
             self._turn_wrote = set()
             said_before, noted = len(self.said), len(self._noted)
             self._turn_open = None
-            previous_acts, self._turn_acts = self._turn_acts, []
+            previous_acts, self._turn_acts, self._turn_named = self._turn_acts, [], []
             previous_failed, self._turn_failed = self._turn_failed, False
             self._step_failed = self._turn_commits = self._replayed = False
             self._last_turn = [] if previous_failed else previous_acts
             self._last_key, self._key_repeats = "", 0
+            self._turn_clicks = 0
             self._refused_in_a_row = 0
             closing: asyncio.Future = asyncio.get_running_loop().create_future()
             self._closing = closing if early is not None else None
@@ -1768,14 +1829,15 @@ class Brain:
             # A new fact written down is progress: going back for it is not a loop.
             learned = len(self._noted) > noted and noted < MAX_NOTED
             if not self._replayed:
-                self._history = ([self._turn_acts] if (same and going) or learned
-                                 else (self._history + [self._turn_acts])[-12:])
+                fresh = (same and going) or learned
+                self._history = ([] if fresh else self._history[-11:]) + [self._turn_acts]
+                self._history_named = ([] if fresh else self._history_named[-11:]) + [self._turn_named]
             moved = False
-            if self._runaway is None and alternating(self._history, 2):
+            if self._runaway is None and alternating(self._history_named, 2):
                 # Often the task is complete and it keeps checking (open a
                 # folder, go back, open it again): say so before the third time.
                 self.feedback.append(CIRCLING)
-            if self._runaway is None and (self._idle_turns >= MAX_IDLE_TURNS or alternating(self._history)):
+            if self._runaway is None and (self._idle_turns >= MAX_IDLE_TURNS or alternating(self._history_named)):
                 self._runaway = (f"It took {self._idle_turns} turns without doing anything" if self._idle_turns >= MAX_IDLE_TURNS
                                  else "It was going round in circles, with the same steps over and over")
                 self._log("runaway", reason=self._runaway)
@@ -1810,6 +1872,12 @@ class Brain:
                     break
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
+                break
+            again, pointed = pointed, (not stopped and self._actions == 0 and bool(self._turn_verbs & SHOW_VERBS)
+                                       and self._turn_verbs <= SHOW_VERBS | TALK_VERBS)
+            if again and pointed and self._done_summary is None:
+                # "Show me where it is": shown, and shown again. The mark stays on screen.
+                result.status, result.summary = "done", " ".join(self.said[-1:]) or "It's marked on the screen."
                 break
             # Only said something: a malformed line next to it gets one more
             # try. The same words again mean another turn would not help.
@@ -1882,6 +1950,27 @@ class Brain:
         self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
         self._remember(self.task, start_app, result, self.clock.now() - start)
         return result
+
+
+def asks_only(task: str) -> bool:
+    """The whole task is a question to answer, not something to do."""
+    task = task.strip()
+    return "\n" not in task and task.endswith("?") and ASKS.match(task) is not None
+
+
+def press_by_name(p, table):
+    """`press #1 "7"`: a small model adds the name of the button it means.
+    The name counts, not the number: the element that has it, when only one does."""
+    m = re.fullmatch(r"""(?:press|click)\s+#(\d+)\s+["'](.+)["']""", p.raw.strip()) if isinstance(p, Rejected) and table else None
+    if m is None:
+        return p
+    want = m.group(2).strip().casefold()
+    named = [n for n, el in table.elements.items() if element_name(el).casefold() == want]
+    n = int(m.group(1)) if int(m.group(1)) in named else named[0] if len(named) == 1 else None
+    if n is None:
+        return Rejected(p.raw, f"#{m.group(1)} is not called {m.group(2)!r}: write press #N alone, with N from the list", p.index)
+    got = parse_line(f"press #{n}", index=p.index, elements=table)
+    return got if got is not None else p
 
 
 def commits(cmd: Command) -> bool:

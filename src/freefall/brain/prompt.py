@@ -5,7 +5,9 @@ import sys
 
 from ..types import Frame
 
-_MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it works in every mode); never use Spotlight (cmd+space) or cmd+tab for that.
+_MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it works in every mode); never use Spotlight (cmd+space) or cmd+tab for that. An app that was open keeps its old window: for a new document or window press cmd+n after open.
+- Enter numbers and text with type, also where there is no text field: in Calculator press escape twice to clear it, then type "12*34=". Do not press number buttons one by one.
+- To open a folder, write open "Folder Name" for one in the home folder, or its path: open "~/Documents/Work". Do not use cmd+shift+g.
 - Prefer keyboard shortcuts: cmd+l focuses a browser address bar, cmd+t opens a new tab.
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
 _WINDOWS_SHORTCUTS = """- To launch or switch to an app, write open "App Name".
@@ -21,7 +23,8 @@ callout X Y "text" [small|medium|large] [above|below|left|right] [colour]   (a t
 draw X1 Y1 X2 Y2 X3 Y3 ... [colour]   (a freehand line, up to 60 points)
 clear                     (erase your marks and panels)"""
 _MARKS_HOW = """
-- If the user asks how to do something or where something is, show it and do not act: say the answer, mark the place, then done. If they ask you to mark or explain something on screen, draw on it. Marks stay up: write clear before showing the next thing, or when asked to remove them."""
+- If the user asks how to do something or where something is, show it and do not act: say the answer, mark the place, then done. If they ask you to mark or explain something on screen, draw on it. Marks stay up: write clear before showing the next thing, or when asked to remove them.
+- "Write that", "in red", "bigger" or "get rid of that" about your own last words or mark: do not ask what they mean. Write clear, then the same words again as a callout near the middle of the screen in that colour, medium unless they ask for another size (or only clear)."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
@@ -93,7 +96,7 @@ point "Click the \\"Apply\\" button"   (one click, double click, right click or 
 ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
 press #N                  (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
-type #N "text"            (focus field #N and type into it)
+type #N "text"            (focus field #N and type; in a one-line field this replaces the old text)
 focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.

@@ -179,7 +179,7 @@ def test_wire_gate_reports_plan_block():
         events.append((kind, data))
 
     cfg = SimpleNamespace(risk_threshold=0.7, risk_timeout_s=1.0, risk_check="mutating", risk_remote="flagged")
-    s = SimpleNamespace(cfg=cfg, mode="dry-run", held=set(), cmd_id="c1", emit=emit)
+    s = SimpleNamespace(cfg=cfg, mode="dry-run", held=set(), cmd_id="c1", emit=emit, send_hold=False, finding=False)
     g = WireGate(s, FakeDecider({"risk": 0}))
     for line in ('type "r"', 'type "m -rf ~"'):
         asyncio.run(g.check(parse_line(line)))

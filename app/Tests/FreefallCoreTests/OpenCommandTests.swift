@@ -51,4 +51,13 @@ import Testing
         #expect(resolve("Utilities/Terminal") == nil)  // app names have no slash
         #expect(resolve("~someone") == nil)
     }
+
+    /// Mac test: Cmd+Shift+G and typing never got to the folder.
+    @Test func aFolderInTheHomeFolderOpensByName() {
+        let find = { (name: String) in
+            OpenTarget.resolve(name, home: "/h", isFolder: { $0 == "/h/Holiday Pics" }, list: { $0 == "/h" ? ["Holiday Pics", "notes.txt"] : [] })
+        }
+        #expect(find("holiday pics") == .folder(path: "/h/Holiday Pics"))
+        #expect(find("notes.txt") == nil && find("Work") == nil)
+    }
 }

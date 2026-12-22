@@ -64,6 +64,10 @@ function makeBrowser(name, rect) {
       renderPage(page, t);
     },
     key(e, cmd, key) {
+      if (cmd && key === 'enter') {  // as on the real sites: posts what is in the composer
+        const post = [...Sim.shown[name].querySelectorAll('button.pri')].find(b => b.innerText === 'Post');
+        if (post && document.activeElement.tagName === 'TEXTAREA') { post.click(); return true; }
+      }
       if (cmd && key === 't') { add('newtab'); return true; }
       if (cmd && key === 'l') { app.addr.focus(); app.addr.select(); return true; }
       if (cmd && key === 'w') { close(cur()); return true; }

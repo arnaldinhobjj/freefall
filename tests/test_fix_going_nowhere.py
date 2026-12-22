@@ -47,6 +47,23 @@ def test_circling_is_pointed_out_before_it_ends_the_task():
     assert loop.CIRCLING in told[4] and not any(loop.CIRCLING in t for t in told[:4])
 
 
+@pytest.mark.parametrize("same_tab", [False, True])
+def test_the_same_two_clicks_on_the_next_tab_are_not_a_circle(monkeypatch, same_tab):
+    """skysim tabs-01: each tab that joined the group left its place to the
+    next one, and the third round was stopped as going round in circles."""
+    turns = ["click 322 103 right\n", "click 400 200\n"] * 4
+    brain, _, _, _ = live(*turns, 'done "grouped"\n', max_turns=12)
+    clicks = []
+
+    def touched(cmd):
+        clicks.append(cmd)
+        return "" if cmd.args.get("x") != 322 else f' [on "Video {1 if same_tab else len(clicks)}, tab"]'
+
+    monkeypatch.setattr(brain, "_touched", touched)
+    result = asyncio.run(brain.run("group my video tabs"))
+    assert result.status == ("runaway" if same_tab else "done"), result.error
+
+
 @pytest.mark.parametrize("line, limit", [
     ("press return", 2), ("press enter", 2), ("press cmd+s", 2), ("press cmd+v", 2), ("press cmd+shift+n", 2), ("press ctrl+return", 2),
     ("press down", 20), ("press shift+tab", 20), ("press delete", 20), ("press pagedown", 20), ("press a", 20), ("press cmd+z", 20), ("press cmd+=", 20)])
@@ -235,3 +252,80 @@ def test_opening_an_app_is_not_yet_the_task(first, turns):
     result = asyncio.run(brain.run("find a free slot and book it"))
     assert result.status == "done"
     assert ("click 9 9" in [t.command for t in result.timings]) is (turns == 2)
+
+
+def test_the_same_spot_is_not_clicked_three_times_blind():
+    """Mac test: three clicks on one heading in Finder, all on one screenshot."""
+    brain, provider, _, _ = live("click 5 5\nclick 5 5\nclick 5 5\n", 'click 9 9\ndone "x"\n', max_turns=9)
+    result = asyncio.run(brain.run("open the folder"))
+    assert [t.extra.get("verdict") for t in result.timings][:3] == ["allow", "allow", "deny"]
+    assert "it already ran 2 times" in provider.calls[1]["messages"][1].content
+
+
+def test_no_done_while_the_old_text_is_only_selected():
+    """slides-02: "Done." with the Height field selected and nothing typed."""
+    brain, _, _, _ = live("click 5 5\npress cmd+a\n", 'type "4"\ndone "Set."\n', max_turns=9, early_done_threshold=0.8)
+    result = asyncio.run(brain.run("make the bar 4 high"))
+    assert 'type "4"' in [t.command for t in result.timings]
+
+
+def test_show_me_ends_once_it_is_shown():
+    brain, provider, _, _ = live(*['point 9 9 "Format menu"\n'] * 5, max_turns=9)
+    result = asyncio.run(brain.run("show me where the Format menu is"))
+    assert result.status == "done" and len(provider.calls) == 2
+
+
+@pytest.mark.parametrize("url, model, sized", [
+    ("http://localhost:8090/v1", "mlx-community/Qwen3-VL-30B-A3B-Instruct-4bit", True),
+    ("http://localhost:11434/v1", "qwen3-vl:8b", False), ("https://example.com/v1", "mlx-community/x", False)])
+def test_a_local_mlx_server_gets_a_picture_it_can_aim_on(url, model, sized):
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+
+    assert ("max_pixels" in OpenAICompatibleProvider(model, None, url).payload([], [], 10)) is sized
+
+
+KEYS = [{"n": i, "role": "AXButton", "title": t, "x": 10 * i, "y": 10, "w": 8, "h": 8} for i, t in enumerate(["7", "1", "2", "="], 1)]
+
+
+def table(*els):
+    from freefall.elements import parse_table
+
+    return parse_table({"table": "e1", "frame_seq": 1, "frame": [400, 300], "elements": list(els or KEYS)})
+
+
+@pytest.mark.parametrize("line, pressed", [('press #1 "1"', 2), ('press #2 "1"', 2), ('press #1 "9"', None), ("press #3", 3)])
+def test_a_button_named_after_its_number_is_found_by_name(line, pressed):
+    from freefall.commands import Command, parse_line
+
+    got = loop.press_by_name(parse_line(line, elements=table()), table())
+    assert (got.args["el"] if isinstance(got, Command) else None) == pressed
+
+
+def test_numbers_written_after_open_wait_for_the_new_list():
+    """Mac test: `open "Calculator"`, six rejected keys, then done "... = 408"."""
+    brain, provider, backend, _ = live('open "Calculator"\npress #1 "1"\npress #1 "2"\ndone "It is 408"\n',
+                                       'click 9 9\ndone "Now it is"\n', max_turns=9)
+    result = asyncio.run(brain.run("work out 12 times 34"))
+    assert result.summary == "Now it is" and len(provider.calls) == 2
+    assert "before the app was open" in provider.calls[1]["messages"][1].content
+
+
+def test_done_does_not_count_after_a_rejected_step():
+    brain, provider, _, _ = live('press #99\ndone "Pressed it"\n', 'click 9 9\ndone "ok"\n', max_turns=9)
+    result = asyncio.run(brain.run("press save"))
+    assert result.summary == "ok" and "so the task is not done" in provider.calls[1]["messages"][1].content
+
+
+def test_a_reply_that_never_ends_is_cut():
+    turn = "".join(f"click {i} 5\n" for i in range(1, 41))
+    brain, provider, _, _ = live(turn, 'done "ok"\n', max_turns=9)
+    asyncio.run(brain.run("tick the boxes"))
+    assert "one reply runs at most" in provider.calls[1]["messages"][1].content
+
+
+def test_a_judge_that_forgets_the_last_bracket_is_still_read():
+    from freefall.decide.structured import _rows
+
+    assert _rows('{"answers": [{"name": "a", "probability": 1.0}]')[0]["probability"] == 1.0
+    with pytest.raises(ValueError):
+        _rows('{"answers": [{"name": "a", "probab')

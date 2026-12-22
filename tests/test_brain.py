@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig, timing_table
@@ -330,9 +332,9 @@ def test_the_same_click_too_often_in_a_row_is_refused():
     brain, provider, backend, _ = make(script, max_repeats=3)
     result = asyncio.run(brain.run("test"))
     verdicts = [t.extra.get("verdict") for t in result.timings[:5]]
-    assert verdicts == ["allow", "allow", "allow", "deny", "deny"]
-    assert result.timings[3].extra["reason"] == "same click 4 times in a row"
-    assert [e.kind for e in backend.posted].count("mouse_down") == 3
+    assert verdicts == ["allow", "allow", "deny", "deny", "deny"]
+    assert result.timings[2].extra["reason"] == "same spot 3 times on one screenshot"
+    assert [e.kind for e in backend.posted].count("mouse_down") == 2
     assert any("Try another way" in f for f in brain.feedback)
 
 
@@ -552,3 +554,23 @@ def test_open_still_runs_when_another_app_is_in_front():
                               ("Google Chrome", "Chrome", True), ("Safari", "safari.app", True), (None, "Safari", False)]:
         brain.frontmost_app = lambda f=front: f
         assert B._already_in_front(brain, name) is skip, (front, name)
+
+
+@pytest.mark.parametrize("task, only", [
+    ("Can you confirm like is it a under budget?", True), ("okay, what is the total?", True), ("is it saved?", True),
+    ("can you open Safari?", False), ("what is the total", False), ("is it saved?\nWhile you were working the user added: x", False),
+    ("rename it to what?", False)])
+def test_an_answer_to_a_question_is_judged_by_its_words_not_the_screen(task, only):
+    from freefall.brain.loop import ANSWERED, asks_only
+
+    assert asks_only(task) is only
+    brain, _, _, _ = make(['done "No, it is over by 5,291."\n'], dry_run=False, app_response_timeout_s=0.01)
+    decide, asked = brain.decider.decide, []
+
+    async def spy(questions, **kw):
+        asked.extend(q.instructions for q in questions if q.name == "step_done")
+        return await decide(questions, **kw)
+
+    brain.decider.decide = spy
+    assert asyncio.run(brain.run(task)).status == "done"
+    assert (asked == [ANSWERED]) is only

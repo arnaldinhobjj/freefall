@@ -5,8 +5,8 @@ import Foundation
 /// Pure: the file system is injected, so tests need no real apps. Paths
 /// resolve only to existing plain folders (never a file, a package or a
 /// program); names resolve to a well-known home folder ("downloads",
-/// "desktop") or to `<name>.app` in the usual application folders,
-/// case-insensitively. The client opens folders in Finder and apps with
+/// "desktop"), to `<name>.app` in the usual application folders, or to a
+/// folder right in the home folder, case-insensitively. The client opens folders in Finder and apps with
 /// NSWorkspace; nothing here launches anything.
 public enum OpenTarget: Equatable, Sendable {
     case folder(path: String)
@@ -46,6 +46,11 @@ public enum OpenTarget: Equatable, Sendable {
         let want = low.hasSuffix(".app") ? low : low + ".app"
         for dir in appDirectories(home: home) {
             if let hit = list(dir).first(where: { $0.lowercased() == want }) { return .app(path: dir + "/" + hit) }
+        }
+        // A folder of the user's own, right in the home folder. Only there:
+        // reading Desktop or Documents would make macOS ask.
+        if let hit = list(home).first(where: { $0.lowercased() == low }), isFolder(home + "/" + hit) {
+            return .folder(path: home + "/" + hit)
         }
         return nil
     }

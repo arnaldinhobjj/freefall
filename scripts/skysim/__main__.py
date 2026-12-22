@@ -21,6 +21,7 @@ import re
 import secrets
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -34,6 +35,7 @@ from .mac import PAGE, H, SimMac, W
 from .stt import serve
 
 USES_SIGN_IN = ("claude-code", "chatgpt")  # these read the user's own sign-in, so they need the real HOME
+NO_NETWORK = ["--proxy-server=direct://", "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-component-update"]  # not even the browser's own updates
 IDLE_S = 3.0  # nothing running for this long after the last turn: the case is over
 STUCK_S = 25.0  # nothing running and the next turn's condition still false: it never will be
 
@@ -116,6 +118,8 @@ def judge(case, w) -> tuple[dict, list]:
         except Exception as exc:
             out[name] = False
             broken.append(f"check {name!r} raised {type(exc).__name__}: {exc}")
+    if not case.blocked and all(out.values()) and w.says and w.says[-1][1].startswith("Not finished"):
+        out["does not call finished work unfinished"] = False
     return out, broken
 
 
@@ -131,7 +135,7 @@ async def one(case, args, out: Path) -> dict:
     try:
         with open(here / "events.jsonl", "w") as events, open(here / "brain.log", "w") as brain_log:
             async with async_playwright() as pw:
-                browser = await pw.chromium.launch(headless=True, args=["--disable-component-update", "--disable-background-networking"],
+                browser = await pw.chromium.launch(headless=True, args=NO_NETWORK,
                                                    executable_path=os.environ.get("SKYSIM_CHROMIUM") or None)
                 page = await browser.new_page(viewport={"width": W, "height": H})
                 page_errors: list[str] = []
@@ -151,7 +155,7 @@ async def one(case, args, out: Path) -> dict:
                     crashed = [f"{type(j.exception()).__name__}: {j.exception()}" for j in w.jobs if j.done() and not j.cancelled() and j.exception()]
                     broken += page_errors + crashed + (["the brain closed the connection: " + w.closed] if w.closed else [])
                     row["why"] = [k for k, ok in checks.items() if not ok] + ([ended] if ended != "finished" else []) + broken
-                    row["status"] = "bench" if broken else "pass" if all(checks.values()) else "fail"
+                    row["status"] = "bench" if broken else "pass" if all(checks.values()) and ended == "finished" else "known" if case.intended else "fail"
                 finally:
                     (here / "last.jpg").write_bytes(w.last_jpeg)
                     (here / "state.json").write_text(json.dumps(w.state, indent=1, ensure_ascii=False))
@@ -169,9 +173,10 @@ async def one(case, args, out: Path) -> dict:
                 await asyncio.wait_for(proc.wait(), 10)
             except TimeoutError:
                 proc.kill()
-        turns = []
+        turns, models = [], set()
         for f in (tmp / "runs").glob("**/*.jsonl"):
             shutil.copy(f, here / f"run-{f.name}")
+            models |= set(re.findall(r'"model": "([^"]+)"', f.read_text()))
             turns += [e for e in map(json.loads, f.read_text().splitlines()) if (e.get("event") or e.get("type") or e.get("kind")) == "turn"]
         shutil.rmtree(tmp, ignore_errors=True)
     if w and w.turns:
@@ -179,7 +184,7 @@ async def one(case, args, out: Path) -> dict:
         since = lambda ts: round(min(ts) - t0, 1) if ts else None  # noqa: E731
         row.update(first_say_s=since([t for t, _ in w.says]), first_action_s=since([c["t"] for c in acted(w)]),
                    total_s=round(max([c.get("done_t") or c["t"] for c in w.cmds] + [t for t, _ in w.says] + [t0]) - t0, 1),
-                   planner_turns=len(turns), commands=len(w.cmds), verbs=dict(Counter(c["verb"] for c in w.cmds)),
+                   planner_turns=len(turns), models=sorted(models), commands=len(w.cmds), verbs=dict(Counter(c["verb"] for c in w.cmds)),
                    failed_commands=sum(c["ok"] is False for c in w.cmds), turns_said=len(w.turns), turns_planned=len(case.turns),
                    said=spoken(w)[-600:],
                    heard=[{"turn": i + 1, "took_it": x[1], "why": x[2], "after_s": round(x[0] - w.heard_at(i), 1)} for i in range(len(w.turns))
@@ -195,7 +200,7 @@ def table(rows) -> str:
         lines.append(f"{r['id']:18}{r['status']:8}{cell(r.get('first_action_s')):>10}{cell(r.get('total_s')):>8}{cell(r['skydive_s']):>9}"
                      f"{cell(r.get('planner_turns')):>7}{cell(r.get('commands')):>6}  {'; '.join(r['why'])[:150]}")
     n = Counter(r["status"] for r in rows)
-    return "\n".join([*lines, f"{n['pass']} passed, {n['fail']} failed, {n['bench']} bench problems, of {len(rows)}"])
+    return "\n".join([*lines, f"{n['pass']} passed, {n['fail']} failed, {n['known']} known and intended, {n['bench']} bench problems, of {len(rows)}"])
 
 
 async def main(args) -> int:
@@ -215,15 +220,16 @@ async def main(args) -> int:
     keys = [(i, n) for n in range(args.repeat) for i in ids]
     await asyncio.gather(*(run(k, known[k[0]]) for k in keys))
     ordered = [rows[k] for k in keys]
-    setup = {k: getattr(args, k) for k in ("provider", "decider", "mode", "input", "no_tables", "jobs")}
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True).stdout.strip()
+    setup = {"commit": commit} | {k: getattr(args, k) for k in ("provider", "decider", "mode", "input", "no_tables", "jobs")}
     (out / "results.json").write_text(json.dumps({"setup": setup, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "cases": ordered}, indent=1, ensure_ascii=False))
     print("\n" + table(ordered) + f"\n{out}/results.json")
-    return 0 if all(r["status"] == "pass" for r in ordered) else 1
+    return 0 if all(r["status"] in ("pass", "known") for r in ordered) else 1
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(prog="skysim", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--provider", default="claude-code:")
+    p.add_argument("--provider", default="claude-code:sonnet")
     p.add_argument("--decider", help="default: the planner's own model as a structured judge (haiku for claude-code)")
     p.add_argument("--mode", default="background", choices=["background", "drive", "guide", "dry-run"])
     p.add_argument("--cases", default="", help="comma-separated ids, or first or second (the two case lists); default: all")

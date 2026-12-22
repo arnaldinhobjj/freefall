@@ -13,6 +13,7 @@ from test_brain import clicks, make
 from test_server import client, frame, send
 
 SEND = 'type "Sent to Tom"'
+READ = 1.0  # a card answered sooner was not read
 
 
 class App:
@@ -127,6 +128,10 @@ def test_a_correction_in_the_pause_cancels_the_send(monkeypatch, how, text):
                 await typed(ws, text)
             else:
                 assert (await s.hear(text))["heard"] == "steer"
+            await wait_for(lambda: app.cards)  # after a hold no send goes by the clock alone
+            assert app.lines == []
+            await asyncio.sleep(READ)
+            await send(ws, "confirm.reply", confirm_id=app.cards[0], approved=True)
             await ended(s)
             assert SEND not in app.lines and 'type "Sent to Tim"' in app.lines
             assert "change it to Tim" in told(planner, 1)
@@ -572,7 +577,7 @@ def test_the_limits_leave_room_for_a_long_task():
     (["click 1 1\n", "click 2 2\n", "press escape\n"], 9),
     (["wait 1\n"], 6),
     (['note "thinking"\n'], 6),
-    (["press tab\nclick 1 1\n" * 15], 1),  # all in one reply
+    (["press tab\nclick 1 1\n" * 15], 2),  # all in one reply, which is cut first
 ])
 def test_a_loop_is_ended_early(scripts, turns):
     brain, provider, backend, _ = live(*(scripts * 30)[:30], max_turns=25)
