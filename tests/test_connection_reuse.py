@@ -36,7 +36,7 @@ async def serve(body_events, use, *, end=True):
                     raw = f"data: {e}\n\n".encode()
                     w.write(b"%x\r\n" % len(raw) + raw + b"\r\n")
                 await w.drain()
-                await asyncio.sleep(0.01)
+                await asyncio.sleep(0.003)
                 if end:
                     w.write(b"0\r\n\r\n")
                     await w.drain()
@@ -61,11 +61,7 @@ async def serve(body_events, use, *, end=True):
 ], ids=["chat", "responses", "responses-done", "anthropic"])
 def test_three_turns_use_one_connection(make, events):
     async def use(url):
-        texts = []
-        for _ in range(3):
-            texts.append("".join([c async for c in make(url).stream([Message("user", "go")])]))
-            await asyncio.sleep(0.05)  # the end of the body is read in the background
-        return texts
+        return ["".join([c async for c in make(url).stream([Message("user", "go")])]) for _ in range(3)]
 
     texts, conns = asyncio.run(serve(events, use))
     assert texts == ["ok"] * 3 and conns == 1

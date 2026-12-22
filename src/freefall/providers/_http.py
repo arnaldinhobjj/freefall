@@ -119,6 +119,7 @@ async def sse_lines(resp: httpx.Response) -> AsyncIterator[str]:
 
 
 DRAIN_S = 0.5  # how long the end of a finished reply may take to arrive
+DRAIN_FIRST_S = 0.02  # ... of which the reply itself waits this long
 _draining: set[asyncio.Task[None]] = set()
 
 
@@ -141,7 +142,10 @@ async def _drain_later(resp: httpx.Response, lines: AsyncIterator[str]) -> None:
     task = asyncio.create_task(_drain(resp, lines))
     _draining.add(task)
     task.add_done_callback(_draining.discard)
-    await asyncio.sleep(0)  # done at once when the end came with the last event
+    # The end mostly comes right behind the last event. Give it a moment: a
+    # request that starts at once (the planner after the "meant for Freefall?"
+    # judge) would otherwise find the connection still taken and open another.
+    await asyncio.wait({task}, timeout=DRAIN_FIRST_S)
 
 
 async def _sse_data(resp: httpx.Response, lines: AsyncIterator[str]) -> AsyncIterator[str | None]:
