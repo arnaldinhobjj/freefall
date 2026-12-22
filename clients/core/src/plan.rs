@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::lines::{Button, Line};
+use crate::lines::{Button, Line, canonical_key};
 
 /// How the pixels of one frame map to global points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -95,23 +95,10 @@ fn wheel_lines(px: i64) -> i64 {
     }
 }
 
-/// `MODIFIERS` in `act/keys.py`, plus the aliases a Windows client accepts.
+/// `MODIFIERS` in `act/keys.py`, under any of their names.
 fn is_modifier(key: &str) -> bool {
-    matches!(
-        key,
-        "shift"
-            | "control"
-            | "option"
-            | "cmd"
-            | "fn"
-            | "rightshift"
-            | "rightcontrol"
-            | "rightoption"
-            | "rightcmd"
-            | "ctrl"
-            | "alt"
-            | "win"
-    )
+    let key = canonical_key(key);
+    matches!(key.strip_prefix("right").unwrap_or(key), "shift" | "control" | "option" | "cmd" | "fn")
 }
 
 /// Events for a pixel line. Element lines go through accessibility instead.
@@ -231,6 +218,11 @@ mod tests {
                 "key_up shift"
             ]
         );
+    }
+
+    #[test]
+    fn a_modifier_under_another_name_is_still_held() {
+        assert_eq!(shown("press t+command"), ["key_down command", "key_down t", "key_up t", "key_up command"]);
     }
 
     #[test]
