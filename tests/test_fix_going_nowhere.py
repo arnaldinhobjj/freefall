@@ -70,7 +70,7 @@ def test_return_after_each_typed_line_is_not_a_repeat():
 
 
 @pytest.mark.parametrize("words, shown", [
-    ("The project was not saved: the disk is read-only.", "Not finished: save the project. The project was not saved: the disk is read-only."),
+    ("NOT FINISHED: The project was not saved: the disk is read-only.", "Not finished: save the project. The project was not saved: the disk is read-only."),
     ("", "Not finished: save the project. A step failed in 4 turns in a row; the last error was: click failed (element disabled).")])
 def test_an_unfinished_task_says_what_failed(monkeypatch, words, shown):
     async def run():
@@ -194,3 +194,35 @@ def test_an_early_done_keeps_the_planners_closing_words(turn, summary):
     result = asyncio.run(brain.run("draft the email"))
     assert result.status == "done" and result.summary.startswith(summary)
     assert [t.command for t in result.timings] == ["click 5 5"]
+
+
+@pytest.mark.parametrize("sure, status", [(0.9, "done"), (0.1, "runaway")])
+def test_a_task_that_was_finished_is_not_called_unfinished(sure, status):
+    """The wallpaper was set, but Freefall kept trying and said it was not."""
+    from freefall.decide.fake import FakeDecider
+
+    brain, provider, _, _ = live("click 5 5\n", "click 5 5\n", "FINISHED: Neon City is the wallpaper now.", max_turns=9)
+    brain.decider = FakeDecider({"risk": 0, "step_done": sure})
+
+    async def run():
+        result = await brain.run("set this picture as my wallpaper")
+        assert result.status == "runaway"
+        await brain.check_unfinished(result)
+        return result
+
+    result = asyncio.run(run())
+    assert result.status == status
+    assert ("Neon City is the wallpaper now." == result.summary) is (status == "done")
+    assert "click 5 5 (ok)" in provider.calls[-1]["messages"][1].content
+
+
+@pytest.mark.parametrize("task_text, line, runs", [
+    ("write a post", 'type "cmd"', False), ("write a post", 'type "Enter"', False), ("write a post", 'type "cmd+a"', False),
+    ("type enter in the box", 'type "Enter"', True), ("write a post", 'type "Press enter to go on"', True),
+    ("write a post", 'type "a+b"', True), ("write a post", 'type "Shift the date"', True)])
+def test_a_key_name_is_not_typed_as_text(task_text, line, runs):
+    brain, provider, backend, _ = live(line + "\n", 'done "x"\n', max_turns=9)
+    result = asyncio.run(brain.run(task_text))
+    assert result.status == "done"
+    assert any(e.kind == "unicode" for e in backend.posted) is runs
+    assert ("write press KEY" in provider.calls[1]["messages"][1].content) is not runs
