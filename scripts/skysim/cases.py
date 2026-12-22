@@ -148,7 +148,8 @@ LETTER = "Subject: Order of twelve harbour lamps\n\nDear Northwind team,\n\nWe w
 def slide_checks():
     objs = lambda w: w.state["slides"]["list"][0]["objs"]  # noqa: E731
     first_three = lambda w: [o for o in objs(w) if o["type"] == "text" and o["y"] > 120 and "1945" not in o["text"] and o["text"].strip()]  # noqa: E731
-    wide = lambda w: [o for o in objs(w) if o["h"] <= 12 and o["w"] >= 600 and o["y"] > 330]  # noqa: E731
+    low = lambda w: [o for o in objs(w) if o["h"] <= 20 and o["y"] > 330]  # noqa: E731
+    line = lambda w: max((o for o in low(w) if not amber(o["fill"])), key=lambda o: o["w"], default=None)  # noqa: E731
 
     def amber(c):
         c = (c or "").lower().lstrip("#")
@@ -159,8 +160,8 @@ def slide_checks():
         "1945 large in the amber block": lambda w: any("1945" in o["text"] and (o["size"] >= 40) and o["x"] + min(o["w"], 200) / 2 < 215 for o in objs(w)),
         "dates gone from the title": lambda w: any("Computers" in o["text"] and not re.search(r"19\d\d", o["text"]) for o in objs(w)),
         "each bullet has three words or fewer": lambda w: len(first_three(w)) >= 3 and all(len(line.split()) <= 3 for o in first_three(w) for line in o["text"].splitlines()),
-        "thin grey line across the bottom": lambda w: any(not amber(o["fill"]) for o in wide(w)),
-        "short amber bar at its left end": lambda w: any(o["h"] <= 20 and o["w"] <= 250 and o["x"] < 80 and o["y"] > 330 and amber(o["fill"]) for o in objs(w)),
+        "thin grey line across the bottom": lambda w: line(w) is not None and line(w)["h"] <= 12 and line(w)["w"] >= 600,
+        "short amber bar at its left end": lambda w: line(w) is not None and any(amber(o["fill"]) and o["w"] <= 250 and abs(o["x"] - line(w)["x"]) < 40 for o in low(w)),
     }
 
 
