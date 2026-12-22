@@ -181,3 +181,26 @@ def test_a_stop_that_is_cancelled_does_not_leave_the_session_busy():
         assert s.current is None and s.describe(s.tasks.get(task))["state"] == "stopped"
 
     asyncio.run(run())
+
+
+def test_a_live_action_and_a_task_never_act_at_the_same_time():
+    async def run():
+        s = session()
+        s.live = SimpleNamespace(backend=SimpleNamespace(name="cloud"), cancel_tools=lambda: None)
+        gate = asyncio.Event()
+
+        class Brain:
+            async def raw(self, lines):
+                await gate.wait()
+                return ["ok"]
+
+        s.brain = lambda *a, **k: Brain()
+        acting = asyncio.create_task(s.live_act(["click 10 10"]))
+        await asyncio.sleep(0)
+        with pytest.raises(ValueError, match="busy"):
+            await s.start("open the invoice from Paulo")
+        gate.set()
+        assert await acting == ["ok"]
+        s.idle()  # free again
+
+    asyncio.run(run())

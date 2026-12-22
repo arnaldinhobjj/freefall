@@ -193,6 +193,7 @@ class Session:
         self.job = None
         self.current = None
         self.stopping = False
+        self.live_acting = False  # a Live `act` is running: no task may start beside it
         self.stopped = set()
         self.state = {}
         self.held = set()
@@ -1038,7 +1039,7 @@ class Session:
         del self.conversation[:-CONVERSATION]
 
     def idle(self):
-        if self.stopping or (self.job and not self.job.done()):
+        if self.stopping or self.live_acting or (self.job and not self.job.done()):
             raise ValueError("busy, stop the active task first")
 
     def answer_readback(self, text):
@@ -1733,10 +1734,12 @@ class Session:
         self.validate_mode(self.mode)
         if self.live is not None and scripted(self.live.backend.name) and not self.scripted_ok(self.mode):
             return ["denied: " + DryRunOnly.MESSAGE]
-        await self.fresh()
+        self.live_acting = True
         try:
+            await self.fresh()
             return await self.brain().raw(lines)
         finally:
+            self.live_acting = False
             await self.label("Listening")
 
     async def stop(self, notify=True):
