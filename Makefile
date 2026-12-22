@@ -49,17 +49,13 @@ demo: $(PY)
 
 test: test-python test-swift
 
-test-python: $(PY)
-	$(PY) -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.lock 2>/dev/null || uv pip install --quiet --python $(PY) --require-hashes -r requirements-dev.lock
-	$(PY) -m pip install --quiet --disable-pip-version-check --no-deps -e . 2>/dev/null || uv pip install --quiet --python $(PY) --no-deps -e .
+test-python: venv
 	$(PY) -m pytest -p no:cacheprovider
 
 test-swift:
 	app/scripts/test.sh
 
-lint: $(PY)
-	$(PY) -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.lock 2>/dev/null || uv pip install --quiet --python $(PY) --require-hashes -r requirements-dev.lock
-	$(PY) -m pip install --quiet --disable-pip-version-check --no-deps -e . 2>/dev/null || uv pip install --quiet --python $(PY) --no-deps -e .
+lint: venv
 	$(PY) -m ruff check src tests
 	$(PY) -m mypy
 
@@ -71,7 +67,7 @@ lock:
 	uv pip compile -q requirements-audit.in --universal --generate-hashes --python-version 3.11 --no-header -o requirements-audit.lock
 
 clean:
-	rm -rf .venv app/build app/.build
+	rm -rf .venv app/build app/.build clients/target
 
 # ---------------------------------------------------------------- monorepo parts (clients/MONOREPO.md)
 # These targets never write the installed app's brain path: `make venv` builds
@@ -80,9 +76,28 @@ CLIENTS := clients/Cargo.toml
 
 .PHONY: brain-golden brain-golden-check coverage coverage-floor lint-rust venv test-all test-brain test-protocol test-clients test-windows test-linux test-macos build-clients
 
+PY_OK := import sys; sys.exit(sys.version_info < (3, 11))
+
+# The same pinned, hash-checked packages CI tests with.
 venv:
-	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
-	@if command -v uv >/dev/null 2>&1; then uv pip install --quiet --python $(PY) -e '.[dev]'; else $(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]'; fi
+	@if ! $(PY) -c '$(PY_OK)' 2>/dev/null; then \
+	  rm -rf .venv; \
+	  if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else \
+	    for p in python3.13 python3.12 python3.11 python3 none; do \
+	      if "$$p" -c '$(PY_OK)' 2>/dev/null; then break; fi; \
+	    done; \
+	    [ "$$p" != none ] || { echo "error: Python 3.11 or newer is missing (or install uv)" >&2; exit 1; }; \
+	    "$$p" -m venv .venv; \
+	  fi; \
+	fi
+	@if command -v uv >/dev/null 2>&1; then \
+	  uv pip install --quiet --python $(PY) --require-hashes -r requirements-dev.lock && \
+	  uv pip install --quiet --python $(PY) --no-deps -e .; \
+	else \
+	  { $(PY) -m pip --version >/dev/null 2>&1 || $(PY) -m ensurepip >/dev/null; } && \
+	  $(PY) -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements-dev.lock && \
+	  $(PY) -m pip install --quiet --disable-pip-version-check --no-deps -e .; \
+	fi
 
 test-all: test-brain test-macos test-clients
 
@@ -117,10 +132,10 @@ CORE_COVERAGE = src/freefall/safety/*,src/freefall/brain/*,src/freefall/commands
 coverage: venv
 	$(PY) -m pytest -p no:cacheprovider --cov=freefall --cov-report=term-missing:skip-covered
 	$(MAKE) coverage-floor
-	FREEFALL_PYTHON=$(abspath $(PY)) cargo llvm-cov --locked --manifest-path $(CLIENTS) --workspace --summary-only
+	FREEFALL_PYTHON="$(abspath $(PY))" cargo llvm-cov --locked --manifest-path $(CLIENTS) --workspace --summary-only
 
 test-clients: venv
-	FREEFALL_PYTHON=$(abspath $(PY)) cargo test --locked --manifest-path $(CLIENTS)
+	FREEFALL_PYTHON="$(abspath $(PY))" cargo test --locked --manifest-path $(CLIENTS)
 
 test-windows:
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-windows
@@ -136,5 +151,5 @@ build-clients:
 
 
 coverage-floor:
-	$(PY) -m coverage report --fail-under=78 > /dev/null
+	$(PY) -m coverage report --format=total --fail-under=78
 	$(PY) -m coverage report --include='$(CORE_COVERAGE)' --fail-under=88

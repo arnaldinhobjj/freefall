@@ -2,8 +2,9 @@
 # version, security fixes included. Every pin here is exact on purpose, so
 # each update is one reviewed change.
 #
-# pip: Dependabot edits the pins in pyproject.toml; run `make lock` on its
-# branch (tests/test_lockfile.py fails until the lock files match).
+# pip: Dependabot edits the pins in pyproject.toml and requirements-audit.in;
+# run `make lock` on its branch (tests/test_lockfile.py and
+# tests/test_workflows.py fail until the lock files match).
 version: 2
 updates:
   - package-ecosystem: pip

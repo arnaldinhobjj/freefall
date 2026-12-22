@@ -8,7 +8,7 @@
 
 - [ ] `make test-python`
 - [ ] `make lint` (ruff, mypy)
-- [ ] `make test-clients` and `cargo clippy` / `cargo fmt` (if `clients/` or `protocol/` changed)
+- [ ] `make test-clients` and `make lint-rust` (if `clients/` or `protocol/` changed)
 - [ ] `make brain-golden` re-run (if a Python module ported to Rust changed)
 - [ ] `make test-swift` on a Mac (if `app/` changed)
 

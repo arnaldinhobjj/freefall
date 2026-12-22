@@ -10,6 +10,7 @@
 # The repository checkout and its .venv are left alone: delete the folder
 # yourself if you cloned it only for Freefall.
 set -euo pipefail
+unset CDPATH
 # Written for the bash 3.2 that macOS ships: empty arrays are expanded with
 # ${a[@]+"${a[@]}"} so set -u does not fail on them.
 
@@ -68,14 +69,31 @@ fi
 
 osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
 pkill -x Freefall >/dev/null 2>&1 || true
+# Wait for it to exit: a running app writes its history and settings back.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  pgrep -x Freefall >/dev/null 2>&1 || break
+  sleep 0.5
+done
 
+# Before the app is deleted: tccutil looks the bundle ID up among the
+# installed apps and fails for one that is gone.
+if command -v tccutil >/dev/null 2>&1; then
+  for service in ScreenCapture Accessibility ListenEvent Microphone; do
+    tccutil reset "$service" "$BUNDLE_ID" >/dev/null 2>&1 \
+      || echo "could not reset the $service permission; check System Settings > Privacy & Security" >&2
+  done
+fi
+
+# One path that cannot be deleted (an app another admin installed) must not
+# stop the rest, above all the Keychain items.
+left=()
 for p in ${found[@]+"${found[@]}"}; do
   case "$p" in
-    "$HOME/Library/Keychains/"*) security delete-keychain "$p" >/dev/null 2>&1 || rm -f -- "$p" ;;
-    *) rm -r -f -- "$p" ;;
+    "$HOME/Library/Keychains/"*) security delete-keychain "$p" >/dev/null 2>&1 || rm -f -- "$p" || left+=("$p") ;;
+    *) rm -r -f -- "$p" || left+=("$p") ;;
   esac
 done
-for l in ${links[@]+"${links[@]}"}; do rm -f -- "$l"; done
+for l in ${links[@]+"${links[@]}"}; do rm -f -- "$l" || left+=("$l"); done
 
 if command -v security >/dev/null 2>&1; then
   n=0
@@ -87,9 +105,13 @@ fi
 if command -v defaults >/dev/null 2>&1; then
   defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
 fi
-if command -v tccutil >/dev/null 2>&1; then
-  for service in ScreenCapture Accessibility ListenEvent Microphone; do
-    tccutil reset "$service" "$BUNDLE_ID" >/dev/null 2>&1 || true
-  done
+# "Open at login" can only be turned off by the app, so a copy left in the
+# checkout would start again at the next login.
+built="$(cd "$(dirname "$0")/.." && pwd)/app/build/Freefall.app"
+[ ! -e "$built" ] || echo "the app you built is still at $built: delete it too"
+if [ ${#left[@]} -gt 0 ]; then
+  echo "error: could not remove (try again with sudo rm -r):" >&2
+  for p in "${left[@]}"; do echo "  $p" >&2; done
+  exit 1
 fi
 echo "done. The Python package stays where you installed it: run 'uv tool uninstall freefall' or 'pip uninstall freefall' if you want it gone."

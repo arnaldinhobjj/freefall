@@ -1,4 +1,4 @@
-set -eu
+#!/bin/sh
 # Guide mode, end to end and dry: FixtureApp asks "where do I search", the
 # scripted fake planner answers with a spoken line, a point at the search
 # field's pixels and an acting click. Pass when the brain snapped the point to
@@ -6,6 +6,7 @@ set -eu
 # the overlay landed on it with the label, the click was refused before it
 # reached the client, and FixtureApp is untouched. No model, no microphone, no
 # input: the brain and the client run in Guide mode, which never acts.
+set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 APP="$ROOT/app"
 PY="${PYTHON:-$ROOT/.venv/bin/python}"

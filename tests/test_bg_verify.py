@@ -152,6 +152,7 @@ def test_client_errors_are_counted_by_code_only(tmp_path):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             await send(ws, "computer.command.results",
                        results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="stale_target", observed=dict(via="none"))])
+            await ws.send(frame(18, "white"))  # after a stale target the brain waits for a newer frame
             await work
         row = counts(tmp_path)
         assert row["error"] == 1 and row["errors"] == {"stale_target": 1}
