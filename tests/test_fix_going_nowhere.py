@@ -115,3 +115,31 @@ def test_an_answer_in_words_is_judged_by_the_words(script, judged):
     done = [(i, t) for n, i, t in asked if n == "step_done"]
     assert len(done) == 1 and (done[0][0] == loop.ANSWERED) is judged
     assert ("Yes, I can hear you." in done[0][1]) is judged
+
+
+def test_the_history_names_what_each_step_moved():
+    """Coordinates alone did not tell the planner which files it had sorted,
+    so it opened every folder to look."""
+    from freefall.elements import parse_table
+
+    def cell(n, title, x):
+        return {"n": n, "role": "AXCell", "title": title, "x": x, "y": 100, "w": 80, "h": 60, "enabled": True}
+
+    brain, _, _, _ = live('drag 120 130 330 130\nclick 330 130\nclick 900 700\nwait 1\n', 'done "x"\n', max_turns=9)
+    table = parse_table({"table": "t1", "frame_seq": 1, "frame": [1280, 831],
+                         "elements": [cell(1, "notes.docx", 100), cell(2, "Documents, folder", 300)]})
+
+    class Tables:
+        async def wait_for(self, *a):
+            return table
+
+        def for_frame(self, *a):
+            return table
+
+    brain.elements = Tables()
+    assert asyncio.run(brain.run("sort my files")).status == "done"
+    shown = brain._history_lines()
+    assert shown[:3] == ['drag 120 130 330 130 (ok) ["notes.docx" onto "Documents, folder"]',
+                         'click 330 130 (ok) [on "Documents, folder"]', "click 900 700 (ok)"]
+    assert not any(c.startswith("wait") for c in shown)
+    assert not any("notes" in c for c in brain.confirmed)  # the risk check does not read names from the screen

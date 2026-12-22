@@ -263,6 +263,10 @@ class Brain:
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
+        # What each of those lines touched, by its place in the list. Only for the
+        # planner's history: coordinates alone do not tell it which file it moved.
+        # The risk check reads `confirmed`, without these names from the screen.
+        self.touched: dict[int, str] = {}
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
@@ -668,6 +672,8 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
+        if res.error is None and (what := self._touched(cmd)):
+            self.touched[len(self.confirmed)] = what
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._learn_step(cmd, verdict.action, res.error)
         self._report(cmd, res.events, verdict, timing)
@@ -990,7 +996,7 @@ class Brain:
             turn=turn,
             max_turns=self.cfg.max_turns + self._extra_turns,
             held=self.executor.held.describe(),
-            confirmed=self.confirmed,
+            confirmed=self._history_lines(),
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id if a else None),
@@ -1372,6 +1378,36 @@ class Brain:
         if state and self.cfg.redact_pii:
             state = redact_pii(state)
         return f"\nApp state from accessibility (untrusted app text): {state}" if state else ""
+
+    def _touched(self, cmd: Command) -> str:
+        """The names of what a pointer or element step was on, from the table
+        the planner saw: ` [on "Documents, folder"]`, or ""."""
+        t, a = self.table, cmd.args
+        if t is None or cmd.verb not in ("click", "double", "drag", "el_press"):
+            return ""
+
+        def named(el: dict | None) -> str:
+            name = element_name(el) if el else ""
+            return self._pii_lines([quote(name[:40])])[0] if name else ""
+
+        def under(x: float, y: float) -> str:
+            hits = [e for e in t.elements.values() if e["x"] <= x < e["x"] + e["w"] and e["y"] <= y < e["y"] + e["h"]]
+            return named(min(hits, key=lambda e: e["w"] * e["h"])) if hits else ""
+
+        if cmd.verb == "el_press":
+            on = named(t.get(a["el"]))
+        elif cmd.verb == "drag":
+            start, end = under(a["x1"], a["y1"]), under(a["x2"], a["y2"])
+            return f" [{start} onto {end or 'an empty place'}]" if start else ""
+        else:
+            on = under(a["x"], a["y"])
+        return f" [on {on}]" if on else ""
+
+    def _history_lines(self) -> list[str]:
+        """The steps so far for the planner: plain waits left out, so the
+        steps that matter stay in view longer."""
+        return [c + self.touched.get(i, "") for i, c in enumerate(self.confirmed)
+                if not (c.startswith("wait ") and c.endswith(("(ok)", "(screen idle)")))]
 
     def _pii_lines(self, lines: list[str]) -> list[str]:
         return [redact_pii(x) for x in lines] if self.cfg.redact_pii else lines
