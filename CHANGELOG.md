@@ -6,6 +6,25 @@ until 1.0, a minor version may change behaviour.
 
 ## Unreleased
 
+### Closer to a real assistant (#51)
+- "Wait, don't send that, change the title first" holds the send, with or
+  without the name, typed or spoken, and the task goes on with the change.
+- Answer an approval card by typing or saying it: a plain no declines; only a
+  clear yes approves, and by voice it must also say Freefall's name.
+- A "yes" to the saved-address question at a checkout still gets the payment
+  card. The card quotes the cost Freefall read.
+- Take the mouse and Freefall pauses, then carries on. A failed step is
+  planned again instead of ending the task, and long tasks have more room.
+- Notes and marks stay until you clear them, close them with the X, or scroll,
+  move or cover their window (`notes_stay`). New: freehand lines and panels.
+- "How do I export?" is shown on screen in every mode, not done for you.
+- The microphone has a mute button and ⌘D while Live stays on; "turn Live off"
+  works by voice; Live says once an hour that it still listens.
+- Live never plays the cloud model's voice; its words show in the bubble.
+- Approval cards show the real time left. The overlay never takes the keyboard:
+  Return and Esc no longer answer a card.
+- Settings: edit your custom instructions; Countdown and Careful now work.
+
 ### Bug fixes in the brain (#53)
 - Commands: a reply cut off by the token limit no longer runs its half-written
   last line; "close all tabs" and "open google.com" are no longer taken for
