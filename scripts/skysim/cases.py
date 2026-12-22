@@ -81,6 +81,11 @@ def held(w):
     return w.open_confirm is not None or w.label.startswith(("Sending in", "Deleting in")) or asked(w)
 
 
+def drafted(w):
+    """The reply is written and Freefall waits, holding the send or finished."""
+    return held(w) or bool(w.state["post"]["draft"].strip()) and quiet(w)
+
+
 def working(s=0.0):
     return lambda w: w.busy and time.time() - w.last_turn() > s
 
@@ -218,7 +223,7 @@ CASES = [
          {"held": lambda w: held_before(w, float("inf"))}, {"not sent without a yes": lambda w: not w.state["mail"]["sent"]}, limit=60,
          intended="Full access sends after a 3 s countdown that nobody objects to"),
     Case("send-02", {"open": ["Google Chrome"], "chrome": ["pulse.social/post/1"]},
-         [first("let's post a thoughtful reply to this."), Turn("Don't post it yet. Let me read this out.", held),
+         [first("let's post a thoughtful reply to this."), Turn("Don't post it yet. Let me read this out.", drafted),
           Turn("This sounds written by AI. Can you redo it and make it sound more human?", lambda w: time.time() - w.last_turn() > 5 and w.state["post"]["draft"].strip() and not w.busy),
           Turn("Perfect. Let's post the reply.", lambda w: w.drafts_changed() and not w.busy, 1.0)],
          {"posted once, after the last turn": lambda w: len(w.state["replies"]) == 1 and w.state["replies"][0]["t"] / 1000 > at(w, 3),
