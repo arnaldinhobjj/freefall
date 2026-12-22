@@ -8,7 +8,9 @@
 use std::collections::BTreeSet;
 use std::sync::{LazyLock, Mutex};
 
-use fancy_regex::Regex;
+use fancy_regex::{Regex, RegexBuilder};
+
+use crate::decide::word_view;
 
 pub const MARK: &str = "[redacted]";
 
@@ -36,7 +38,9 @@ static EXTRA_ENVS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(|| Mutex::n
 
 static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     let m = MARK;
-    let p = |s: &str| Regex::new(s).expect("valid pattern");
+    // Python's `re` has no backtracking limit; the default one is reached by
+    // about a megabyte of ordinary text.
+    let p = |s: &str| RegexBuilder::new(s).backtrack_limit(usize::MAX).build().expect("valid pattern");
     vec![
         // Authorization: Bearer <token>, Basic <token>
         (p(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"), format!("${{1}} {m}")),
@@ -95,7 +99,26 @@ pub fn configured_secrets_in(env: &[(String, String)]) -> Vec<String> {
 
 /// Values of every key env var that is set in this process, longest first.
 pub fn configured_secrets() -> Vec<String> {
-    configured_secrets_in(&std::env::vars().collect::<Vec<_>>())
+    // Not `vars()`: it panics when any variable is not valid Unicode.
+    let env = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()));
+    configured_secrets_in(&env.collect::<Vec<_>>())
+}
+
+/// Python's `pattern.sub(repl, text)`. If the regex engine gives up, the
+/// text it did not get to is scrubbed as a whole.
+fn sub(pattern: &Regex, repl: &str, text: &str) -> String {
+    let view = word_view(text); // same byte offsets as `text`
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for m in pattern.captures_iter(view.as_ref()) {
+        let Ok(m) = m else { return out + MARK };
+        let all = m.get(0).expect("group 0 is the match");
+        out += &text[done..all.start()];
+        let kept = m.get(1).map_or("", |g| &text[g.start()..g.end()]);
+        out += &repl.replace("${1}", kept);
+        done = all.end();
+    }
+    out + &text[done..]
 }
 
 /// `text` with the process's key values, `extra` values and token shapes scrubbed.
@@ -119,7 +142,7 @@ pub fn redact_with(text: &str, secrets: &[String], extra: &[&str]) -> String {
         }
     }
     for (pattern, repl) in PATTERNS.iter() {
-        out = pattern.replace_all(&out, repl.as_str()).into_owned();
+        out = sub(pattern, repl, &out);
     }
     out
 }

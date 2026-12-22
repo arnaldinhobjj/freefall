@@ -176,6 +176,201 @@ fn kill_switch_needs_two_escapes_within_the_window() {
     assert_eq!(k.reason.as_deref(), Some("Esc pressed twice"));
 }
 
+#[test]
+fn a_score_that_is_no_number_asks() {
+    let (g, _, _) = gate(Some(f64::NAN), Remote::Always);
+    let v = g.assess(&cmd("click 5 5"), None, "");
+    assert_eq!((v.action, v.risk), (Action::Confirm, Some(1.0)));
+}
+
+#[test]
+fn zero_risk_levels_mean_five() {
+    let g = SafetyGate { levels: 0, platform: Platform::MacOs, ..Default::default() };
+    assert_eq!(g.assess(&cmd("press #1"), None, "").action, Action::Confirm);
+}
+
+// ------------------------------------------------- words as Python's `re` sees them
+
+fn typing(text: &str) -> Command {
+    Command::new("type", json!({"text": text}), "type", 0)
+}
+
+#[test]
+fn text_rules_read_unicode_like_python() {
+    let mac = SafetyGate { platform: Platform::MacOs, ..Default::default() };
+    let windows = SafetyGate { platform: Platform::Windows, ..Default::default() };
+    let denied = |g: &SafetyGate, t: &str| g.rule_check(&typing(t)).is_some_and(|v| v.action == Action::Deny);
+    // A combining mark is no word character in Python: Thai, Hindi.
+    for t in ["ไฟล์sudo ls", "कीsudo ls", "\u{200d}sudo ls", "sudo\u{301} ls"] {
+        assert!(denied(&mac, t), "{t:?}");
+    }
+    // Dotless and dotted i match "i"; the ASCII separators are white space.
+    for t in ["fınd . -delete", "dİskutil erase x", "rm\u{1f}-rf x"] {
+        assert!(denied(&mac, t), "{t:?}");
+    }
+    assert!(denied(&windows, "del\u{1c}x"));
+    // "²" is a word character in Python.
+    assert!(!denied(&mac, "sudo² ls"));
+    // The offline risk score and the remote check's flag.
+    let click = cmd("click 5 5");
+    assert_eq!(mac.assess(&click, None, "Task: กรุณากดที่นี่delete").action, Action::Confirm);
+    assert_eq!(mac.assess(&click, None, "Task: ไฟล์delete").action, Action::Confirm);
+    assert!(mac.flagged(&click, "ไฟล์card"));
+}
+
+#[test]
+fn redaction_reads_unicode_like_python() {
+    use freefall_brain_core::redact::redact_with;
+    let scrub = |t: &str| redact_with(t, &[], &[]);
+    assert_eq!(scrub("คีย์sk-abcdefghijklmnop ok"), "คีย์[redacted] ok");
+    assert_eq!(scrub("कीeyJabcdefghij.abcdef.ghijkl"), "की[redacted]");
+    assert_eq!(scrub("ใช้Bearer\u{1f}abcdefghij"), "ใช้Bearer [redacted]");
+}
+
+/// The regex engine gives up after a million steps by default, and
+/// `replace_all` panics then.
+#[test]
+fn redaction_survives_very_long_text() {
+    use freefall_brain_core::redact::redact_with;
+    let long = "a".repeat(1_500_000);
+    assert_eq!(redact_with(&format!("{long} sk-abcdefghijkl"), &[], &[]), format!("{long} [redacted]"));
+    // Even where it still gives up, nothing leaks.
+    let gap = format!("authorization:{}hunter2hunter2", " ".repeat(2_000_000));
+    assert!(!redact_with(&gap, &[], &[]).contains("hunter2"));
+}
+
+/// Runs this test again in a process with a variable that is not Unicode.
+#[test]
+#[cfg(unix)]
+fn redaction_survives_an_environment_that_is_not_unicode() {
+    use std::os::unix::ffi::OsStrExt;
+    if std::env::var_os("FREEFALL_TEST_ODD_ENV").is_some() {
+        let scrub = |t: &str| freefall_brain_core::redact::redact(t, &[]);
+        assert_eq!(scrub("key hunter2hunter2"), "key [redacted]");
+        // A key that is not Unicode itself, as an error text would show it.
+        assert_eq!(scrub(&String::from_utf8_lossy(b"key correct\xffhorse.")), "key [redacted].");
+        return;
+    }
+    let ok = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "redaction_survives_an_environment_that_is_not_unicode"])
+        .env("FREEFALL_TEST_ODD_ENV", std::ffi::OsStr::from_bytes(b"\xff\xfe"))
+        .env("ODD_API_KEY", "hunter2hunter2")
+        .env("ODDER_API_KEY", std::ffi::OsStr::from_bytes(b"correct\xffhorse"))
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stdout));
+}
+
+// ------------------------------------------------- the plan so far, the app in front
+
+fn mac() -> SafetyGate {
+    SafetyGate { platform: Platform::MacOs, ..Default::default() }
+}
+
+/// Runs the lines in order; the verdict of the last one.
+fn after(g: &mut SafetyGate, lines: &[&str]) -> (Action, String) {
+    let v = lines.iter().map(|l| g.check(&cmd(l), None, "")).last().unwrap();
+    (v.action, v.reason)
+}
+
+#[test]
+fn shell_text_split_over_several_lines_is_denied() {
+    let deny = (Action::Deny, "plan: dangerous shell text across typed lines".to_string());
+    assert_eq!(after(&mut mac(), &["type \"rm -r\"", "type \"f x\""]), deny);
+    assert_eq!(after(&mut mac(), &["type \"su\"", "type \"d\"", "type \"o ls\""]), deny);
+    // A typo taken back with backspace, and full access or confirmations off.
+    let mut g = SafetyGate { full_access: true, confirmations: false, ..mac() };
+    assert_eq!(after(&mut g, &["type \"sux\"", "press backspace", "type \"do ls\""]), deny);
+    let mut g = SafetyGate { platform: Platform::Windows, ..Default::default() };
+    assert_eq!(after(&mut g, &["type \"re\"", "type \"g delete x\""]), deny);
+    // Return, a click or a shortcut starts a new line.
+    for between in ["press return", "click 5 5", "press cmd+l"] {
+        assert_eq!(after(&mut mac(), &["type \"su\"", between, "type \"do\""]).0, Action::Allow, "{between}");
+    }
+}
+
+#[test]
+fn typing_into_a_terminal_the_plan_opened_asks() {
+    let mut g = mac();
+    let (action, reason) = after(&mut g, &["open \"Terminal\"", "type \"ls\""]);
+    assert_eq!((action, reason.as_str()), (Action::Confirm, "plan: types into a terminal this plan opened"));
+    let (action, reason) = after(&mut g, &["press return"]);
+    assert_eq!((action, reason.as_str()), (Action::Confirm, "plan: runs a command in a terminal this plan opened"));
+    assert_eq!(after(&mut g, &["open \"Notes\"", "type \"ls\""]).0, Action::Allow);
+}
+
+#[test]
+fn erasing_everything_selected_asks() {
+    let (action, reason) = after(&mut mac(), &["press cmd+a", "press backspace"]);
+    assert_eq!((action, reason.as_str()), (Action::Confirm, "plan: erases everything selected"));
+    let (action, reason) = after(&mut mac(), &["press rightcmd+a", "type \"x\""]);
+    assert_eq!((action, reason.as_str()), (Action::Confirm, "plan: replaces everything selected"));
+    assert_eq!(after(&mut mac(), &["press cmd+a", "press cmd+c", "type \"x\""]).0, Action::Allow);
+}
+
+#[test]
+fn a_command_that_did_not_run_leaves_the_plan() {
+    let mut g = mac();
+    let a = cmd("press cmd+a");
+    g.check(&a, None, "");
+    g.not_run(&a);
+    assert_eq!(after(&mut g, &["type \"x\""]).0, Action::Allow);
+}
+
+/// Commands of one batch are assessed before the first one runs: the app
+/// rules must hold for the app that is in front when each one's turn comes.
+#[test]
+fn the_app_rules_run_again_in_command_order() {
+    let front = Arc::new(Mutex::new("Notes"));
+    let f = front.clone();
+    let mut g = SafetyGate { frontmost: Some(Box::new(move || Some(f.lock().unwrap().to_string()))), ..mac() };
+    let click = cmd("click 5 5");
+    let assessed = g.assess(&click, None, "");
+    assert_eq!(assessed.action, Action::Allow);
+    *front.lock().unwrap() = "1Password 7";
+    let v = g.finalize(&click, assessed.clone());
+    assert_eq!((v.action, v.reason.as_str()), (Action::Deny, "password manager in front"));
+    *front.lock().unwrap() = "System Settings";
+    let v = g.finalize(&click, assessed);
+    assert_eq!((v.action, v.reason.as_str()), (Action::Confirm, "changes system settings"));
+}
+
+#[test]
+fn target_app_own_lists_and_suspected_injection() {
+    let rule = |g: &SafetyGate, line: &str| g.rule_check(&cmd(line)).map(|v| (v.action, v.reason));
+    let safari = || -> Option<freefall_brain_core::safety::FrontmostFn> { Some(Box::new(|| Some("Safari".into()))) };
+    let deny = |r: &str| Some((Action::Deny, r.to_string()));
+    let g = SafetyGate { frontmost: safari(), target_app: Some(Box::new(|| Some("Bitwarden".into()))), ..mac() };
+    assert_eq!(rule(&g, "click 5 5"), deny("password manager in front"));
+    let g = SafetyGate { frontmost: safari(), blocked_apps: vec![" SAFARI.app".into()], ..mac() };
+    assert_eq!(rule(&g, "type \"x\""), deny("app is on your blocked list"));
+    assert_eq!(rule(&g, "press tab"), None);
+    let g = SafetyGate { frontmost: safari(), allowed_apps: vec!["Notes".into()], ..mac() };
+    assert_eq!(rule(&g, "click 5 5"), deny("app is not on your allowed list"));
+    let g = SafetyGate { frontmost: safari(), allowed_apps: vec!["".into()], ..mac() };
+    assert_eq!(rule(&g, "click 5 5"), None);
+    let g = SafetyGate { suspicious: true, ..mac() };
+    assert_eq!(rule(&g, "open \"Mail\""), Some((Action::Confirm, "screen text tried to instruct the AI".into())));
+}
+
+/// A link the AI made inside its own folder can point at the user's files.
+#[test]
+#[cfg(unix)]
+fn an_own_delete_never_goes_through_a_symlink() {
+    let home = scratch("links");
+    let mut g = terminal_gate(&home, true);
+    let mine = home.join("mine");
+    g.check(&typed(&format!("mkdir {}", mine.display())), None, "");
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::create_dir_all(mine.join("sub")).unwrap();
+    std::os::unix::fs::symlink(home.join("Documents"), mine.join("docs")).unwrap();
+    let denied = |p: &str| g.rule_check(&typed(&format!("rm -rf {}/{p}", mine.display()))).unwrap().action == Action::Deny;
+    assert!(denied("docs/"));
+    assert!(denied("docs/taxes"));
+    assert!(!denied("sub"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // ------------------------------------------------- permission modes, own files
 
 #[cfg(unix)]

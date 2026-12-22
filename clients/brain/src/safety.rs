@@ -1,5 +1,5 @@
-//! Safety gate and kill switch. Port of `safety/gate.py` and
-//! `safety/killswitch.py`.
+//! Safety gate and kill switch. Port of `safety/gate.py`,
+//! `safety/plan.py` and `safety/killswitch.py`.
 //!
 //! Order of checks:
 //! 1. Hard deny rules (dangerous shell text).
@@ -10,6 +10,7 @@
 //!    [`Remote::Flagged`] (the default) the remote decider is asked only when
 //!    the offline check sees a possible send, delete, payment or credential;
 //!    every other action runs on the offline score at once.
+//! 4. The plan so far, in command order: [`SafetyGate::plan_check`].
 //!
 //! A low risk score never overrides rules 1-2. With confirmations off every
 //! `confirm` becomes `allow`; deny rules still apply.
@@ -35,7 +36,7 @@ use serde_json::Value;
 
 use crate::Platform;
 use crate::commands::{Command, element_text};
-use crate::decide::{self, Answer, Decider, LocalDecider, risk_level};
+use crate::decide::{self, Answer, Decider, LocalDecider, icase_view, risk_level};
 use crate::mapping::Frame;
 
 fn re(p: &str) -> Regex {
@@ -43,7 +44,9 @@ fn re(p: &str) -> Regex {
 }
 
 fn found(r: &Regex, s: &str) -> bool {
-    r.is_match(s).unwrap_or(false)
+    // An error (the engine gave up on the text) counts as a match: every
+    // pattern here that can fail looks for something to refuse or ask about.
+    r.is_match(s).unwrap_or(true)
 }
 
 pub static DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
@@ -76,6 +79,10 @@ pub static DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Match command positions (including shell wrappers and pipelines) instead
 /// of blocking ordinary prose such as "please format the report".
+///
+/// Python looks ahead for the end of the command word. Nothing follows that
+/// part, so taking the character finds the same texts, and without a look
+/// ahead there is no backtracking limit that a long text could run into.
 pub static WINDOWS_DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     re(r#"(?ix)(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s+(?:[/-]\w+\s+)*)\s*
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
@@ -83,7 +90,7 @@ pub static WINDOWS_DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
-               (?:\.exe)?(?=[\s/;"']|$)
+               (?:\.exe)?(?:[\s/;"']|$)
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
@@ -220,6 +227,14 @@ pub fn normalize_for_deny(text: &str) -> String {
     let out = IFS.replace_all(text, " ");
     // The shell drops a backslash before a letter or digit: s\udo runs sudo.
     BACKSLASH_WORD.replace_all(&out, "").into_owned()
+}
+
+/// Does typed text match a deny rule of this platform, as Python's `re` reads it?
+fn denied(platform: Platform, text: &str) -> bool {
+    // The Windows check reads the raw text: normalize_for_deny drops
+    // backslashes, which are path separators on Windows.
+    (platform == Platform::Windows && found(&WINDOWS_DENY_TEXT, &icase_view(text)))
+        || found(&DENY_TEXT, &icase_view(&normalize_for_deny(text)))
 }
 
 // ------------------------------------------------- permission modes, own files
@@ -415,6 +430,20 @@ pub fn created_paths(text: &str) -> Vec<String> {
     created_paths_in(text, &home())
 }
 
+/// Is `root` or any part of `p` below it a symlink now? A link the AI made
+/// inside its own folder can point anywhere (`rm -rf mine/docs/` follows
+/// `docs` to its target), so such a path is not its own to delete.
+fn links_below(root: &str, p: &str) -> bool {
+    let mut cur = Path::new(root).to_path_buf();
+    if cur.is_symlink() {
+        return true;
+    }
+    p[root.len()..].split('/').filter(|x| !x.is_empty()).any(|part| {
+        cur.push(part);
+        cur.is_symlink()
+    })
+}
+
 fn inside(p: &str, c: &str) -> bool {
     p == c || p.strip_prefix(c).is_some_and(|r| r.starts_with('/'))
 }
@@ -446,7 +475,8 @@ pub fn own_delete_targets_in(text: &str, created: &BTreeSet<String>, home: &str)
             return Vec::new();
         }
         let p = normpath(t);
-        if !created.iter().any(|c| inside(&p, c)) {
+        // Sorted, so the outermost created folder comes first.
+        if created.iter().find(|c| inside(&p, c)).is_none_or(|root| links_below(root, &p)) {
             return Vec::new();
         }
         out.push(p);
@@ -514,6 +544,9 @@ pub fn normalized_score(a: &Answer, levels: u32) -> Option<f64> {
     if levels > 1 {
         s /= (levels - 1) as f64;
     }
+    if s.is_nan() {
+        return Some(1.0); // as Python's min(1.0, nan): a score that is no number asks
+    }
     Some(s.clamp(0.0, 1.0))
 }
 
@@ -533,6 +566,71 @@ impl Remote {
     }
 }
 
+const SELECT_ALL: &[&[&str]] = &[&["cmd", "a"], &["control", "a"]];
+const ERASE_KEYS: &[&str] = &["delete", "backspace", "forwarddelete"];
+const BREAK_KEYS: &[&str] = &["return", "enter", "escape", "tab"];
+/// Commands that move focus away from the line being typed.
+const FOCUS_VERBS: &[&str] = &["click", "double", "drag", "el_press", "el_focus", "el_type", "open"];
+
+/// What the commands of this task that ran so far add up to. Port of the
+/// state in `safety/plan.py`; [`SafetyGate::plan_check`] holds its rules.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlanState {
+    /// Text typed since the last line break or focus change.
+    pub typed: String,
+    pub opened_terminal: bool,
+    pub selected_all: bool,
+}
+
+impl PlanState {
+    /// Take in a command that runs, in command order.
+    pub fn observe(&mut self, cmd: &Command) {
+        match cmd.verb.as_str() {
+            "open" => {
+                *self = PlanState { opened_terminal: is_terminal(Some(cmd.str_arg("text"))), ..Default::default() };
+            }
+            "type" => {
+                self.typed.push_str(cmd.str_arg("text"));
+                if let Some(i) = self.typed.rfind(['\n', '\r']) {
+                    self.typed.drain(..=i);
+                }
+                self.selected_all = false;
+            }
+            "press" => {
+                let raw = cmd.keys();
+                let keys = plain_keys(&raw);
+                self.selected_all = SELECT_ALL.iter().any(|c| equals(c, &keys));
+                if self.selected_all || overlaps(BREAK_KEYS, &keys) {
+                    self.typed.clear();
+                } else if overlaps(&["backspace", "delete"], &keys) && !self.typed.is_empty() {
+                    self.typed.pop();
+                } else if keys.len() > 1 {
+                    self.typed.clear(); // a shortcut: the line may have changed
+                }
+            }
+            v if FOCUS_VERBS.contains(&v) => {
+                self.typed.clear();
+                self.selected_all = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Key names with the right-hand modifiers read as the plain ones.
+fn plain_keys<'a>(keys: &[&'a str]) -> BTreeSet<&'a str> {
+    keys.iter().map(|k| k.strip_prefix("right").filter(|rest| !rest.is_empty()).unwrap_or(k)).collect()
+}
+
+fn overlaps(some: &[&str], keys: &BTreeSet<&str>) -> bool {
+    some.iter().any(|k| keys.contains(k))
+}
+
+/// Python's `str.splitlines()`, up to empty lines.
+fn split_lines(s: &str) -> impl Iterator<Item = &str> {
+    s.split(['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}'])
+}
+
 pub type ConfirmFn = Box<dyn FnMut(&Command, &Verdict) -> bool + Send>;
 pub type FrontmostFn = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
@@ -550,6 +648,20 @@ pub struct SafetyGate {
     pub confirmations: bool,
     /// Name of the app in front, when the client reports one.
     pub frontmost: Option<FrontmostFn>,
+    /// The session's target app, when it has one: Background mode sends
+    /// input there even while another app is in front.
+    pub target_app: Option<FrontmostFn>,
+    /// The user's own lists: no acting step in a blocked app, and with an
+    /// allow list none outside it.
+    pub blocked_apps: Vec<String>,
+    pub allowed_apps: Vec<String>,
+    /// Set by the caller when screen text reads like orders to the AI: every
+    /// acting step asks from then on.
+    pub suspicious: bool,
+    /// The commands of this task so far, for [`SafetyGate::plan_check`].
+    pub plan: PlanState,
+    /// The last command observed and the plan before it ([`SafetyGate::not_run`]).
+    pub observed: Option<(Command, PlanState)>,
     pub held: BTreeSet<String>,
     pub platform: Platform,
     /// Full access: deleting a path the AI created is not a hard deny.
@@ -577,6 +689,12 @@ impl Default for SafetyGate {
             live: false,
             confirmations: true,
             frontmost: None,
+            target_app: None,
+            blocked_apps: Vec::new(),
+            allowed_apps: Vec::new(),
+            suspicious: false,
+            plan: PlanState::default(),
+            observed: None,
             held: BTreeSet::new(),
             platform: Platform::current(),
             full_access: false,
@@ -652,19 +770,40 @@ impl SafetyGate {
         true
     }
 
-    /// Rules for the app in front: password managers are off limits,
-    /// settings apps always ask.
+    /// The apps input can reach: the one in front and the target app.
+    fn input_apps(&self) -> Vec<String> {
+        [&self.frontmost, &self.target_app]
+            .into_iter()
+            .map(|f| app_name(f.as_ref().and_then(|f| f()).as_deref()))
+            .filter(|a| !a.is_empty())
+            .collect()
+    }
+
+    /// Rules for the app in front: password managers and the user's blocked
+    /// apps are off limits, settings apps always ask. After suspected prompt
+    /// injection every acting step asks.
     pub fn app_check(&self, cmd: &Command) -> Option<Verdict> {
-        let front = self.frontmost.as_ref().and_then(|f| f());
-        let app = app_name(front.as_deref());
-        if app.is_empty() || cmd.verb == "open" || !self.acts(cmd) {
+        if !self.acts(cmd) {
             return None;
         }
-        if is_sensitive_app(Some(&app)) {
+        let apps = if cmd.verb == "open" { Vec::new() } else { self.input_apps() };
+        let names =
+            |list: &[String]| -> BTreeSet<String> { list.iter().map(|a| app_name(Some(a))).filter(|a| !a.is_empty()).collect() };
+        let (blocked, allowed) = (names(&self.blocked_apps), names(&self.allowed_apps));
+        if apps.iter().any(|a| is_sensitive_app(Some(a))) {
             return Some(Verdict::new(Action::Deny, "password manager in front"));
         }
-        if SETTINGS_APPS.contains(&app.as_str()) {
+        if apps.iter().any(|a| blocked.contains(a)) {
+            return Some(Verdict::new(Action::Deny, "app is on your blocked list"));
+        }
+        if !allowed.is_empty() && apps.iter().any(|a| !allowed.contains(a)) {
+            return Some(Verdict::new(Action::Deny, "app is not on your allowed list"));
+        }
+        if apps.iter().any(|a| SETTINGS_APPS.contains(&a.as_str())) {
             return Some(Verdict::new(Action::Confirm, "changes system settings"));
+        }
+        if self.suspicious {
+            return Some(Verdict::new(Action::Confirm, "screen text tried to instruct the AI"));
         }
         None
     }
@@ -684,12 +823,7 @@ impl SafetyGate {
     fn text_and_key_rules(&self, cmd: &Command) -> Option<Verdict> {
         if TEXT_VERBS.contains(&cmd.verb.as_str()) {
             let text = cmd.str_arg("text");
-            // The Windows check reads the raw text: normalize_for_deny drops
-            // backslashes, which are path separators on Windows.
-            if self.platform == Platform::Windows && found(&WINDOWS_DENY_TEXT, text) {
-                return Some(Verdict::new(Action::Deny, "dangerous shell text"));
-            }
-            if found(&DENY_TEXT, &normalize_for_deny(text)) && !self.own(text) {
+            if denied(self.platform, text) && !self.own(text) {
                 return Some(Verdict::new(Action::Deny, "dangerous shell text"));
             }
             if text.contains('\n') || text.contains('\r') {
@@ -739,7 +873,7 @@ impl SafetyGate {
     /// Could this action send, delete, pay or enter credentials? Reads the
     /// whole question text (action, element, task and recent steps).
     pub fn flagged(&self, cmd: &Command, text: &str) -> bool {
-        if risk_level(text, self.levels) > 0.0 || found(&CREDENTIAL_HINTS, text) {
+        if risk_level(text, self.levels) > 0.0 || found(&CREDENTIAL_HINTS, &icase_view(text)) {
             return true;
         }
         let role = cmd.element().and_then(|e| e.get("role")).map(|r| match r {
@@ -817,8 +951,73 @@ impl SafetyGate {
         self.finalize(cmd, v)
     }
 
-    /// With confirmations off, nothing asks; deny rules still hold.
-    pub fn ordered_verdict(&self, v: Verdict) -> Verdict {
+    /// Check `cmd` against every earlier command of the task that ran. Port
+    /// of `safety/plan.py`:
+    /// 1. shell text split over several `type` lines: the deny rules run on
+    ///    the joined line;
+    /// 2. typing or Return in a terminal the plan opened, which the client
+    ///    may not report as the app in front yet: asks;
+    /// 3. select all, then erase or type over it: asks.
+    pub fn plan_check(&self, cmd: &Command) -> Option<Verdict> {
+        let ask = |reason: &str| Some(Verdict::new(Action::Confirm, format!("plan: {reason}")));
+        if TEXT_VERBS.contains(&cmd.verb.as_str()) {
+            let text = cmd.str_arg("text");
+            let plain = cmd.verb == "type";
+            let joined = format!("{}{text}", if plain { &self.plan.typed } else { "" });
+            // Text that matches a deny rule on its own was already judged.
+            // Otherwise check the joined line, and each physical line of it.
+            if !denied(self.platform, text)
+                && std::iter::once(joined.as_str())
+                    .chain(split_lines(&joined))
+                    .any(|line| line != text && denied(self.platform, line) && !self.own(line))
+            {
+                return Some(Verdict::new(Action::Deny, "plan: dangerous shell text across typed lines"));
+            }
+            if self.plan.opened_terminal && plain {
+                return ask("types into a terminal this plan opened");
+            }
+            if self.plan.selected_all && plain {
+                return ask("replaces everything selected");
+            }
+        }
+        if cmd.verb == "press" {
+            let raw = cmd.keys();
+            let keys = plain_keys(&raw);
+            if overlaps(RETURN_KEYS, &keys) && self.plan.opened_terminal && !self.plan.typed.is_empty() {
+                return ask("runs a command in a terminal this plan opened");
+            }
+            if self.plan.selected_all && overlaps(ERASE_KEYS, &keys) {
+                return ask("erases everything selected");
+            }
+        }
+        None
+    }
+
+    /// The verdict in command order: the plan check, then
+    /// [`Self::ordered_verdict`]. Changes no state.
+    pub fn planned_verdict(&self, cmd: &Command, mut v: Verdict) -> Verdict {
+        if v.action != Action::Deny {
+            if let Some(p) = self.plan_check(cmd) {
+                if p.action == Action::Deny || v.action == Action::Allow {
+                    v = Verdict { action: p.action, reason: p.reason, ..v };
+                }
+            }
+        }
+        self.ordered_verdict(cmd, v)
+    }
+
+    /// With confirmations off, nothing asks; deny rules still hold. The app
+    /// rules run again here: an earlier command in the same batch may have
+    /// brought a password manager or Settings to the front after this one
+    /// was assessed.
+    pub fn ordered_verdict(&self, cmd: &Command, mut v: Verdict) -> Verdict {
+        if v.action != Action::Deny {
+            if let Some(a) = self.app_check(cmd) {
+                if a.action == Action::Deny || v.action == Action::Allow {
+                    v = Verdict { action: a.action, reason: a.reason, ..v };
+                }
+            }
+        }
         if v.action == Action::Confirm && !self.confirmations {
             return Verdict { action: Action::Allow, reason: format!("{} (confirmations off)", v.reason), ..v };
         }
@@ -827,7 +1026,7 @@ impl SafetyGate {
 
     /// Ask the user for confirmation, in command order, and track held keys.
     pub fn finalize(&mut self, cmd: &Command, v: Verdict) -> Verdict {
-        let mut v = self.ordered_verdict(v);
+        let mut v = self.planned_verdict(cmd, v);
         if v.action == Action::Confirm && self.live {
             let ok = match self.confirm.as_mut() {
                 Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(cmd, &v))).unwrap_or(false),
@@ -842,6 +1041,8 @@ impl SafetyGate {
             }
         }
         if v.action != Action::Deny {
+            self.observed = Some((cmd.clone(), self.plan.clone()));
+            self.plan.observe(cmd);
             if TEXT_VERBS.contains(&cmd.verb.as_str()) {
                 self.record_created(cmd.str_arg("text"));
             }
@@ -857,6 +1058,15 @@ impl SafetyGate {
             }
         }
         v
+    }
+
+    /// The executor refused `cmd` before it ran (stale target, ...): nothing
+    /// was typed or pressed, so the plan forgets it, unless a later command
+    /// was observed since.
+    pub fn not_run(&mut self, cmd: &Command) {
+        if let Some((_, before)) = self.observed.take_if(|(c, _)| c.index == cmd.index && c.raw == cmd.raw) {
+            self.plan = before;
+        }
     }
 }
 
