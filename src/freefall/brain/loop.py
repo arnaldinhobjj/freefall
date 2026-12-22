@@ -1141,7 +1141,7 @@ class Brain:
         front = self.frontmost_app()
         a = name.strip().lower().removesuffix(".app").strip()
         b = (front or "").strip().lower().removesuffix(".app").strip()
-        return bool(a and b) and (a == b or (len(a) >= 3 and a in b))
+        return bool(a and b) and (a == b or (len(a) >= 3 and re.search(rf"(?<!\w){re.escape(a)}(?!\w)", b) is not None))
 
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.
