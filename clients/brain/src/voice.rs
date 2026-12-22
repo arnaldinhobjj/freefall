@@ -5,7 +5,6 @@
 //! Not ported yet: the streamed (Realtime WebSocket) transcriber and live
 //! voice agents.
 
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -393,12 +392,19 @@ pub const NO_WORDS: &[&str] = &[
     "nicht", "warte",
 ];
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w'’]+").unwrap());
+/// Words as Python's `\w` splits them: no combining marks or joiners.
+static PY_WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_'’]+").unwrap());
 
 /// A short answer that starts with yes (or the like) and holds no "no",
 /// "don't", "cancel", "wait"...: "Yes, go ahead" approves, "yeah no" not.
+///
+/// Both ways of splitting words must agree on yes: `\w` alone takes an
+/// invisible joiner or variation selector into the word, so "yes, no\u{fe0f}"
+/// would hold no "no" and approve.
 pub fn is_yes(text: &str) -> bool {
     let low = text.to_lowercase().replace('’', "'");
-    let words: Vec<String> = WORDS.find_iter(&low).filter_map(Result::ok).map(|m| m.as_str().to_string()).collect();
-    let set: BTreeSet<&str> = words.iter().map(String::as_str).collect();
-    !words.is_empty() && words.len() <= 6 && YES_WORDS.contains(&words[0].as_str()) && !NO_WORDS.iter().any(|n| set.contains(n))
+    [&WORDS, &PY_WORDS].into_iter().all(|re| {
+        let words: Vec<&str> = re.find_iter(&low).filter_map(Result::ok).map(|m| m.as_str()).collect();
+        words.len() <= 6 && words.first().is_some_and(|w| YES_WORDS.contains(w)) && !words.iter().any(|w| NO_WORDS.contains(w))
+    })
 }
