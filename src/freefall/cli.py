@@ -6,6 +6,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -722,7 +723,7 @@ def _no_url_userinfo(value):
     """Copy of `value` with any user:password@ taken out of URL strings.
     redact() only knows configured key values, and a base URL can carry
     its own credentials (load_config keeps them; providers refuse them)."""
-    from urllib.parse import urlsplit, urlunsplit
+    from urllib.parse import urlsplit
 
     if isinstance(value, dict):
         return {k: _no_url_userinfo(v) for k, v in value.items()}
@@ -730,12 +731,11 @@ def _no_url_userinfo(value):
         return [_no_url_userinfo(v) for v in value]
     if isinstance(value, str) and "@" in value and "://" in value:
         try:
-            parts = urlsplit(value)
+            urlsplit(value)
         except ValueError:
             return "[unparsable URL removed]"
-        if "@" in parts.netloc:
-            host = parts.netloc.rsplit("@", 1)[1]
-            return urlunsplit(parts._replace(netloc="[credentials removed]@" + host))
+        # Anywhere in the string: a pointer spec holds its URL after "dexter:".
+        return re.sub(r"(://)[^/?#]*@", r"\1[credentials removed]@", value)
     return value
 
 
