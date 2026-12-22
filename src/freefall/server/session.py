@@ -116,6 +116,15 @@ def is_plain_yes(text):
     return is_yes(text) and set(plain_words(text)) <= YES_WORDS | SMALL_WORDS | {"ahead", "send"}
 
 
+def approves(text):
+    """A yes that may approve a send, a payment or a delete: stricter than
+    `is_yes`. "Yes", "yes, go ahead" and "do it", not "okay", "right" or "yes?"."""
+    words = plain_words(text)
+    return is_plain_yes(text) and "?" not in text and bool(
+        set(words) - {"ok", "okay", "right", "go", "do"} - SMALL_WORDS - {"send"} - {"ahead"}
+        or " ".join(words[:2]) in ("go ahead", "do it"))
+
+
 def _loopback(ws):
     """True when the client is on this machine (a loopback peer or a pipe)."""
     import ipaddress
@@ -208,6 +217,11 @@ class Session:
     # counts as "no": a buffered key press or a double click must not approve
     # something the user has not had time to read.
     CONFIRM_COOLDOWN_S = 0.5
+    # A typed or spoken yes to an approval card counts only this long after the
+    # card was shown: time to read it, and for speech also the time it takes to
+    # say and transcribe, so words from before the card never approve it.
+    CARD_READ_S = 1.5
+    CARD_HEARD_S = 2.5
 
     def __init__(self, cfg, ws=None):
         self.ws = ws
@@ -248,6 +262,8 @@ class Session:
         # it): no read-back and no full-access exceptions, as before.
         self.permissions = None
         self.readback = None  # key of the read-back waiting for a yes or no
+        self.card = None  # key of the approval card waiting (WireGate.ask)
+        self.talk_ended = 0.0  # when the talk keys were last released (monotonic)
         # How the user asked the overlay's notes to look (overlay_style.py).
         self.overlay_style = overlay_style.load(cfg)
         # How the user wants Freefall to work, kept between sessions (instructions.py).
@@ -684,7 +700,7 @@ class Session:
         if not text or not self.live_early_start_allowed():
             return skip("off")
         if (self.job and not self.job.done()) or self.readback is not None or self.early_brain is not None \
-                or self.guard_tripped():
+                or self.guard_tripped() or self.card_waiting():
             return skip("busy")
         if not (named or self.awaiting_reply()) or self.echo_of_said(text):
             return skip("not named")
@@ -758,8 +774,12 @@ class Session:
         early.add_utterance(text)
 
     def withdraw(self):
-        """The task changed while a step waits in the review pause: that step
-        must not run. True when there was one."""
+        """The task changed while a step waits in the review pause or for an
+        approval: that step must not run. True when there was one."""
+        if self.card_waiting():
+            self.withdrawn = self.cmd_id or ""
+            self.resolve(self.card, False)
+            return True
         cancel = self.review_cancel
         if cancel is None or cancel.done():
             return False
@@ -849,6 +869,8 @@ class Session:
                 return
             if self.answer_readback(text):
                 return
+            if await self.answer_card(text, voice=True, heard_at=self.talk_ended):
+                return
             if text.strip() and await self.steer_job(text, always=True):
                 return  # said with push to talk while it works: a follow-up
             if text.strip() and not self.guard_tripped():
@@ -895,6 +917,7 @@ class Session:
                 self.mark_request("speech")
                 stream, self.stt_stream = self.stt_stream, None
                 self.talking = False
+                self.talk_ended = time.monotonic()
                 watch, self.partial_watch = self.partial_watch, None
                 if watch is not None and not watch.done():
                     watch.cancel()
@@ -902,6 +925,8 @@ class Session:
                 self.audio.clear()
             case "input.text.append":
                 if self.answer_readback(d["text"]):
+                    return
+                if await self.answer_card(d["text"]):
                     return
                 if await self.steer_job(d["text"], always=True):
                     return  # typed while it works: a follow-up for the running task
@@ -1104,6 +1129,48 @@ class Session:
             return False
         self.resolve(key, is_yes(text))
         return True
+
+    def card_waiting(self):
+        return self.card is not None and self.card in self.pending and not self.pending[self.card].done()
+
+    async def answer_card(self, text, *, voice=False, heard_at=None):
+        """Typed or spoken words while an approval card is up. A plain no
+        declines it. A yes approves it only when it is nothing but a yes, came
+        after the card could be read and, spoken, names Freefall and is not its
+        own voice. Any other sentence withdraws the step and goes to the
+        planner, so the task is not lost; without a planner the card stays.
+        Returns what was done, "" when no card waits."""
+        if not self.card_waiting() or not text.strip():
+            return ""
+        from ..live.addressee import WAKE
+
+        key, request = self.card, (strip_wake(text) or text).strip()
+        if is_stop(request):
+            await self.stop()
+            return "stop"
+        if is_no(request):
+            self.resolve(key, False)
+            return "no"
+        if approves(WAKE.sub(" ", text)):
+            shown = (time.monotonic() if heard_at is None else heard_at) - self.asked_at.get(key, math.inf)
+            if voice and (not WAKE.search(text) or self.echo_of_said(text)):
+                hint = "Start with my name to answer that by voice, or use the card."
+            elif shown < (self.CARD_HEARD_S if voice else self.CARD_READ_S):
+                hint = "Have a look at the card first, then answer again."
+            else:
+                self.resolve(key, True)
+                return "yes"
+        elif is_yes(request) and not steer.is_steer(request) or name_only(text):
+            hint = "I need a clear answer for that one. Use the card."
+        elif await self.steer_job(request, always=True):
+            return "steer"
+        elif objects(request) or steer.is_steer(request):
+            self.resolve(key, False)  # no planner to change it: at least it does not run
+            return "no"
+        else:
+            hint = "That is still waiting for you. Use the card."
+        await self.emit("say", text=hint)
+        return "unclear"
 
     async def permitted(self, text, quick=False):
         """Before a request runs. Default: read it back and wait for a yes
@@ -1706,6 +1773,8 @@ class Session:
         read-back; "stop" stops a running task; anything else runs only when
         the judge says it was meant for Freefall (a new request replaces a
         running one)."""
+        from ..live.addressee import WAKE
+
         text = text.strip()
         # A final transcript arrived: a partial still being judged is stale.
         self.finals_heard += 1
@@ -1739,7 +1808,7 @@ class Session:
             return {"ok": True, "heard": "steer" if steered else "cancel"}
         # Before the echo check: a one-word "Stop." is all echo of any line
         # of Freefall's that said "stop".
-        if busy and short and self.STOP_WORDS & words:
+        if (busy or self.card_waiting()) and short and self.STOP_WORDS & words:
             live_log.info("live heard a sentence: addressed=yes why=stop")
             await self.hush()
             await self.stop()
@@ -1750,12 +1819,20 @@ class Session:
             live_log.info("live heard a sentence: addressed=yes why=stop-speech")
             await self.hush()
             return {"ok": True, "heard": "stop"}
+        if self.card_waiting():
+            # An approval card is up: a no, a change or a sentence with the
+            # name is about it. Unnamed talk never approves it.
+            if is_no(said) or (not self.echo_of_said(text) and (
+                    WAKE.search(text) or objects(text) or steer.is_steer(said))):
+                did = await self.answer_card(text, voice=True)
+                live_log.info("live heard a sentence: addressed=yes why=card-%s", did)
+                return {"ok": True, "heard": {"yes": "answer", "no": "answer"}.get(did, did or "busy")}
+            if not busy:
+                return {"ok": True, "heard": "busy"}
         if self.echo_of_said(text):
             live_log.info("live heard a sentence: addressed=no why=echo")
             return {"ok": True, "heard": "echo"}
         recent, self.heard = list(self.heard), (self.heard + [text])[-4:]
-        from ..live.addressee import WAKE
-
         named = bool(WAKE.search(text))
         if busy and self.readback is None and not named:
             # A task is running: "stop", a sentence that names Freefall or a

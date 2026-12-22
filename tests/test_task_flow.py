@@ -327,3 +327,103 @@ def test_a_correction_longer_than_the_countdown_holds_the_send_while_it_is_said(
             assert SEND not in app.lines
 
     asyncio.run(run())
+
+
+# ------------------------------------------------- words while a card is up
+
+
+@asynccontextmanager
+async def card_up(monkeypatch, shown_s=10.0):
+    """A task waiting on an approval card that was shown `shown_s` ago."""
+    async with task(monkeypatch, [SEND + "\n", 'type "Sent to Tim"\ndone "x"\n', 'done "x"\n'], risk=0.9,
+                    permissions=None) as (ws, s, app, planner):
+        await s.start("message Tom")
+        await wait_for(lambda: app.cards and s.asked_at)
+        s.asked_at[s.card] -= shown_s
+        yield ws, s, app, planner
+
+
+@pytest.mark.parametrize("how, text, shown_s, runs", [
+    ("typed", "yes", 10, True), ("typed", "Yes, go ahead.", 10, True), ("typed", "do it", 10, True),
+    ("typed", "yes", 0, False),  # not read yet
+    ("typed", "okay", 10, False), ("typed", "yes?", 10, False), ("typed", "go back", 10, False),
+    ("typed", "yes but change it to Tim", 10, False),
+    ("voice", "Freefall, yes", 10, True), ("voice", "Yes, Freefall, go ahead", 10, True),
+    ("voice", "yes", 10, False), ("voice", "yes, go ahead", 10, False),  # talk in the room
+    ("voice", "Freefall, yes", 0, False), ("voice", "Freefall, yes, the second one", 10, False),
+    ("push to talk", "Freefall, yes", 10, True), ("push to talk", "yes", 10, False),
+    ("push to talk", "Freefall, yes", 1, False),
+])
+def test_only_a_clear_yes_approves_the_card_and_the_task_is_kept(monkeypatch, how, text, shown_s, runs):
+    async def run():
+        import time
+
+        async with card_up(monkeypatch, shown_s) as (ws, s, app, planner):
+            if how == "typed":
+                await typed(ws, text)
+            elif how == "voice":
+                await s.hear(text)
+            else:
+                async def heard(pcm, stream=None):
+                    return text
+
+                s.transcribe, s.talk_ended = heard, time.monotonic()
+                await s.listen(b"")
+            await asyncio.sleep(0.3)
+            assert (SEND in app.lines) is runs
+            assert not s.job.done() or runs
+            assert len(s.tasks.list()) == 1  # no new task called "yes"
+            assert not any({"stop", "yes", "no"} & set(line.lower().split()) for line in app.said)
+
+    asyncio.run(run())
+
+
+def test_freefalls_own_yes_heard_back_does_not_approve(monkeypatch):
+    async def run():
+        async with card_up(monkeypatch) as (ws, s, app, planner):
+            await s.emit("say", text="Yes, Freefall can do it.")
+            await s.hear("yes Freefall")
+            await asyncio.sleep(0.2)
+            assert SEND not in app.lines and s.card_waiting()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("how", ["typed", "voice"])
+@pytest.mark.parametrize("text", ["no", "no, don't send it", "don\u2019t"])
+def test_a_plain_no_declines_the_card_and_ends_the_task(monkeypatch, how, text):
+    async def run():
+        async with card_up(monkeypatch) as (ws, s, app, planner):
+            await (typed(ws, text) if how == "typed" else s.hear(text))
+            await ended(s)
+            assert app.lines == [] and len(planner.calls) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("how, text", [("typed", "send it to Tim"), ("voice", "no, change it to Tim"),
+                                       ("voice", "Freefall, the message is for Tim")])
+def test_a_change_at_the_card_withdraws_it_and_the_planner_goes_on(monkeypatch, how, text):
+    async def run():
+        async with card_up(monkeypatch) as (ws, s, app, planner):
+            await (typed(ws, text) if how == "typed" else s.hear(text))
+            await wait_for(lambda: len(app.cards) == 2)  # the new message asks again
+            await send(ws, "confirm.reply", confirm_id=app.cards[0], approved=True)  # too late for the old one
+            await asyncio.sleep(0.1)
+            assert app.lines == [] and "Tim" in told(planner, 1)
+            await send(ws, "confirm.reply", confirm_id=app.cards[1], approved=True)
+            await ended(s)
+            assert SEND not in app.lines and 'type "Sent to Tim"' in app.lines
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("how", ["typed", "voice"])
+def test_stop_at_the_card_ends_the_task(monkeypatch, how):
+    async def run():
+        async with card_up(monkeypatch) as (ws, s, app, planner):
+            await (typed(ws, "stop") if how == "typed" else s.hear("stop"))
+            await wait_for(lambda: 1 in s.stopped)
+            assert app.lines == [] and s.job.done()
+
+    asyncio.run(run())

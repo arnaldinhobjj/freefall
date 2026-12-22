@@ -154,17 +154,21 @@ class WireGate(SafetyGate):
         s = self.s
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=self.summary(cmd) + self.cost_said(cmd),
-            app=self.target_name(),
-            kinds=self.kinds(cmd),
-            countdown_s=60,
-        )
+        s.card = key  # a typed or spoken answer finds it here (Session.answer_card)
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=self.summary(cmd) + self.cost_said(cmd),
+                app=self.target_name(),
+                kinds=self.kinds(cmd),
+                countdown_s=60,
+            )
+        finally:
+            s.card = None
         await s.label("Working")
         return approved is True
 
