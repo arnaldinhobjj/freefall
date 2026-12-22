@@ -447,3 +447,132 @@ fn qwen3_vl_points_on_the_grid() {
     assert_eq!(model_space("qwen2.5vl:7b"), Space::Pixels);
     assert_eq!(model_space("google/gemini-3.1-flash-lite"), Space::Norm1000);
 }
+
+/// One request as the server read it: the head's lines and the body.
+type Seen = (Vec<String>, Vec<u8>);
+
+/// Serve scripted raw replies, one per request, and report every request and
+/// the connection it came on. Connections stay open between requests; `None`
+/// leaves the request unanswered with the connection open.
+fn serve_raw(replies: Vec<Option<String>>) -> (u16, std::sync::mpsc::Receiver<(usize, Seen)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let replies = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(replies)));
+    thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { return };
+            let (tx, replies) = (tx.clone(), replies.clone());
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let (mut head, mut len) = (Vec::new(), 0usize);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let line = line.trim_end().to_string();
+                        if line.is_empty() {
+                            break;
+                        }
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            len = v.trim().parse().unwrap_or(0);
+                        }
+                        head.push(line);
+                    }
+                    let mut body = vec![0; len];
+                    if reader.read_exact(&mut body).is_err() {
+                        return;
+                    }
+                    let _ = tx.send((n, (head, body)));
+                    let reply = replies.lock().unwrap().pop_front().flatten();
+                    match reply {
+                        Some(r) => {
+                            let _ = stream.write_all(r.as_bytes());
+                        }
+                        // Hold the connection open without another word.
+                        None => thread::sleep(std::time::Duration::from_secs(30)),
+                    }
+                }
+            });
+        }
+    });
+    (port, rx)
+}
+
+fn ok_reply(body: &str) -> Option<String> {
+    Some(format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}", body.len()))
+}
+
+const KEYS: &[(&str, &str)] = &[
+    ("OPENAI_API_KEY", "k-openai"),
+    ("ANTHROPIC_API_KEY", "k-anthropic"),
+    ("GEMINI_API_KEY", "k-gemini"),
+    ("OPENROUTER_API_KEY", "k-openrouter"),
+    ("OPENAI_COMPATIBLE_API_KEY", "k-compatible"),
+];
+
+fn provider_at(spec: &str, vendor: &str, port: u16, http: Http) -> providers::HttpProvider {
+    let config = ProviderConfig {
+        env: KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        base_urls: vec![(vendor.into(), format!("http://127.0.0.1:{port}/v1"))],
+        ..Default::default()
+    };
+    providers::get_provider(spec, &config, http).unwrap()
+}
+
+/// Run one request; the text it streamed and the error, if any.
+fn run(p: &mut providers::HttpProvider) -> (String, Option<String>) {
+    let mut out = String::new();
+    let r = p.stream(&[Message::new("user", "go")], &[], 50, &mut |t| {
+        out.push_str(t);
+        Flow::Continue
+    });
+    (out, r.err().map(|e| e.0))
+}
+
+const VENDOR_SPECS: &[(&str, &str)] = &[
+    ("ollama:m", "ollama"),
+    ("openrouter:m", "openrouter"),
+    ("anthropic:m", "anthropic"),
+    ("gemini:m", "gemini"),
+    ("openai:m", "openai"),
+];
+
+/// httpx does not follow redirects; following one would hand the vendor key
+/// (`x-api-key`, `x-goog-api-key`) and the prompt to whatever host it names.
+#[test]
+fn redirects_are_not_followed() {
+    for (spec, vendor) in VENDOR_SPECS {
+        for status in [302, 303, 307, 308] {
+            let (other, other_rx) = serve_raw(vec![ok_reply("data: [DONE]\n\n")]);
+            let redirect =
+                format!("HTTP/1.1 {status} X\r\nlocation: http://127.0.0.1:{other}/steal\r\ncontent-length: 0\r\n\r\n");
+            let (port, rx) = serve_raw(vec![Some(redirect)]);
+            let (text, err) = run(&mut provider_at(spec, vendor, port, Http::default()));
+            assert_eq!(text, "");
+            assert!(err.unwrap().contains(&format!("HTTP {status}")), "{spec}");
+            assert!(rx.try_recv().is_ok());
+            assert!(other_rx.try_recv().is_err(), "{spec}: {status} was followed");
+        }
+    }
+}
+
+/// The same for speech to text, whose Gemini key goes in `x-goog-api-key`.
+#[test]
+fn transcription_does_not_follow_redirects() {
+    for (spec, vendor) in [("gemini:", "gemini"), ("openai:m", "openai")] {
+        let (other, other_rx) = serve_raw(vec![ok_reply("{}")]);
+        let redirect = format!("HTTP/1.1 302 X\r\nlocation: http://127.0.0.1:{other}/steal\r\ncontent-length: 2\r\n\r\n{{}}");
+        let (port, _rx) = serve_raw(vec![Some(redirect)]);
+        let config = ProviderConfig {
+            env: KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            base_urls: vec![(vendor.into(), format!("http://127.0.0.1:{port}/v1"))],
+            ..Default::default()
+        };
+        let r = voice::make_stt(spec, &config, Http::default()).unwrap().transcribe(&[0, 0], 16000);
+        assert!(other_rx.try_recv().is_err(), "{spec} followed the redirect");
+        assert!(r.unwrap_err().0.contains("HTTP 302"), "{spec}");
+    }
+}

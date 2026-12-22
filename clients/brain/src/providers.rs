@@ -765,6 +765,9 @@ fn agent(proxy: bool, read_timeout: Duration) -> ureq::Agent {
     let mut cfg = ureq::Agent::config_builder()
         .tls_config(tls)
         .http_status_as_error(false)
+        // A redirect would send the vendor's key header and the prompt to
+        // whatever host it names.
+        .max_redirects(0)
         .user_agent(USER_AGENT)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_body(None)
@@ -887,7 +890,7 @@ impl Http {
         }
         let status = resp.status().as_u16();
         let mut body = resp.into_body();
-        if status >= 400 {
+        if status >= 300 {
             let bytes = body.read_to_vec().unwrap_or_default();
             return Err(ProviderError::new(format!("HTTP {status} from {}: {}", Self::host(url), safe_error_text(&bytes, 400))));
         }
@@ -917,13 +920,14 @@ impl Http {
         let resp = self.post(url, headers, payload)?;
         let status = resp.status().as_u16();
         let bytes = resp.into_body().read_to_vec().map_err(|e| ProviderError::new(e.to_string()))?;
-        if status >= 400 {
+        if status >= 300 {
             return Err(ProviderError::new(format!("HTTP {status} from {}: {}", Self::host(url), safe_error_text(&bytes, 400))));
         }
         serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(format!("bad JSON from {}: {e}", Self::host(url))))
     }
 
-    /// POST raw bytes; the status and body come back whatever the status.
+    /// POST raw bytes; the status and body come back whatever the status,
+    /// except a redirect, which is an error: it is never followed.
     pub fn post_bytes(
         &self,
         url: &str,
@@ -941,6 +945,9 @@ impl Http {
             .map_err(|e| ProviderError::new(format!("{} from {}: {e}", error_kind(&e), Self::host(url))))?;
         let status = resp.status().as_u16();
         let bytes = resp.into_body().read_to_vec().map_err(|e| ProviderError::new(e.to_string()))?;
+        if (300..400).contains(&status) {
+            return Err(ProviderError::new(format!("HTTP {status} from {}: redirect not followed", Self::host(url))));
+        }
         Ok((status, bytes))
     }
 
