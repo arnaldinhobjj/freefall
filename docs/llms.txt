@@ -13,7 +13,7 @@ License: MIT
 - Platforms: macOS 14 or later today. Windows and Linux are in progress (early command-line clients in https://github.com/arnaldinhobjj/freefall/tree/main/clients); there is no app or installer for them yet.
 - Background mode: acts inside an app without moving your mouse pointer, so you can keep working.
 - MCP server: other agents (Claude Code, Codex, Cursor) can drive it.
-- Safety: checks enforced in code on your Mac, including a confirmation before sending messages, deleting, buying or paying. Press Esc twice to stop everything.
+- Safety: checks enforced in code on your Mac, including a confirmation before paying or deleting what it did not create (and before sending messages, with Default permissions). Press Esc twice to stop everything.
 - Privacy: it streams the whole screen to the model you pick by default and says so before the first frame and in the Freefall bar; Private mode limits capture to the one app you pick. No telemetry.
 - Quality: over 300 automated tests; dependencies pinned to exact versions.
 - Traction: 1,200+ GitHub stars and 190+ forks in its first day; 50+ community pull requests; the launch post on X passed 330,000 views.
