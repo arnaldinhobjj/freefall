@@ -65,6 +65,7 @@ class LocalLiveBackend:
         self.partial_every_s = max(0.0, float(partial_every_s or 0))
         self.utt = 0  # utterances begun
         self.ended = 0  # utterances ended
+        self.transcribing = False
         self.partials = 0
         self._partial_at = 0.0  # seconds of the open utterance at its last partial
         self._partial: asyncio.Task | None = None
@@ -98,6 +99,11 @@ class LocalLiveBackend:
                 except asyncio.QueueFull:
                     self.dropped += 1  # transcription far behind: keep the mic loop moving
                     log.warning("live dropped a sentence: speech-to-text is %d sentences behind", self.utterances.qsize())
+
+    @property
+    def hearing(self) -> bool:
+        """A sentence is being said, waits, or is being transcribed."""
+        return self.ended < self.utt or self.transcribing or not self.utterances.empty() or not self.q.empty()
 
     def drop_pending(self) -> None:
         """The user pressed Stop: forget speech that has not become a request
@@ -156,6 +162,7 @@ class LocalLiveBackend:
             if pcm is None:
                 return
             epoch = self.epoch
+            self.transcribing = True
             try:
                 text = (await self.stt.transcribe(pcm, RATE)).strip()
             except asyncio.CancelledError:
@@ -164,6 +171,8 @@ class LocalLiveBackend:
                 log.warning("live speech-to-text %s failed: %s", self.stt_name, type(exc).__name__)
                 await self.q.put(LiveEvent("error", text=f"speech-to-text: {type(exc).__name__}: {exc}"[:200]))
                 continue
+            finally:
+                self.transcribing = False  # nothing is awaited before the words are queued
             if epoch != self.epoch:
                 log.info("live dropped a sentence: said before Stop")
                 continue
@@ -171,8 +180,8 @@ class LocalLiveBackend:
                 log.info("live dropped a sentence: speech-to-text heard no words (%.1f s of audio)", len(pcm) / 2 / RATE)
                 continue
             self.calls += 1
-            await self.q.put(LiveEvent("transcript_in", text=text, final=True))
-            await self.q.put(LiveEvent("tool_call", call_id=f"hear_{self.calls}", name="hear", args={"text": text}))
+            self.q.put_nowait(LiveEvent("transcript_in", text=text, final=True))
+            self.q.put_nowait(LiveEvent("tool_call", call_id=f"hear_{self.calls}", name="hear", args={"text": text}))
             await self.q.put(LiveEvent("turn_complete"))
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:

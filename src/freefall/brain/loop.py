@@ -22,10 +22,12 @@ from ..act.executor import ExecResult
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
+    describe_command,
     GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, SHOW_VERBS, Command, LineParser, Rejected, coordinate_space,
     element_name, element_role, parse_line, quote,
 )
 from ..decide import base as dq
+from ..decide import taxonomy
 from ..decide.base import Decider
 from .. import learn
 from ..providers.base import Message, Provider
@@ -47,6 +49,9 @@ TALK_VERBS = {"say", "note", "task"}  # a turn of only these does nothing on scr
 MAX_FAILED_TURNS = 4
 # Turns in a row without a single action (waits, notes, prose): stuck too.
 MAX_IDLE_TURNS = 6
+# The same turn again is fine while the screen changes (next, next...), this
+# many times, and never when it types, sends or submits.
+MAX_SAME_TURNS = 10
 # The last this many actions being 1 to 4 lines over and over is a loop.
 LOOP_ACTIONS = 20
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -291,6 +296,8 @@ class Brain:
         self._turn_failed = False  # one of them failed (refused as stale, an error...)
         self._history: list[list[str]] = []  # the actions of each turn, oldest first
         self._idle_turns = 0
+        self._same_turns = 1  # the last turn ran this many times in a row
+        self._turn_commits = False  # this turn typed, sent or submitted something
         self._step_failed = False  # any line failed this turn, acting or not
         self._failed_turns = 0  # turns in a row with a failed line
         self._line_failures: dict[tuple[str, str], int] = {}  # (line, error) -> times this task
@@ -493,7 +500,7 @@ class Brain:
                 assessment.cancel()
             return
         if cmd.verb in MUTATING and self.cfg.max_actions > 0 and self._actions >= self.cfg.max_actions:
-            self._runaway = f"{self._actions} actions already, the most one task may send"
+            self._runaway = f"It took {self._actions} actions, the most one task may use"
             self.confirmed.append(f"{cmd.as_written} (skipped: {self._runaway})")
             self._log("runaway", actions=self._actions)
             if assessment is not None:
@@ -601,8 +608,9 @@ class Brain:
             self._turn_acts.append(cmd.as_written)
             if cmd.verb == "open":
                 self._turn_open = cmd.args["text"]
+            self._turn_commits = self._turn_commits or commits(cmd)
             if self._runaway is None and looping([a for t in self._history for a in t] + self._turn_acts):
-                self._runaway = "the same few actions over and over"
+                self._runaway = "It was repeating the same few actions"
                 self._log("runaway", actions=self._actions)
         res = await self.executor.execute(cmd, frame)
         if res.exec:
@@ -631,7 +639,7 @@ class Brain:
             line = (cmd.as_written, res.error.split(":")[0][:60])
             self._line_failures[line] = self._line_failures.get(line, 0) + 1
             if self._line_failures[line] >= MAX_FAILED_TURNS and self._runaway is None:
-                self._runaway = f"the same step failed {self._line_failures[line]} times"
+                self._runaway = f"The same step failed {self._line_failures[line]} times"
             if cmd.verb in MUTATING:
                 self._turn_failed = True
             timing.extra["error"] = res.error
@@ -1412,7 +1420,7 @@ class Brain:
             self._turn_open = None
             previous_acts, self._turn_acts = self._turn_acts, []
             previous_failed, self._turn_failed = self._turn_failed, False
-            self._step_failed = False
+            self._step_failed = self._turn_commits = False
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None and hold is not None and threshold is not None:
                 try:
@@ -1440,25 +1448,30 @@ class Brain:
             result.commands += n
             self._failed_turns = self._failed_turns + 1 if self._step_failed else 0
             if self._runaway is None and self._failed_turns >= MAX_FAILED_TURNS:
-                self._runaway = f"{self._failed_turns} turns in a row had a step that failed"
+                self._runaway = f"A step failed in {self._failed_turns} turns in a row"
                 self._log("runaway", failed_turns=self._failed_turns)
-            if (self._runaway is None and previous_acts and self._turn_acts == previous_acts
+            same = bool(previous_acts) and self._turn_acts == previous_acts
+            self._same_turns = self._same_turns + 1 if same else 1
+            going = moved and not self._turn_commits and self._same_turns <= MAX_SAME_TURNS  # reading on down a page
+            if same and going:
+                self._repeats = 0  # not a dead button: the screen answers it
+            if (self._runaway is None and same and not going
                     and not previous_failed  # a retry after a failed step (Mac: a stale click) is not a loop
-                    and not all(a.startswith("open ") for a in previous_acts)  # opening again is harmless
-                    and not (moved and scrolls(previous_acts))):  # reading on down a page
+                    and not all(a.startswith("open ") for a in previous_acts)):  # opening again is harmless
                 # The whole batch again (open, type, press...): it would type
                 # or send the same thing twice. Never a third time.
-                self._runaway = "the same actions as the turn before"
+                self._runaway = "It was repeating the same actions as the turn before"
                 self._log("runaway", repeated=len(previous_acts))
             self._idle_turns = 0 if self._turn_acts or self.cfg.guide else self._idle_turns + 1
-            self._history = (self._history + [[] if moved and scrolls(self._turn_acts) else self._turn_acts])[-12:]
+            self._history = [self._turn_acts] if same and going else (self._history + [self._turn_acts])[-12:]
+            moved = False
             if self._runaway is None and (self._idle_turns >= MAX_IDLE_TURNS or alternating(self._history)):
-                self._runaway = (f"{self._idle_turns} turns without an action" if self._idle_turns >= MAX_IDLE_TURNS
-                                 else "the same turns over and over")
+                self._runaway = (f"It took {self._idle_turns} turns without doing anything" if self._idle_turns >= MAX_IDLE_TURNS
+                                 else "It was going round in circles, with the same steps over and over")
                 self._log("runaway", reason=self._runaway)
             if self._runaway:
                 result.status, result.error = "runaway", f"stopped: {self._runaway}"
-                result.summary = result.summary or "stopped: too many actions"
+                result.summary = result.summary or self._runaway
                 break
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
@@ -1559,8 +1572,13 @@ class Brain:
         return result
 
 
-def scrolls(acts: list[str]) -> bool:
-    return bool(acts) and all(a.startswith("scroll ") for a in acts)
+def commits(cmd: Command) -> bool:
+    """Types, sends or submits something: doing it twice is never harmless."""
+    if cmd.verb in ("type", "el_type"):
+        return True
+    if cmd.verb == "press" and {"return", "enter"} & set(cmd.args["keys"]):
+        return True
+    return bool(taxonomy.kinds(describe_command(cmd)))
 
 
 def looping(acts: list[str]) -> bool:

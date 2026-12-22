@@ -304,6 +304,7 @@ class Session:
         self.review_cancel = None
         self.judging = 0  # sentences being judged right now (hear)
         self.spoken_stops = 0  # "stop" heard: what was still being judged then never runs
+        self.review_t = 0.0  # when that countdown began
         self.held_t: float | None = None  # when a sentence that may cancel it began (hear_partial)
         self.cmd_id: str | None = None  # the command being judged or run
         self.withdrawn = ""  # cmd id of a step the user cancelled or corrected before it ran
@@ -935,6 +936,8 @@ class Session:
     async def listen(self, pcm, stream=None):
         try:
             text = await self.transcribe(pcm, stream)
+            if not text.strip():
+                self.hold()  # talked over a countdown, nothing understood: when unsure, do not send
             early, self.early_brain = self.early_brain, None
             if early is not None:
                 # Already started on the partial: hand the running task the
@@ -961,6 +964,7 @@ class Session:
                 await self.start(text, ask=True)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
+            self.hold()
             await self.emit(
                 "error", code="audio", message="Cannot transcribe or start task"
             )
@@ -1158,7 +1162,7 @@ class Session:
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
                 max_seconds=cfg.max_seconds,
-                max_actions=getattr(cfg, "max_actions", 80),
+                max_actions=getattr(cfg, "max_actions", 150),
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 first_turn_max_edge=getattr(cfg, "first_turn_max_edge", 768),
@@ -1241,11 +1245,26 @@ class Session:
         self.resolve(key, is_yes(text))
         return True
 
+    def counting(self):
+        """A send or delete counts down and nothing has decided it yet."""
+        return self.review_cancel is not None and not self.review_cancel.done()
+
+    def hold(self):
+        """Drop the step that counts down (a card, if up, stays)."""
+        if self.review_cancel is not None and not self.review_cancel.done():
+            self.review_cancel.set_result(False)
+
+    def user_talking(self):
+        """The user is saying something that is not understood yet: talk keys
+        held, speech being transcribed, or an open sentence in Live. A step
+        that counts down waits for it (WireGate.pause_for_review)."""
+        return self.talking or bool(self.transcription and not self.transcription.done()) \
+            or bool(self.live is not None and self.live.hearing())
+
     def objection(self, text):
         """Words against a step that is about to run (the review pause or an
         approval card): they hold it, whatever else they might mean."""
-        counting = self.review_cancel is not None and not self.review_cancel.done()
-        return (counting or self.card_waiting()) and objects(text) and not LIVE_OFF.match(strip_wake(text) or text)
+        return (self.counting() or self.card_waiting()) and objects(text) and not LIVE_OFF.match(strip_wake(text) or text)
 
     def card_waiting(self):
         return self.card is not None and self.card in self.pending and not self.pending[self.card].done()
@@ -1467,8 +1486,11 @@ class Session:
         counting = cancel is not None and not cancel.done()
         steers = hasattr(b, "steer") and (counting or b is not self.early_brain)
         if cancel is not None and counting:  # "Sending in 3 seconds"
-            if is_plain_yes(request):
-                cancel.set_result(True)
+            if is_plain_yes(request) and "?" not in request:
+                # A clear yes sends at once, but not one typed before the
+                # line could be read; "okay" lets the countdown run on.
+                if approves(request) and self.clock.now() - self.review_t >= self.CARD_READ_S:
+                    cancel.set_result(True)
                 return True
             if is_no(request) or (always and not steers):
                 cancel.set_result(False)
@@ -1547,7 +1569,7 @@ class Session:
                 self.stopped.add(t.id)
                 message = "Task ended without verification"
                 if result.status == "runaway":
-                    message = "Stopped: that took too many actions. Try saying it another way."
+                    message = result.summary = self.unfinished(t.title, result.summary)
                 if "openrouter_privacy" in (result.error or ""):
                     # A fixed sentence, not the provider's error text.
                     message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
@@ -1586,11 +1608,23 @@ class Session:
     def hands_free(self):
         return self.live is not None and getattr(getattr(self.live, "backend", None), "name", "") == "local"
 
+    def unfinished(self, title, why):
+        """What was left undone, and why. Spoken too, so a request that holds a
+        stop word is not repeated: hands free, Freefall hears itself."""
+        title = " ".join(title.split()).rstrip(" .?!")
+        if self.STOP_WORDS & set(addressee_words(title)):
+            title = "the last request"
+        title = title if len(title) <= 80 else title[:79].rstrip() + "…"
+        return f"Not finished: {title}. {(why or 'It was getting nowhere').rstrip('.')}."
+
     async def speak_outcome(self, status, summary="", said=False):
         """Hands free there is no screen to glance at: say how a task ended,
         as Skydive does. Nothing when the planner already spoke this task,
         when it asked the user something, or when the user stopped it."""
-        if not self.hands_free() or said or status in ("asked", "stopped"):
+        if not self.hands_free() or (said and status != "runaway") or status in ("asked", "stopped"):
+            return
+        if status == "runaway" and summary:
+            await self.emit("say", text=summary)
             return
         if status == "done":
             words = (summary or "").split()
@@ -1742,7 +1776,7 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    INSTANT_MAX_S = 120.0  # a line or two: never the time a planned task gets
+    INSTANT_MAX_S = 20.0  # a line or two; waiting for an approval comes on top
 
     async def run_instant(self, t, intent, decider=None, ask=False):
         """The matched lines go through the same safety gate, mode checks and
@@ -1750,7 +1784,7 @@ class Session:
         if ask and not await self.permitted(t.title, quick=True):
             return await self.not_confirmed(t)
         try:
-            async with asyncio.timeout(min(self.cfg.max_seconds, self.INSTANT_MAX_S)):
+            async with asyncio.timeout(min(self.cfg.max_seconds, self.INSTANT_MAX_S)) as self.deadline:
                 await self.fresh()
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
@@ -1779,6 +1813,8 @@ class Session:
         except Exception:
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
+        finally:
+            self.deadline = None
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -2004,6 +2040,16 @@ class Session:
             await self.emit("say", text=f"Still listening after {span}. Turn Live off if you're done.")
 
     async def hear(self, text):
+        held = self.held_t
+        try:
+            return await self._hear(text, held is not None)
+        finally:
+            # Only now: a countdown held by the first words of this sentence
+            # must not run out while the sentence is being handled.
+            if self.held_t == held:
+                self.held_t = None
+
+    async def _hear(self, text, held=False):
         """Local Live mode: one utterance the microphone heard, transcribed.
         Freefall's own voice is dropped; a yes or no answers a waiting
         read-back; "stop" stops a running task; anything else runs only when
@@ -2014,8 +2060,9 @@ class Session:
         text = text.strip()
         # A final transcript arrived: a partial still being judged is stale.
         self.finals_heard += 1
-        self.held_t = None
         if not text or self.guard_tripped():
+            if held:
+                self.hold()
             live_log.info("live heard a sentence: addressed=no why=%s", "guard" if text else "empty")
             return {"ok": True, "heard": "nothing"}
         if self.live is not None and self.finish_early(text):
@@ -2036,16 +2083,27 @@ class Session:
         cancel = self.review_cancel
         said = strip_wake(text)
         if cancel is not None and not cancel.done() and not (busy and short and self.STOP_WORDS & words) and (
-                (short and objects(text)) or ((objects(text) or steer.is_steer(said)) and not self.echo_of_said(text))):
+                (short and objects(text)) or ((objects(text) or steer.is_steer(said) or (
+                    WAKE.search(text) and not name_only(text) and not is_yes(said))) and not self.echo_of_said(text))):
             # "wait", "hold on", "no", "don't": the step about to send or
             # delete is dropped and the task goes on. "Wait, change it to Tim"
             # (no name needed: Freefall just spoke) also reaches the planner.
+            # So does anything said to Freefall by name.
             await self.steer_job(said, always=True)
             if not cancel.done():
                 cancel.set_result(False)
             steered = cancel.result() is None
             live_log.info("live heard a sentence: addressed=yes why=%s", "review-steer" if steered else "review-cancel")
             return {"ok": True, "heard": "steer" if steered else "cancel"}
+        if self.counting() and not (busy and short and self.STOP_WORDS & words) and not is_yes(said) and (
+                held or not (addressee_rule(text) or self.echo_of_said(text))):
+            # Anything else said over the countdown ("never mind", "wrong
+            # person", "one second"), whoever it was for: do not send. Only a
+            # yes, a filler ("um") or Freefall's own voice lets it run on. The
+            # next send then asks on a card.
+            self.hold()
+            live_log.info("live heard a sentence: addressed=no why=review-unsure")
+            return {"ok": True, "heard": "cancel"}
         # "Turn Live off" needs no name: nobody says that to anyone else. The
         # reminder's own words go on after it. "Stop listening" does.
         off = bool(LIVE_OFF.match(strip_wake(text))) and ("stop" not in words or LEADING_WAKE.match(text) is not None)
@@ -2053,6 +2111,7 @@ class Session:
         # of Freefall's that said "stop".
         if (busy or self.card_waiting()) and short and self.STOP_WORDS & words:
             live_log.info("live heard a sentence: addressed=yes why=stop")
+            self.withdraw()  # before any await: the countdown must not end first
             await self.hush()
             await self.stop()
             if off:

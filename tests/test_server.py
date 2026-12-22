@@ -645,7 +645,7 @@ def test_push_to_talk_warms_model_connections_once(monkeypatch):
 
     monkeypatch.setattr(session_mod, "http_warm", fake_warm)
     s = Session(Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="openai:gpt-6-luna",
-                       stt="openai:gpt-4o-mini-transcribe"))
+                       stt="openai:gpt-4o-mini-transcribe", stt_stream=""))  # no realtime socket to a real host
 
     async def run():
         s.media(HEADER.pack(2, 0, 1) + bytes(160))  # first audio of a push to talk
