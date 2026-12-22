@@ -209,6 +209,12 @@ pub fn transcription_form(model: &str, wav: &[u8], boundary: &str) -> Vec<u8> {
     out
 }
 
+/// A reply that is not a JSON object is an error, never "no speech".
+fn stt_object(bytes: &[u8]) -> Result<Value, ProviderError> {
+    let v: Value = serde_json::from_slice(bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
+    if v.is_object() { Ok(v) } else { Err(ProviderError::new("STT bad JSON: not an object")) }
+}
+
 /// A speech-to-text backend.
 pub trait Stt {
     fn name(&self) -> &str;
@@ -286,8 +292,11 @@ impl Stt for OpenAiStt {
             let text = redact(&text, &[]);
             return Err(ProviderError::new(format!("STT HTTP {status}: {}", crate::py::take(&text, 200))));
         }
-        let v: Value = serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
-        Ok(crate::py::strip(v.get("text").and_then(Value::as_str).unwrap_or("")).to_string())
+        match stt_object(&bytes)?.get("text") {
+            None | Some(Value::Null) => Ok(String::new()),
+            Some(Value::String(t)) => Ok(crate::py::strip(t).to_string()),
+            Some(_) => Err(ProviderError::new("STT bad JSON: \"text\" is not a string")),
+        }
     }
 }
 
@@ -324,7 +333,7 @@ impl Stt for GeminiStt {
         if status >= 400 {
             return Err(ProviderError::new(format!("STT HTTP {status}: {}", safe_error_text(&bytes, 200))));
         }
-        let v: Value = serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
+        let v = stt_object(&bytes)?;
         Ok(gemini_stt_text(&v))
     }
 }
