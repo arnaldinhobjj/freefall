@@ -677,3 +677,28 @@ fn a_warmed_connection_serves_the_next_request() {
     run(&mut provider_at("ollama:m", "ollama", port, http));
     assert_eq!((rx.recv().unwrap().0, rx.recv().unwrap().0), (0, 0));
 }
+
+/// Neither variable may stop the brain or open it to every client. Runs in a
+/// child process, because it needs its own environment.
+#[cfg(unix)]
+#[test]
+fn environment_values_that_are_not_unicode() {
+    use std::os::unix::ffi::OsStrExt;
+    if std::env::var_os("FREEFALL_TEST_CHILD").is_some() {
+        assert_eq!(ProviderConfig::from_env().api_key("openai").as_deref(), Some("k"));
+        let token = server::take_token();
+        assert!(!server::authorized(None, token.as_deref()), "the token was dropped, so every client is let in");
+        assert!(std::env::var_os(server::TOKEN_ENV).is_none());
+        return;
+    }
+    let bad = std::ffi::OsStr::from_bytes(b"tok\xff");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "environment_values_that_are_not_unicode"])
+        .env("FREEFALL_TEST_CHILD", "1")
+        .env("OPENAI_API_KEY", "k")
+        .env("SOME_OTHER_VARIABLE", bad)
+        .env(server::TOKEN_ENV, bad)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}

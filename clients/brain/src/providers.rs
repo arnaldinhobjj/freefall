@@ -144,7 +144,9 @@ pub struct ProviderConfig {
 
 impl ProviderConfig {
     pub fn from_env() -> Self {
-        ProviderConfig { env: std::env::vars().collect(), ..Default::default() }
+        // Not `env::vars`: it panics on any variable that is not valid Unicode.
+        let env = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+        ProviderConfig { env, ..Default::default() }
     }
 
     fn var(&self, k: &str) -> Option<&str> {
