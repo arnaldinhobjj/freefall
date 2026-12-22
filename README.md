@@ -325,7 +325,7 @@ Limit what a client may do with `freefall mcp --profile` (or `FREEFALL_MCP_PROFI
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `local` (offline heuristics, used when no key is set).
 
-Config files (`~/.config/freefall/config.toml`, `./freefall.toml`) may start with `config_version = 1`. A file from an older Freefall loads as it is: settings that later versions rename are moved over in memory, and unknown settings are named in a warning instead of being ignored silently. `./freefall.toml` can come with a cloned repo, so it cannot set `data_dir`, keys, server URLs or safety checks, and it can only tighten your own `allowed_apps`, `blocked_apps`, `exclude_bundle_ids`, `offline`, `redact_pii` and `learn`.
+Config files (`~/.config/freefall/config.toml`, `./freefall.toml`) may start with `config_version = 1`. A file from an older Freefall loads as it is: settings that later versions rename are moved over in memory, and unknown settings are named in a warning instead of being ignored silently. `./freefall.toml` can come with a cloned repo, so it cannot set `data_dir`, `runs_dir`, keys, server URLs or safety checks, and it can only tighten your own `allowed_apps`, `blocked_apps`, `exclude_bundle_ids`, `offline`, `redact_pii` and `learn`, and lower how much one task may do (`max_turns`, `max_seconds`, `max_actions`).
 
 ### Run it fully local
 
