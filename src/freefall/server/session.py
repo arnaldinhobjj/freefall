@@ -830,6 +830,11 @@ class Session:
                     or (self.transcription
                     and not self.transcription.done())
                 ):
+                    # Refused for good: kept, it would be heard again as the
+                    # start of the next push to talk.
+                    self.audio.clear()
+                    self.talking = False
+                    self.drop_stt_stream()
                     raise ValueError("missing audio or busy")
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).

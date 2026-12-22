@@ -86,3 +86,35 @@ def test_typed_stop_ends_an_instant_command():
         assert s.job.done() and s.current is None
 
     asyncio.run(run())
+
+
+def pcm(byte, seq=1):
+    return HEADER.pack(2, 0.5, seq) + byte * 4800
+
+
+def test_speech_refused_while_the_last_is_transcribed_is_not_kept_for_the_next():
+    async def run():
+        s = session()
+        s.mode = "background"  # no early start on partials
+        clips, gate = [], asyncio.Event()
+
+        async def listen(clip, stream=None):
+            clips.append(clip)
+            await gate.wait()
+
+        s.listen = listen
+        await s.receive(pcm(b"a"))
+        await s.receive(event("input.audio.end"))
+        await asyncio.sleep(0)
+        await s.receive(pcm(b"b"))
+        with pytest.raises(ValueError, match="busy"):
+            await s.receive(event("input.audio.end"))
+        assert not s.talking
+        gate.set()
+        await s.transcription
+        await s.receive(pcm(b"c"))
+        await s.receive(event("input.audio.end"))
+        await asyncio.sleep(0)
+        assert clips == [b"a" * 4800, b"c" * 4800]
+
+    asyncio.run(run())
