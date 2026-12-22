@@ -421,20 +421,28 @@ struct InstructionsSection: View {
                 }
             }
         }
-        .onAppear(perform: reload)
+        .onAppear { if edited == opened { reload() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if edited == opened { reload() }  // never over unsaved edits
         }
     }
 
     private func reload() {
-        opened = InstructionsFile.load()
+        do { opened = try InstructionsFile.load() } catch {
+            note = "Could not read ~/.freefall/instructions.md."
+            return
+        }
         draft = opened.joined(separator: "\n")
     }
 
     private func save() {
         do {
-            try InstructionsFile.save(InstructionsFile.merged(edited: edited, opened: opened, onDisk: InstructionsFile.load()))
+            let next = InstructionsFile.merged(edited: edited, opened: opened, onDisk: try InstructionsFile.load())
+            guard InstructionsFile.fits(next) else {
+                note = "Not saved: at most \(InstructionsFile.maxLines) lines of \(InstructionsFile.maxChars) characters."
+                return
+            }
+            try InstructionsFile.save(next)
             reload()
             note = "Saved."
         } catch {

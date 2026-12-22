@@ -56,7 +56,12 @@ struct OverlayRootView: View {
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
-            if !model.ink.isEmpty { InkLayer(model: model, inks: model.ink, origin: origin, time: pose.time) }
+            if !model.ink.isEmpty {
+                // A fixed time unless something is fading: marks stay up for long,
+                // and laying out their text 60 times a second would be waste.
+                let fading = model.ink.contains { $0.until - pose.time < $0.fade }
+                InkLayer(model: model, inks: model.ink, origin: origin, time: fading ? pose.time : 0)
+            }
             if let c = model.inkClose, CGRect(origin: origin, size: size).contains(CGPoint(x: c.rect.midX, y: c.rect.midY)) {
                 InkCloseButton { model.removeInk(c.id) }
                     .frame(width: c.rect.width, height: c.rect.height)

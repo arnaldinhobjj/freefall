@@ -202,6 +202,8 @@ final class FakeSink: PCMSink {
         let screen = CGRect(x: 1000, y: 0, width: 500, height: 400)
         let r = BuddyModel.closeRect(for: CGRect(x: 1000, y: 0, width: 50, height: 50), on: screen)
         #expect(screen.contains(r))
+        let corner = CGRect(x: 1000, y: 0, width: 16, height: 16)  // a button in the screen's corner
+        #expect(!BuddyModel.closeRect(for: corner, on: screen).contains(CGPoint(x: 1008, y: 8)))
         let b = BuddyModel()
         b.draw(.init(shape: "callout", rect: CGRect(x: 1100, y: 100, width: 1, height: 1), color: .blue,
                      until: BuddyModel.now + 3600, text: "Type here", closable: true))
@@ -212,6 +214,19 @@ final class FakeSink: PCMSink {
         #expect(b.inkClose?.id == b.ink[0].id)
         b.clearInk()
         #expect(b.inkBox.isEmpty && b.inkClose == nil)
+    }
+
+    @Test func theXSkipsHiddenMarksAndPrefersTheSmallest() {
+        let b = BuddyModel()
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), until = BuddyModel.now + 3600
+        let small = CGRect(x: 300, y: 300, width: 40, height: 40), p = CGPoint(x: 320, y: 320)
+        b.draw(.init(shape: "highlight", rect: small, color: .blue, until: until, clip: [], closable: true))
+        b.hoverInk(pointer: p, on: screen)
+        #expect(b.inkClose == nil)  // clipped away: nothing to see, nothing to close
+        b.draw(.init(shape: "highlight", rect: small, color: .blue, until: until, closable: true))
+        b.draw(.init(shape: "path", rect: CGRect(x: 100, y: 100, width: 600, height: 600), color: .blue, until: until, closable: true))
+        b.hoverInk(pointer: p, on: screen)
+        #expect(b.inkClose?.id == b.ink[1].id)
     }
 
     @Test func aPanelReplacesTheOneOnItsSideAndAStrokeKeepsItsEnds() {
