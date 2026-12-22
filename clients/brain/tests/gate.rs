@@ -176,6 +176,19 @@ fn kill_switch_needs_two_escapes_within_the_window() {
     assert_eq!(k.reason.as_deref(), Some("Esc pressed twice"));
 }
 
+#[test]
+fn a_score_that_is_no_number_asks() {
+    let (g, _, _) = gate(Some(f64::NAN), Remote::Always);
+    let v = g.assess(&cmd("click 5 5"), None, "");
+    assert_eq!((v.action, v.risk), (Action::Confirm, Some(1.0)));
+}
+
+#[test]
+fn zero_risk_levels_mean_five() {
+    let g = SafetyGate { levels: 0, platform: Platform::MacOs, ..Default::default() };
+    assert_eq!(g.assess(&cmd("press #1"), None, "").action, Action::Confirm);
+}
+
 // ------------------------------------------------- words as Python's `re` sees them
 
 fn typing(text: &str) -> Command {

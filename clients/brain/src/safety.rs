@@ -528,6 +528,9 @@ pub fn normalized_score(a: &Answer, levels: u32) -> Option<f64> {
     if levels > 1 {
         s /= (levels - 1) as f64;
     }
+    if s.is_nan() {
+        return Some(1.0); // as Python's min(1.0, nan): a score that is no number asks
+    }
     Some(s.clamp(0.0, 1.0))
 }
 

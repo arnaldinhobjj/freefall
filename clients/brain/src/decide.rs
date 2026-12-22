@@ -284,7 +284,7 @@ impl LocalDecider {
                         a.choice = best.map(|b| b.0.clone());
                         a.probabilities = Some(probs);
                     }
-                    Kind::Score => a.score = Some(risk_level(text, q.levels.unwrap_or(5))),
+                    Kind::Score => a.score = Some(risk_level(text, q.levels.filter(|l| *l > 0).unwrap_or(5))),
                 }
                 a.latency_ms = start.elapsed().as_secs_f64() * 1000.0;
                 a
