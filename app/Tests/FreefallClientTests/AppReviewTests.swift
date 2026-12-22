@@ -7,6 +7,17 @@ import Testing
 /// What a review of the app found: silent Live, cards, displays, replies,
 /// pacing. Offline: no capture, no microphone, no windows, no posted events.
 @Suite struct AppReviewTests {
+    // MARK: Approval cards
+
+    @MainActor @Test func aCardStaysUpAsLongAsTheBrainWaits() {
+        let o = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: o)
+        s.confirm(ConfirmRequest(confirmID: "c", cmdID: "1", summary: "Press Send", countdown: 60))
+        #expect(o.model.confirm?.total == 60)
+        s.confirm(ConfirmRequest(confirmID: "r", cmdID: nil, summary: "open Safari", countdown: 30, readBack: true))
+        #expect(o.model.confirm?.total == 30)
+    }
+
     // MARK: Live is silent, its words show
 
     @Test func liveIsSilentUnlessAskedFor() {

@@ -581,10 +581,9 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
-            // A read-back is spoken first and answered by voice: give it time.
-            let cap = r.isReadBack ? 30.0 : 10.0
             let summary = r.isReadBack ? "Go ahead: \(r.summary)?" : r.summary
-            o.model.requestConfirm(id: r.confirm_id, summary: summary, countdown: min(r.countdown_s, cap))
+            // The brain's own countdown: it waits exactly this long for the answer.
+            o.model.requestConfirm(id: r.confirm_id, summary: summary, countdown: r.countdown_s)
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
