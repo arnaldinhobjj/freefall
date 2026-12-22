@@ -87,13 +87,19 @@ def rule(text: str) -> Verdict | None:
     return None
 
 
-def prompt(text: str, *, last_said: str = "", busy: bool = False, recent: list[str] | None = None) -> str:
+def prompt(text: str, *, last_said: str = "", busy: bool = False, recent: list[str] | None = None,
+           task: str = "") -> str:
     parts = []
     if recent:
         parts.append("Earlier, the microphone heard:\n" + "\n".join(f"- {r[:160]}" for r in recent[-3:]))
     if last_said:
         parts.append(f"Freefall last said: {last_said[:200]!r}")
     parts.append("Freefall is working on a task right now." if busy else "Freefall is idle.")
+    if task:
+        # A correction is not an imperative ("no, the second one"), so SYSTEM
+        # alone would turn it down.
+        parts.append(f"That task: {task[:200]!r}. Answer yes if the speaker is changing or adding to that task, "
+                     "no if they are talking to someone else or about something else.")
     parts.append(f"Just heard: {text[:400]!r}\nIs this meant for Freefall? Answer yes or no.")
     return "\n\n".join(parts)
 
@@ -126,7 +132,7 @@ class Addressee:
             pass
 
     async def judge(self, text: str, *, last_said: str = "", busy: bool = False,
-                    recent: list[str] | None = None) -> Verdict:
+                    recent: list[str] | None = None, task: str = "") -> Verdict:
         import time
 
         v = rule(text)
@@ -136,7 +142,8 @@ class Addressee:
             self.stats[v.why] += 1
             return v
         t0 = time.perf_counter()
-        msgs = [Message("system", SYSTEM), Message("user", prompt(text, last_said=last_said, busy=busy, recent=recent))]
+        msgs = [Message("system", SYSTEM),
+                Message("user", prompt(text, last_said=last_said, busy=busy, recent=recent, task=task))]
         out = ""
         try:
             async with asyncio.timeout(self.timeout):

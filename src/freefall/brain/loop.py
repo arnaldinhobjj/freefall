@@ -510,6 +510,10 @@ class Brain:
             self._log("repeat_blocked", raw=cmd.raw, repeats=self._repeats)
         else:
             verdict = await self.gate.finalize(cmd, await assessment)
+            if verdict.action == "deny" and verdict.review and self.interrupted.is_set():
+                # The user changed the task during the review pause (steer):
+                # the step is dropped, and the next turn plans with their words.
+                timing.extra["recoverable"] = True
         timing.extra["verdict"] = verdict.action
         if verdict.reason:
             # Which rule fired ("types a command into a terminal", ...): no
