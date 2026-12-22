@@ -145,9 +145,8 @@ async def run_stream(kind, status, body):
     H._clients.clear()
     orig_client = H.client
     H.client = lambda base_url="": mock_client(status, body)  # noqa: E731
-    orig_async = openai_responses.httpx.AsyncClient
-    if kind == "responses":
-        openai_responses.httpx.AsyncClient = lambda **kw: mock_client(status, body)  # type: ignore[misc]
+    orig_responses = openai_responses.client
+    openai_responses.client = H.client
     try:
         p = {
             "chat": lambda: openai_compatible.OpenAICompatibleProvider("m", "k", BASE, vendor="ollama"),
@@ -166,7 +165,7 @@ async def run_stream(kind, status, body):
                 "thinking": getattr(p, "thinking", None)}
     finally:
         H.client = orig_client
-        openai_responses.httpx.AsyncClient = orig_async
+        openai_responses.client = orig_responses
 
 
 def stream_cases():

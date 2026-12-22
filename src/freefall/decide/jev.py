@@ -11,8 +11,7 @@ import os
 from time import perf_counter
 from uuid import uuid4
 
-import httpx
-
+from ..providers._http import client
 from .structured import answers, levels, validate
 
 
@@ -67,19 +66,20 @@ class JevDecider:
             }
             evidence["frames"] = list(assets)
             body["assets"] = assets
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                f"{self.base_url}/{path}",
-                json=body,
-                headers={"Authorization": f"Bearer {key}"},
-            )
-            response.raise_for_status()
-            rows = []
-            for name, row in response.json()["answers"].items():
-                if row["type"] == "noul":
-                    row = {"type": "predicate", "probability": row["noul"]}
-                rows.append(dict(row, name=name))
-            return answers(questions, rows, self.name, start)
+        # Pooled per base URL, as in openai_decisions.
+        response = await client(self.base_url).post(
+            f"{self.base_url}/{path}",
+            json=body,
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=30,
+        )
+        response.raise_for_status()
+        rows = []
+        for name, row in response.json()["answers"].items():
+            if row["type"] == "noul":
+                row = {"type": "predicate", "probability": row["noul"]}
+            rows.append(dict(row, name=name))
+        return answers(questions, rows, self.name, start)
 
 
 def create(model, config):

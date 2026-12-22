@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 import httpx
 
@@ -19,6 +19,8 @@ DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 KEEPALIVE_S = 120.0
 LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=KEEPALIVE_S)
 USER_AGENT = "freefall/0.1"
+# After a stream's last event: how long to wait for the end of the body.
+DRAIN_S = 0.25
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
@@ -94,14 +96,29 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     return redact(text)[:limit]
 
 
+async def drain(rest: AsyncIterator[Any]) -> None:
+    """Read a finished stream to the end of its body. The pool keeps a
+    connection only when the response was read completely: stopping at the last
+    event would cost the next request a new TCP and TLS handshake. Bounded,
+    and never an error: the reply is already complete."""
+    try:
+        async with asyncio.timeout(DRAIN_S):
+            async for _ in rest:
+                pass
+    except (TimeoutError, httpx.HTTPError):
+        pass
+
+
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
-    async for line in resp.aiter_lines():
+    lines = resp.aiter_lines()
+    async for line in lines:
         if not line:
             yield None
         elif line.startswith("data:"):
             data = line[5:].strip()
             if data == "[DONE]":
+                await drain(lines)
                 break
             if data:
                 yield data
@@ -115,8 +132,10 @@ async def sse_json(
     payload: dict[str, Any],
     timing: StreamTiming | None = None,
     base_url: str = "",
+    last: Callable[[dict[str, Any]], bool] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
+    """POST `payload` and yield each SSE `data:` JSON object as it arrives.
+    `last` names the event that ends the reply, for APIs that send no [DONE]."""
     c = client(base_url or _origin(url))
     async with c.stream("POST", url, headers=headers, json=payload) as resp:
         if timing:
@@ -125,7 +144,8 @@ async def sse_json(
             body = await resp.aread()
             raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
         pending: list[str] = []
-        async for data in _sse_data(resp):
+        events = _sse_data(resp)
+        async for data in events:
             if data is None:
                 if not pending:
                     continue
@@ -146,6 +166,9 @@ async def sse_json(
                 continue
             if isinstance(event, dict):
                 yield event
+                if last is not None and last(event):
+                    await drain(events)
+                    return
 
 
 async def post_json(
