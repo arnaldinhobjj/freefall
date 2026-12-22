@@ -110,10 +110,10 @@ def similarity(a: set[str], b: set[str]) -> float:
 def _clean_name(text: str) -> str:
     """App text fit for a lesson: one line, PII redacted, capped, and "" when
     it reads like instructions to the AI."""
-    t = " ".join(str(text or "").split())[:MAX_NAME_CHARS]
-    if not t or injection.find(t):
+    t = " ".join(str(text or "").split())
+    if not t or injection.find(t[:MAX_NAME_CHARS]):
         return ""
-    return redact_pii(t)
+    return redact_pii(t)[:MAX_NAME_CHARS]  # redact first: a cut address no longer looks like one
 
 
 def error_code(error: str | None) -> str:
