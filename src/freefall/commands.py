@@ -588,6 +588,9 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0] if tokens else rest)
         if combo is None:
             return bad(f"unknown key in {rest!r}")
+        if "+" not in rest and len(tokens) > 1:
+            # "press cmd c" would press only cmd; "Press Enter to submit" is prose.
+            return None if m.group(1)[0].isupper() else bad("press takes one key or combination: press KEY+KEY")
         if sys.platform != "win32" and (rest == "," or rest.endswith("`")):
             # The Mac app's parser drops a trailing backtick and a lone comma:
             # send the key by name.

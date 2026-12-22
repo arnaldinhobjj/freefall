@@ -906,6 +906,10 @@ pub fn parse_line_for(
                 parse_combo_for(tokens.first().copied().unwrap_or(&rest), platform)
             };
             let Some(combo) = combo else { return cx.bad(format!("unknown key in {}", repr(&rest))) };
+            if !rest.contains('+') && tokens.len() > 1 {
+                // "press cmd c" would press only cmd; "Press Enter to submit" is prose.
+                return if upper_first(&verb_word) { None } else { cx.bad("press takes one key or combination: press KEY+KEY") };
+            }
             if platform != Platform::Windows && (rest == "," || rest.ends_with('`')) {
                 // The Mac app's parser drops a trailing backtick and a lone
                 // comma: send the key by name.
