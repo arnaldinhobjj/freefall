@@ -1092,7 +1092,7 @@ class Session:
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
                 max_seconds=cfg.max_seconds,
-                max_actions=getattr(cfg, "max_actions", 80),
+                max_actions=getattr(cfg, "max_actions", 150),
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 first_turn_max_edge=getattr(cfg, "first_turn_max_edge", 768),
@@ -1470,7 +1470,7 @@ class Session:
                 self.stopped.add(t.id)
                 message = "Task ended without verification"
                 if result.status == "runaway":
-                    message = "Stopped: that took too many actions. Try saying it another way."
+                    message = result.summary = self.unfinished(t.title, result.summary)
                 if "openrouter_privacy" in (result.error or ""):
                     # A fixed sentence, not the provider's error text.
                     message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
@@ -1509,11 +1509,23 @@ class Session:
     def hands_free(self):
         return self.live is not None and getattr(getattr(self.live, "backend", None), "name", "") == "local"
 
+    def unfinished(self, title, why):
+        """What was left undone, and why. Spoken too, so a request that holds a
+        stop word is not repeated: hands free, Freefall hears itself."""
+        title = " ".join(title.split()).rstrip(" .?!")
+        if self.STOP_WORDS & set(addressee_words(title)):
+            title = "the last request"
+        title = title if len(title) <= 80 else title[:79].rstrip() + "…"
+        return f"Not finished: {title}. {(why or 'It was getting nowhere').rstrip('.')}."
+
     async def speak_outcome(self, status, summary="", said=False):
         """Hands free there is no screen to glance at: say how a task ended,
         as Skydive does. Nothing when the planner already spoke this task,
         when it asked the user something, or when the user stopped it."""
-        if not self.hands_free() or said or status in ("asked", "stopped"):
+        if not self.hands_free() or (said and status != "runaway") or status in ("asked", "stopped"):
+            return
+        if status == "runaway" and summary:
+            await self.emit("say", text=summary)
             return
         if status == "done":
             words = (summary or "").split()
@@ -1670,7 +1682,7 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    INSTANT_MAX_S = 120.0  # a line or two: never the time a planned task gets
+    INSTANT_MAX_S = 20.0  # a line or two; waiting for an approval comes on top
 
     async def run_instant(self, t, intent, decider=None, ask=False):
         """The matched lines go through the same safety gate, mode checks and
@@ -1678,7 +1690,7 @@ class Session:
         if ask and not await self.permitted(t.title, quick=True):
             return await self.not_confirmed(t)
         try:
-            async with asyncio.timeout(min(self.cfg.max_seconds, self.INSTANT_MAX_S)):
+            async with asyncio.timeout(min(self.cfg.max_seconds, self.INSTANT_MAX_S)) as self.deadline:
                 await self.fresh()
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
@@ -1707,6 +1719,8 @@ class Session:
         except Exception:
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
+        finally:
+            self.deadline = None
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()

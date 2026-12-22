@@ -555,7 +555,7 @@ def test_the_limits_leave_room_for_a_long_task():
     from freefall.config import Config
 
     for cfg in (Config(), BrainConfig()):
-        assert (cfg.max_turns, cfg.max_actions, cfg.max_seconds) == (25, 80, 600.0)
+        assert (cfg.max_turns, cfg.max_actions, cfg.max_seconds) == (40, 150, 600.0)
     turns = [f"click {i} 1\nclick {i} 2\ntype \"row {i}\"\n" for i in range(20)] + ['done "x"\n']
     brain, provider, _, _ = live(*turns, max_turns=25)
     result = asyncio.run(brain.run("fill twenty rows"))
@@ -577,11 +577,16 @@ def test_a_loop_is_ended_early(scripts, turns):
     assert brain._actions <= 20
 
 
-@pytest.mark.parametrize("moves", [True, False])
-def test_reading_down_a_page_is_not_a_loop_unless_nothing_moves(moves):
+@pytest.mark.parametrize("again, times, moves, calls", [
+    ("scroll 50 50 0 5", 9, True, 10), ("scroll 50 50 0 5", 9, False, 2),
+    ("click 700 500\nscroll 50 50 0 5\nclick 9 9", 10, True, 11),  # the next page, ten times
+    ("click 700 500", 14, True, 11),  # ... and no more
+    ('click 700 500\ntype "hi"', 9, True, 2), ("press return", 9, True, 2), ("press cmd+return", 9, True, 2),
+])
+def test_the_same_turn_is_fine_only_while_the_screen_moves_and_nothing_is_sent(again, times, moves, calls):
     from freefall.types import Frame
 
-    brain, provider, _, _ = live(*["scroll 50 50 0 5\n"] * 9, 'done "x"\n', max_turns=25)
+    brain, provider, _, _ = live(*[again + "\n"] * times, 'done "x"\n', max_turns=25)
     run_it = brain.executor.execute
 
     async def execute(cmd, f):
@@ -593,7 +598,8 @@ def test_reading_down_a_page_is_not_a_loop_unless_nothing_moves(moves):
 
     brain.executor.execute = execute
     result = asyncio.run(brain.run("read the page"))
-    assert (result.status, len(provider.calls)) == (("done", 10) if moves else ("runaway", 2))
+    assert len(provider.calls) == calls
+    assert result.status == ("done" if calls == times + 1 else "runaway")
 
 
 @pytest.mark.parametrize("when", ["verify", "early"])
@@ -625,3 +631,57 @@ def test_only_a_plain_stop_typed_stops_the_task(monkeypatch, text, stops):
             assert (1 in s.stopped) is stops
 
     asyncio.run(run())
+
+
+def test_a_task_that_got_nowhere_says_what_is_unfinished(monkeypatch):
+    async def run(title):
+        async with task(monkeypatch, ["press tab\n"]) as (ws, s, app, planner):
+            s.hands_free = lambda: True
+            errors, emit = [], s.emit
+
+            async def spy(kind, **data):
+                if kind == "error":
+                    errors.append(data["message"])
+                await emit(kind, **data)
+
+            s.emit = spy
+            await s.start(title)
+            await ended(s)
+            return errors, app.said
+
+    errors, said = asyncio.run(run("fill in the form"))
+    assert errors == said == ["Not finished: fill in the form. It was repeating the same actions as the turn before."]
+    assert "stop" not in asyncio.run(run("tick the box that says stop the emails"))[1][-1].lower()
+
+
+def test_an_instant_command_has_its_own_short_limit_but_a_card_may_take_longer(monkeypatch):
+    async def run(card):
+        async with task(monkeypatch, [], silent=[] if card else ["press control+tab"], permissions=None) as (ws, s, app, _):
+            s.INSTANT_MAX_S = 0.4
+            if card:
+                async def assess(self, cmd, *a):
+                    return Verdict("confirm", "test")
+
+                monkeypatch.setattr(SafetyGate, "assess", assess)
+            await s.start("next tab")
+            if card:
+                await wait_for(lambda: app.cards)
+                await asyncio.sleep(0.6)
+                await send(ws, "confirm.reply", confirm_id=app.cards[0], approved=True)
+            await ended(s, 2)
+            assert s.deadline is None
+            return app.codes, len(app.lines)
+
+    assert asyncio.run(run(False)) == (["timeout"], 1)
+    assert asyncio.run(run(True)) == ([], 1)
+
+
+def test_a_long_typed_text_is_cut_in_the_history():
+    from freefall.brain.prompt import build_context
+    from freefall.types import Frame
+
+    line = 'type "' + "word " * 200 + '" (denied: not confirmed)'
+    text = build_context(task="t", frame=Frame(b"", 10, 10, 0), turn=1, max_turns=2, held="none",
+                         confirmed=[line, "click 1 1 (ok)"], feedback=[])
+    shown = next(x for x in text.splitlines() if x.startswith("Confirmed commands: "))
+    assert len(shown) < 250 and "(denied: not confirmed); click 1 1 (ok)" in shown

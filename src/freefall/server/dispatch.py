@@ -181,8 +181,11 @@ class WireGate(SafetyGate):
         finally:
             s.card = None
             s.extend_deadline(-60)
+            waited = s.clock.now() - t0
             if hasattr(s.job_brain, "pause_waited"):
-                s.job_brain.pause_waited(s.clock.now() - t0)
+                s.job_brain.pause_waited(waited)
+            else:
+                s.extend_deadline(waited)  # an instant command: no planner keeps its time
         await s.label("Working")
         return approved is True
 
