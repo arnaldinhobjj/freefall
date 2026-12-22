@@ -7,7 +7,11 @@ from dataclasses import asdict
 
 import httpx
 
+from ._http import sse_lines
 from .base import Frame, Message, ProviderError, StreamTiming
+
+
+MIN_OUTPUT_TOKENS = 16  # the API answers HTTP 400 to a smaller max_output_tokens
 
 
 def image_part(frame: Frame):
@@ -47,7 +51,7 @@ class OpenAIResponses:
             "input": inputs(messages, images),
             "stream": True,
             "store": False,
-            "max_output_tokens": max_tokens,
+            "max_output_tokens": max(MIN_OUTPUT_TOKENS, max_tokens),
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
@@ -64,7 +68,7 @@ class OpenAIResponses:
                 self.timing.mark_headers()
                 if not response.is_success:
                     raise ProviderError(f"OpenAI Responses: HTTP {response.status_code}")
-                async for line in response.aiter_lines():
+                async for line in sse_lines(response):
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
@@ -76,7 +80,12 @@ class OpenAIResponses:
                     if kind == "response.output_text.delta":
                         self.timing.mark_token()
                         yield event["delta"]
-                    elif kind == "response.completed":
+                    elif kind == "response.completed" or (
+                        kind == "response.incomplete"
+                        and ((event.get("response") or {}).get("incomplete_details") or {}).get("reason")
+                        == "max_output_tokens"
+                    ):
+                        self.timing.truncated = kind == "response.incomplete"
                         self.timing.mark_done()
                         usage = event["response"].get("usage") or {}
                         self.timing.input_tokens = usage.get("input_tokens")

@@ -9,6 +9,25 @@ from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 
+# Finish reasons that mean the reply was withheld, not that it ended.
+BLOCKED = {"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"}
+
+
+def check_blocked(ev: dict) -> None:
+    """Raise when Gemini blocked the prompt or the reply. It says so in a
+    normal HTTP 200 stream, which otherwise reads as an empty answer."""
+    reasons = [(ev.get("promptFeedback") or {}).get("blockReason")]
+    reasons += [r for c in ev.get("candidates") or [] if (r := c.get("finishReason")) in BLOCKED]
+    for reason in reasons:
+        if reason:
+            raise ProviderError(f"Gemini blocked this request: {reason}")
+
+
+def hit_limit(ev: dict) -> bool:
+    """The reply stopped at `maxOutputTokens`."""
+    return any(c.get("finishReason") == "MAX_TOKENS" for c in ev.get("candidates") or [])
+
+
 def default_thinking(model: str) -> dict | None:
     """Lowest-latency thinking setting for a control loop.
 
@@ -80,6 +99,8 @@ class GeminiProvider:
                 async for ev in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
                     if "error" in ev:
                         raise ProviderError(f"Gemini error: {ev['error'].get('status', 'unknown')}")
+                    check_blocked(ev)
+                    self.timing.truncated |= hit_limit(ev)
                     for cand in ev.get("candidates", []):
                         for part in cand.get("content", {}).get("parts", []):
                             text = part.get("text")

@@ -190,6 +190,8 @@ class ProviderGrounder:
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0
         self.output_tokens += getattr(t, "output_tokens", 0) or 0
+        if getattr(t, "truncated", False):
+            text = text[:text.rfind("\n") + 1]  # a cut-off last line can hold half a coordinate
         for line in text.splitlines():
             if grid:
                 p = parse_line(line, width=GRID + 1, height=GRID + 1)
