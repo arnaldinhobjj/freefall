@@ -209,6 +209,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.user_done = False
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -397,7 +398,8 @@ class LiveAgent:
             self.tasks.add(t)
             t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_in":
-            self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            self.user_text = ev.text if ev.final or self.user_done else self.user_text + ev.text
+            self.user_done = ev.final  # the next words belong to a new sentence
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
         elif ev.kind == "transcript_out":
