@@ -10,7 +10,8 @@ paths = [
   '''^clients/brain/fixtures/golden2?\.json$''',
   '''^clients/brain/scripts/gen_golden(_stage2)?\.py$''',  # the generators that write them
 ]
-# Fake keys in tests. CI scans every branch, so these are listed by commit:
+# Fake keys in tests, listed by commit. CI scans only the history of the commit
+# under test, so these matter for branches that contain them, not for main:
 # be9449c tests/test_logging.py (replaced later); ae10809 tests/test_diagnostics.py
 # and c40462a tests/test_chaos.py (branch claude/project-thread-9pn8k5).
 commits = [
