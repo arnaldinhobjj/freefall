@@ -394,6 +394,10 @@ class ProcessTransport(Transport):
         assert self.proc and self.proc.stderr
         while line := await self.proc.stderr.readline():
             self._err.append(line.decode("utf-8", "replace").rstrip())
+        # Codex closed its output: once it has exited, its pid can belong to
+        # another program, which `_kill_leftovers` must not end.
+        await self.proc.wait()
+        _LIVE_PIDS.discard(self.proc.pid)
 
     def stderr_tail(self) -> str:
         return " | ".join(list(self._err)[-3:])[-400:]

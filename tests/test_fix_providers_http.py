@@ -124,3 +124,26 @@ def test_realtime_without_a_key_says_what_is_missing(monkeypatch):
 
     with pytest.raises(ProviderError, match="no OpenAI API key"):
         asyncio.run(go())
+
+
+def test_a_codex_that_exited_is_not_killed_again_at_exit():
+    """Its pid may belong to another program by then."""
+    import sys
+
+    from freefall.providers import chatgpt
+
+    async def go():
+        t = chatgpt.ProcessTransport([sys.executable, "-c", "pass"], env={})
+        await t.start()
+        pid = t.proc.pid
+        assert pid in chatgpt._LIVE_PIDS
+        assert await t.recv() is None
+        await t.proc.wait()
+        for _ in range(100):
+            if pid not in chatgpt._LIVE_PIDS:
+                return True
+            await asyncio.sleep(0.01)
+        chatgpt._LIVE_PIDS.discard(pid)
+        return False
+
+    assert asyncio.run(go())
