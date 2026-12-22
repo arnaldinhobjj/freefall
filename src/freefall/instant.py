@@ -273,6 +273,8 @@ def resolve(intent: Intent, table) -> Intent | None:
     from .elements import ACTIONABLE
 
     want = _norm(intent.text)
+    if not want:
+        return None  # "click …": no name left, and every untitled element has none either
     roles = ROLE_HINTS.get(intent.role)
     hits = [n for n, el in table.elements.items()
             if _norm(element_name(el)) == want and el.get("enabled") is not False

@@ -387,6 +387,9 @@ pub fn resolve(intent: &Intent, table: Option<&ElementTable>) -> Option<Intent> 
         return None;
     }
     let want = norm(&intent.text);
+    if want.is_empty() {
+        return None; // "click …": no name left, and every untitled element has none either
+    }
     let roles = ROLE_HINTS.iter().find(|(r, _)| *r == intent.role).map(|(_, v)| *v);
     let role_of = |el: &Map<String, Value>| el.get("role").and_then(Value::as_str).unwrap_or("").to_string();
     let mut hits: Vec<i64> = table
@@ -496,6 +499,28 @@ pub fn pointer_in_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn table(role: &str, title: &str) -> ElementTable {
+        let els = serde_json::json!([
+            {"n": 1, "role": "text", "title": title, "x": 5, "y": 5, "w": 40, "h": 20},
+            {"n": 2, "role": role, "title": title, "x": 5, "y": 50, "w": 40, "h": 20},
+            {"n": 3, "role": "AXButton", "x": 5, "y": 90, "w": 40, "h": 20},
+        ]);
+        let t = serde_json::json!({"table": "t", "frame_seq": 1, "frame": [100, 200], "elements": els});
+        crate::elements::parse_table(&t).unwrap()
+    }
+
+    fn hit(text: &str, role: &str) -> Option<i64> {
+        let intent = match_text(text, None, None, Platform::Windows).unwrap();
+        resolve(&intent, Some(&table(role, "Save"))).map(|i| i.element)
+    }
+
+    #[test]
+    fn a_name_with_no_text_presses_nothing() {
+        assert_eq!(hit("click …", "AXButton"), None);
+        assert_eq!(hit("click \":\"", "AXButton"), None);
+        assert_eq!(hit("click Save", "AXButton"), Some(2));
+    }
 
     #[test]
     fn zoom_uses_control_on_windows() {
