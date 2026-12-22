@@ -9,7 +9,7 @@
 //! | [`commands`]    | `commands.py`               |
 //! | [`elements`]    | `elements.py`               |
 //! | [`decide`]      | `decide/base.py`, `decide/local.py` |
-//! | [`safety`]      | `safety/gate.py`, `safety/killswitch.py` |
+//! | [`safety`]      | `safety/gate.py`, `safety/plan.py`, `safety/killswitch.py` |
 //! | [`redact`]      | `redact.py`                 |
 //! | [`instant`]     | `instant.py`                |
 //! | [`mapping`]     | `act/mapping.py`, `types.py` (geometry) |

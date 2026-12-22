@@ -9,7 +9,7 @@ the app; this crate is the base the Rust brain grows from, module by module.
 | `commands` | `commands.py` (grammar, streaming parser, 0-1000 grid) |
 | `elements` | `elements.py` (table validation and prompt lines) |
 | `decide` | `decide/base.py`, `decide/local.py` |
-| `safety` | `safety/gate.py`, `safety/killswitch.py` |
+| `safety` | `safety/gate.py`, `safety/plan.py`, `safety/killswitch.py` |
 | `redact` | `redact.py` |
 | `instant` | `instant.py` |
 | `mapping` | `act/mapping.py`, geometry in `types.py` |
@@ -57,5 +57,11 @@ After changing a ported Python module, re-record and re-test:
 - `str.isprintable()` treats unassigned code points as printable.
 - Providers and STT are blocking and take an `on_text` callback instead of
   being async generators; returning `Flow::Stop` ends the request.
+- `is_yes` declines a few odd inputs Python approves, such as "ok" with an
+  invisible joiner attached; it never approves one Python declines.
+- Any 3xx answer from a model or STT endpoint is an error.
+- In Full access the gate still asks where Python lifts the question.
+- `FREEFALL_OFFLINE`, `openrouter_sort` and `openrouter_privacy` are not read:
+  OpenRouter requests always use `latency` and `zdr`.
 - STT error messages are scrubbed of keys like provider errors (Python's
   OpenAI transcriber printed the raw body).

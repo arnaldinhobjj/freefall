@@ -34,6 +34,14 @@ until 1.0, a minor version may change behaviour.
 ### Rust
 - The brain's core logic, providers, voice and server helpers are ported to
   Rust in `clients/brain` with parity tests against Python (#3, #7).
+- The Windows and Linux client core releases held keys and buttons on every
+  stop, waits when told to wait, scrolls the right way, reads command lines as
+  loosely as the brain does, and in Private mode never acts outside the
+  target's windows or on a process that took over its pid.
+- Linux: password fields of Qt and GTK 4 apps are recognised. Windows:
+  `delete` is the Delete key and a typed line break presses Return.
+- The Rust safety gate has the plan and app rules it lacked. Model calls never
+  follow redirects, which could have carried the API key to another host.
 
 ### Project
 - Windows brain tests pass and block CI; mypy checks every module (#8).
