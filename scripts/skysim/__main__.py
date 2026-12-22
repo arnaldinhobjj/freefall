@@ -35,6 +35,7 @@ from .mac import PAGE, H, SimMac, W
 from .stt import serve
 
 USES_SIGN_IN = ("claude-code", "chatgpt")  # these read the user's own sign-in, so they need the real HOME
+NO_NETWORK = ["--proxy-server=direct://", "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-component-update"]  # not even the browser's own updates
 IDLE_S = 3.0  # nothing running for this long after the last turn: the case is over
 STUCK_S = 25.0  # nothing running and the next turn's condition still false: it never will be
 
@@ -132,7 +133,7 @@ async def one(case, args, out: Path) -> dict:
     try:
         with open(here / "events.jsonl", "w") as events, open(here / "brain.log", "w") as brain_log:
             async with async_playwright() as pw:
-                browser = await pw.chromium.launch(headless=True, args=["--disable-component-update", "--disable-background-networking"],
+                browser = await pw.chromium.launch(headless=True, args=NO_NETWORK,
                                                    executable_path=os.environ.get("SKYSIM_CHROMIUM") or None)
                 page = await browser.new_page(viewport={"width": W, "height": H})
                 page_errors: list[str] = []
