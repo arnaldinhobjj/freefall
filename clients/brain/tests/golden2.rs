@@ -595,6 +595,41 @@ fn warm_gives_up_after_five_seconds() {
     assert!(start.elapsed() < std::time::Duration::from_secs(9), "{:?}", start.elapsed());
 }
 
+fn sse_events(body: &str) -> Vec<Value> {
+    let mut d = providers::SseDecoder::default();
+    let mut out = Vec::new();
+    for line in providers::split_lines(body) {
+        out.extend(d.line(line));
+    }
+    out.extend(d.finish());
+    out.into_iter().map(Value::Object).collect()
+}
+
+/// Only an event cut between two JSON tokens can go on in the next `data:`
+/// line. One cut inside a string or number is dropped alone, as in Python,
+/// and does not swallow the events after it.
+#[test]
+fn a_broken_event_does_not_swallow_the_next() {
+    for cut in ["{\"a\": \"x", "{\"a\": 1.", "{\"a\": tru", "{\"a\": -"] {
+        assert_eq!(sse_events(&format!("data: {cut}\ndata: {{\"b\":1}}\n\n")), [json!({"b": 1})], "{cut}");
+    }
+    for cut in ["{", "{\"a\"", "{\"a\":", "{\"a\": 1", "{\"a\": 1,"] {
+        let rest = &"{\"a\":1,\"b\":2}"[cut.replace(' ', "").len()..];
+        assert_eq!(sse_events(&format!("data: {cut}\ndata: {rest}\n\n")), [json!({"a": 1, "b": 2})], "{cut}");
+    }
+}
+
+/// A server that splits an emoji between two deltas sends half of a
+/// surrogate pair in each. Python reads both; the text around them must not
+/// be lost.
+#[test]
+fn half_a_surrogate_pair_keeps_the_rest_of_the_event() {
+    let ev = |s: &str| sse_events(&format!("data: {{\"t\":\"{s}\"}}\n\n"));
+    assert_eq!(ev("click 5 5 \\ud83d"), [json!({"t": "click 5 5 \u{fffd}"})]);
+    assert_eq!(ev("\\uDE00 ok \\ud83d\\ud83d\\ude00"), [json!({"t": "\u{fffd} ok \u{fffd}\u{1f600}"})]);
+    assert_eq!(ev("\\\\ud83d \\ud83dx"), [json!({"t": "\\ud83d \u{fffd}x"})]);
+}
+
 /// The same for speech to text, whose Gemini key goes in `x-goog-api-key`.
 #[test]
 fn transcription_does_not_follow_redirects() {

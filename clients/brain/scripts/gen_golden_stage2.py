@@ -108,6 +108,9 @@ STREAMS = {
         (200, 'data: {"choices":[{"delta":{"role":"assistant"}}]}\r\n\r\ndata: {"choices":[{"delta":{"content":"crlf"}}]}\r\n\r\n'),
         (401, '{"error":{"message":"bad key","code":"invalid_api_key"}}'),
         (200, 'data: not json\n\ndata: {"choices":[{"delta":{"content":"after"}}]}\n\n'),
+        # Cut inside a string or number: dropped alone, the next event still counts.
+        (200, 'data: {"choices":[{"delta":{"content":"cu\ndata: {"choices":[{"delta":{"content":"next"}}]}\n\n'),
+        (200, 'data: {"usage":{"prompt_tokens":1.\ndata: {"choices":[{"delta":{"content":"next"}}]}\n\n'),
     ],
     "anthropic": [
         (200, 'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":25}}}\n\n'

@@ -582,13 +582,17 @@ impl SseDecoder {
             }
             Some(d) => d.to_string(),
         };
-        match serde_json::from_str::<Value>(&raw) {
+        let parsed = serde_json::from_str::<Value>(&raw).or_else(|e| match replace_lone_surrogates(&raw) {
+            Some(fixed) => serde_json::from_str(&fixed),
+            None => Err(e),
+        });
+        match parsed {
             Ok(Value::Object(o)) => vec![o],
             Ok(_) => Vec::new(),
             Err(e) => {
                 // Only an incomplete first line can continue after a newline.
                 if let Some(d) = data {
-                    if e.is_eof() {
+                    if cut_between_tokens(&e, d) {
                         self.pending.push(d.to_string());
                     }
                 }
@@ -596,6 +600,46 @@ impl SseDecoder {
             }
         }
     }
+}
+
+/// Did the JSON text end where another token could follow? Text cut inside a
+/// string, number or word cannot go on after a newline.
+fn cut_between_tokens(e: &serde_json::Error, text: &str) -> bool {
+    if !e.is_eof() {
+        return false;
+    }
+    let e = e.to_string();
+    if e.starts_with("EOF while parsing a string") {
+        return false;
+    }
+    !e.starts_with("EOF while parsing a value") || text.trim_end().ends_with([':', ',', '['])
+}
+
+/// `raw` with every `\uD800`-`\uDFFF` escape that is not part of a pair
+/// replaced by U+FFFD, or `None` when there is none. Python's JSON parser
+/// accepts them; serde_json refuses the whole text.
+fn replace_lone_surrogates(raw: &str) -> Option<String> {
+    let unit = |i: usize| -> Option<u16> {
+        let hex = raw.get(i..i + 6)?.strip_prefix("\\u")?;
+        hex.bytes().all(|b| b.is_ascii_hexdigit()).then(|| u16::from_str_radix(hex, 16).ok())?
+    };
+    let (mut out, mut from, mut i) = (String::new(), 0, 0);
+    while let Some(n) = raw[i..].find('\\') {
+        i += n;
+        match unit(i) {
+            Some(0xD800..=0xDBFF) if matches!(unit(i + 6), Some(0xDC00..=0xDFFF)) => i += 12,
+            Some(0xD800..=0xDFFF) => {
+                out.push_str(&raw[from..i]);
+                out.push('\u{fffd}');
+                i += 6;
+                from = i;
+            }
+            Some(_) => i += 6,
+            // Skip the escaped character, which may be a backslash itself.
+            None => i += 1 + raw[i + 1..].chars().next().map_or(0, char::len_utf8),
+        }
+    }
+    (from > 0).then(|| out + &raw[from..])
 }
 
 /// Split a byte stream into lines the way Python's `aiter_lines` does
