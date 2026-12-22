@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from brain_ctl import call  # noqa: E402
+from brain_ctl import call
 
 TOTAL_S = 240
 FOLDER = Path.home() / "Freefall live test"
@@ -58,12 +58,12 @@ def run(name, limit, text, want, out: Path, mode):
     started = call("run_task", text=text, mode=mode)
     if "error" in started or started.get("offline"):
         return {"step": name, "ended": f"not started: {started}"}
-    task, ended = (started.get("value") or {}).get("id"), "time limit"
+    task, ended = (started.get("value") or {}).get("task_id"), "time limit"
     while time.monotonic() - t0 < limit:
         time.sleep(0.25)
         state = call("task_status", id=task).get("value") or {}
-        if state.get("status") != "active":
-            ended = state.get("status", "?")
+        if state.get("state") != "active":
+            ended = state.get("state", "?")
             break
     else:
         call("stop")
