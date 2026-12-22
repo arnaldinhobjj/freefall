@@ -69,7 +69,12 @@ CWD_CONFIG_UNTRUSTED = frozenset({
     "zero_retention", "openrouter_privacy", "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
     "confirmations", "review_pause_s",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    # Holds your standing instructions and the list of files Full access may
+    # delete without asking: a checkout must not supply its own.
+    "data_dir",
 })
+# It may turn these on (or off, for learn) but never undo your choice.
+CWD_CONFIG_KEEP = {"offline": True, "redact_pii": True, "learn": False}
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -453,6 +458,27 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in data.items() if k not in dropped}
 
 
+def _only_tighten(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
+    """A working-directory config may add privacy and app limits to the ones
+    in `cfg` (your own config), never lift them."""
+    out, kept = {}, []
+    for key, value in data.items():
+        name = key.replace("-", "_")
+        current = getattr(cfg, name, None)
+        if name in CWD_CONFIG_KEEP and current is CWD_CONFIG_KEEP[name] and value is (not current):
+            kept.append(key)
+            continue
+        if name == "allowed_apps" and current and value != current:
+            kept.append(key)
+            continue
+        if name in ("blocked_apps", "exclude_bundle_ids") and isinstance(value, list) and current:
+            value = [*current, *(v for v in value if v not in current)]
+        out[key] = value
+    if kept:
+        log.warning("ignoring %s from ./freefall.toml (it would lift a limit set in your own config)", ", ".join(kept))
+    return out
+
+
 # Settings each latency budget changes, when they are still at the default.
 LATENCY_PRESETS: dict[str, dict[str, Any]] = {
     "fast": {"max_edge": 1024, "first_turn_max_edge": 640, "jpeg_quality": 60},
@@ -490,7 +516,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
                 data = tomllib.load(fh)
             data = migrate(data, str(p))
             if path is None and p == CWD_CONFIG:
-                data = _untrusted(data)
+                data = _only_tighten(cfg, _untrusted(data))
             _apply(cfg, data, explicit, source=str(p))
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
