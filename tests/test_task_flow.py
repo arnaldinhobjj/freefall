@@ -300,6 +300,7 @@ def test_freefalls_own_voice_does_not_cancel_the_send(monkeypatch):
         async with task(monkeypatch, [SEND + '\ndone "x"\n'], risk=0.9, review_pause_s=0.4) as (ws, s, app, planner):
             await s.start("message Tom")
             await wait_for(lambda: s.review_cancel is not None and app.said)
+            s.speaks = True
             assert (await s.hear("sending in one second"))["heard"] in ("echo", "busy")
             await s.hear("Sending in 1 second.")
             await ended(s)
@@ -382,6 +383,7 @@ def test_freefalls_own_yes_heard_back_does_not_approve(monkeypatch):
     async def run():
         async with card_up(monkeypatch) as (ws, s, app, planner):
             await s.emit("say", text="Yes, Freefall can do it.")
+            s.speaks = True
             await s.hear("yes Freefall")
             await asyncio.sleep(0.2)
             assert SEND not in app.lines and s.card_waiting()

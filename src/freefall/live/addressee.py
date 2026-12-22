@@ -43,6 +43,23 @@ SYSTEM = (
 )
 
 
+ROUTE_SYSTEM = (
+    "A microphone near a computer is always on. An assistant called Freefall is working on a task for the user on "
+    "that computer. You sort each sentence the microphone picks up. Reply with exactly one word:\n"
+    "change: it corrects, adds to, answers a question about, or gives the next step, choice or go-ahead for the task "
+    "(\"the blue one\", \"make it 45 minutes\", \"can you invite Sam too?\", \"go ahead and send it\", or, in a game "
+    "Freefall is playing, \"left, up\").\n"
+    "question: it asks Freefall about the task or what is on the screen, and changes nothing "
+    "(\"is that under budget?\", \"how many are left?\").\n"
+    "stop: it tells Freefall to end the task (\"okay, that's enough\", \"leave it there\").\n"
+    "no: anything else: people talking to each other or on a call, plans and remarks about their own work "
+    "(\"let's look at the numbers later\", \"we should call her\"), thinking or reading aloud, TV, music. "
+    "Words like \"we\", \"let's\" or \"I just noticed\" about something that is not the task mean no.\n"
+    "When unsure, answer no."
+)
+ROUTES = ("change", "question", "stop", "no")
+
+
 @dataclass
 class Verdict:
     addressed: bool
@@ -87,19 +104,13 @@ def rule(text: str) -> Verdict | None:
     return None
 
 
-def prompt(text: str, *, last_said: str = "", busy: bool = False, recent: list[str] | None = None,
-           task: str = "") -> str:
+def prompt(text: str, *, last_said: str = "", busy: bool = False, recent: list[str] | None = None) -> str:
     parts = []
     if recent:
         parts.append("Earlier, the microphone heard:\n" + "\n".join(f"- {r[:160]}" for r in recent[-3:]))
     if last_said:
         parts.append(f"Freefall last said: {last_said[:200]!r}")
     parts.append("Freefall is working on a task right now." if busy else "Freefall is idle.")
-    if task:
-        # A correction is not an imperative ("no, the second one"), so SYSTEM
-        # alone would turn it down.
-        parts.append(f"That task: {task[:200]!r}. Answer yes if the speaker is changing or adding to that task, "
-                     "no if they are talking to someone else or about something else.")
     parts.append(f"Just heard: {text[:400]!r}\nIs this meant for Freefall? Answer yes or no.")
     return "\n\n".join(parts)
 
@@ -108,6 +119,12 @@ def parse(reply: str) -> bool | None:
     reply = re.sub(r"<think>.*?(</think>|$)", "", reply, flags=re.S | re.I)
     m = re.search(r"\b(yes|no)\b", reply.lower())
     return None if m is None else m.group(1) == "yes"
+
+
+def parse_route(reply: str) -> str | None:
+    reply = re.sub(r"<think>.*?(</think>|$)", "", reply, flags=re.S | re.I)
+    m = re.search(r"\b(" + "|".join(ROUTES) + r")\b", reply.lower())
+    return None if m is None else m.group(1)
 
 
 class Addressee:
@@ -131,8 +148,39 @@ class Addressee:
         except Exception:
             pass
 
+    async def route(self, text: str, *, task: str, last_said: str = "",
+                    recent: list[str] | None = None) -> tuple[str, Verdict]:
+        """While a task runs, a sentence without the name: one of ROUTES. No
+        judge, an error or an unclear reply is "no"."""
+        import time
+
+        ws = [w for w in words(text) if w]
+        if self.provider is None or not ws or all(w in FILLERS for w in ws):
+            return "no", Verdict(False, "filler" if self.provider is not None else "no-model")
+        parts = [f"The task: {task[:300]!r}"]
+        if recent:
+            parts.append("Earlier, the microphone heard:\n" + "\n".join(f"- {r[:160]}" for r in recent[-3:]))
+        if last_said:
+            parts.append(f"Freefall last said: {last_said[:200]!r}")
+        parts.append(f"Just heard: {text[:400]!r}\nAnswer change, question, stop or no.")
+        t0 = time.perf_counter()
+        out = ""
+        try:
+            async with asyncio.timeout(self.timeout):
+                async for chunk in self.provider.stream(
+                        [Message("system", ROUTE_SYSTEM), Message("user", "\n\n".join(parts))], max_tokens=8):
+                    out += chunk
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            out = ""
+        kind = parse_route(out)
+        why = "model" if kind else "model-error"
+        self.stats[why] += 1
+        return kind or "no", Verdict(kind not in (None, "no"), why, (time.perf_counter() - t0) * 1000)
+
     async def judge(self, text: str, *, last_said: str = "", busy: bool = False,
-                    recent: list[str] | None = None, task: str = "") -> Verdict:
+                    recent: list[str] | None = None) -> Verdict:
         import time
 
         v = rule(text)
@@ -143,7 +191,7 @@ class Addressee:
             return v
         t0 = time.perf_counter()
         msgs = [Message("system", SYSTEM),
-                Message("user", prompt(text, last_said=last_said, busy=busy, recent=recent, task=task))]
+                Message("user", prompt(text, last_said=last_said, busy=busy, recent=recent))]
         out = ""
         try:
             async with asyncio.timeout(self.timeout):
