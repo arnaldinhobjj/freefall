@@ -242,14 +242,14 @@ struct PillContent: View {
     }
 }
 
-/// Owns the overlay windows and steps the model at 60 Hz, or 10 Hz while
-/// nothing moves.
+/// Owns the overlay windows and steps the model at 60 Hz.
 public final class OverlayController {
     public let model: BuddyModel
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
     private var wake: AnyCancellable?
+    /// Steps per second drop to 10 while nothing moves (`BuddyModel.resting`).
     static let fast = 1.0 / 60, slow = 0.1
 
     public init(model: BuddyModel = BuddyModel()) {
