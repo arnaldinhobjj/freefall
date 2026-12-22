@@ -57,7 +57,7 @@ struct SessionBar: View {
     var logo: some View {
         let notch = model.notch
         return HStack(spacing: 0) {
-            TimelineView(.periodic(from: .now, by: 1 / 30)) { ctx in
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: !isActive || Theme.Motion.reduce)) { ctx in
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 let pulse = Theme.Motion.reduce || !isActive ? 1 : 1 + 0.08 * sin(t * 2 * .pi / Theme.Buddy.breathPeriod)
                 Image(systemName: "cloud.fill")
