@@ -508,6 +508,9 @@ fn element_line(
         if !quoted(t) {
             return cx.bad("type #N needs quoted text: type #N \"text\"");
         }
+        if unterminated_quote(t) {
+            return cx.bad("unterminated quoted string");
+        }
         let s = unquote(t);
         if s.is_empty() {
             return cx.bad("type needs text");

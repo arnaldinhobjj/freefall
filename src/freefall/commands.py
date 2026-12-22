@@ -201,6 +201,12 @@ def _unterminated_quote(text: str) -> bool:
     return True
 
 
+def _lone_surrogate(text: str) -> bool:
+    """A lone surrogate cannot be sent as UTF-8 (Rust and Swift strings cannot
+    even hold one)."""
+    return any("\ud800" <= c <= "\udfff" for c in text)
+
+
 def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
     m = _PREFIX.match(s)
@@ -276,11 +282,15 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
             tail = tail[1:].strip()
         if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
             return bad('type #N needs quoted text: type #N "text"')
+        if _unterminated_quote(tail):
+            return bad("unterminated quoted string")
         text = _unquote(tail)
         if not text:
             return bad("type needs text")
         if len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
+        if _lone_surrogate(text):
+            return bad("text is not valid Unicode")
         kind = "el_type"
     if elements is None:
         return bad("no element table this turn; use coordinates")
@@ -518,9 +528,7 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
-        if any("\ud800" <= c <= "\udfff" for c in text):
-            # A lone surrogate cannot be sent as UTF-8 (Rust and Swift
-            # strings cannot even hold one).
+        if _lone_surrogate(text):
             return bad("text is not valid Unicode")
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
@@ -659,6 +667,8 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             text = _unquote(tail)
             if not text:
                 return bad("task add needs text")
+            if _lone_surrogate(text):
+                return bad("text is not valid Unicode")
             return Command("task", {"op": "add", "text": text}, raw, index)
         if sub in {"activate", "done"}:
             tid = tail.strip().strip('"')

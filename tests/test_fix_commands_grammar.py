@@ -62,3 +62,10 @@ def test_press_with_extra_words_is_rejected_not_half_done(line):
 
 def test_a_sentence_about_a_key_does_not_press_it():
     assert parse_line("Press Enter to submit the form") is None
+
+
+def test_cut_off_or_broken_element_text_is_rejected():
+    assert isinstance(parse_line('type #3 "say \\"', elements=ELEMENTS), Rejected)
+    assert isinstance(parse_line(f'type #3 "{LONE}"', elements=ELEMENTS), Rejected)
+    assert isinstance(parse_line(f'task add "{LONE}"'), Rejected)
+    assert parse_line('type #3 "say \\"hi\\""', elements=ELEMENTS).args["text"] == 'say "hi"'
