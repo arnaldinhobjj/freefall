@@ -122,7 +122,10 @@ struct SettingsView: View {
             }
             .disabled(state.permissions == .fullAccess)
             Stepper(value: $state.countdown, in: 1...10) {
-                HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
+                    Text("With Full access: the pause before Freefall sends a message or deletes something it made, so you can stop it. Takes effect the next time the brain starts.").font(T.callout).foregroundStyle(P.ink2)
+                }
             }
             Toggle(isOn: $state.driveConsent) {
                 VStack(alignment: .leading, spacing: 2) {

@@ -123,6 +123,8 @@ final class AppState: ObservableObject {
     /// Default: read each request back and wait for a yes. Full access:
     /// announce it and act without asking. Sent in session.create.
     @Published var permissions: PermissionMode { didSet { defaults.set(permissions.rawValue, forKey: "permissions"); captureChanged(oldValue != permissions) } }
+    /// Seconds between "Sending in 3 seconds" and the send, when Freefall does
+    /// not ask first (BrainLaunch.reviewPause, read when the brain starts).
     @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "buddyFollowsCursor"); overlay.model.followPointer = followCursor } }
