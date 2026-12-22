@@ -49,6 +49,8 @@ TALK_VERBS = {"say", "note", "task"}  # a turn of only these does nothing on scr
 MAX_FAILED_TURNS = 4
 # Turns in a row without a single action (waits, notes, prose): stuck too.
 MAX_IDLE_TURNS = 6
+# Turns in a row refused for typing or sending the previous turn's lines again.
+MAX_REPLAYS = 2
 # The same turn again is fine while the screen changes (next, next...), this
 # many times, and never when it types, sends or submits.
 MAX_SAME_TURNS = 10
@@ -300,6 +302,9 @@ class Brain:
         self._idle_turns = 0
         self._same_turns = 1  # the last turn ran this many times in a row
         self._turn_commits = False  # this turn typed, sent or submitted something
+        self._last_turn: list[str] = []  # what the turn before did, when all of it worked
+        self._replayed = False  # this turn began to type or send that again: the rest is refused
+        self._replays = 0  # turns in a row that did
         self._step_failed = False  # any line failed this turn, acting or not
         self._failed_turns = 0  # turns in a row with a failed line
         self._line_failures: dict[tuple[str, str], int] = {}  # (line, error) -> times this task
@@ -349,7 +354,8 @@ class Brain:
         verb = "asked" if question else "added"
         self.task = f"{self.task}\nWhile you were working the user {verb}: {text.strip()}"
         self.feedback.append(steer.note(text, question))
-        self._turn_acts = []  # the next batch answers the user, it is not a repeat
+        self._turn_acts, self._last_turn = [], []  # the next batch answers the user, it is not a repeat
+        self._replayed = False
         self._extra_turns += 1
         self._failed_turns = self._idle_turns = 0
         self._history = []
@@ -568,7 +574,20 @@ class Brain:
             context = self.gate_context()
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
         verdict: Verdict
-        if repeat := self._repeat_check(cmd):
+        if self._replay_check(cmd):
+            # Mac bench: the page had not shown yet, so the planner typed the
+            # address again. A second send would go out the same way.
+            assessment.cancel()
+            verdict = Verdict("deny", "the turn before already did this")
+            timing.extra["recoverable"] = True
+            self._step_failed = True
+            if not self._replayed:
+                self._replayed = True
+                self.feedback.append(
+                    f"{cmd.as_written} was refused, with the rest of that turn: your turn before did exactly this and it "
+                    "worked. The screen may still be loading: wait a moment and look, then do the next step, not this one.")
+                self._log("replay_blocked", raw=cmd.raw)
+        elif repeat := self._repeat_check(cmd):
             # Refused before the gate, so the user is never asked about it.
             assessment.cancel()
             verdict = Verdict("deny", repeat)
@@ -742,6 +761,18 @@ class Brain:
             if now >= end:
                 return "timed out"
             await asyncio.sleep(WAIT_POLL_S)
+
+    def _replay_check(self, cmd: Command) -> bool:
+        """`cmd` would type, send or submit what the turn before did, after
+        the same steps; then so is everything after it in this turn. A lone
+        Return may be another dialog's."""
+        if cmd.verb not in MUTATING:
+            return False
+        if self._replayed:
+            return True
+        n = len(self._turn_acts)
+        return (commits(cmd) and (n > 0 or cmd.verb != "press")
+                and self._last_turn[:n + 1] == self._turn_acts + [cmd.as_written])
 
     def _repeat_check(self, cmd: Command) -> str:
         """The deny reason when `cmd` would be the same click once too often
@@ -1424,7 +1455,8 @@ class Brain:
             self._turn_open = None
             previous_acts, self._turn_acts = self._turn_acts, []
             previous_failed, self._turn_failed = self._turn_failed, False
-            self._step_failed = self._turn_commits = False
+            self._step_failed = self._turn_commits = self._replayed = False
+            self._last_turn = [] if previous_failed else previous_acts
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None and hold is not None and threshold is not None:
                 try:
@@ -1454,7 +1486,13 @@ class Brain:
             if self._runaway is None and self._failed_turns >= MAX_FAILED_TURNS:
                 self._runaway = f"A step failed in {self._failed_turns} turns in a row"
                 self._log("runaway", failed_turns=self._failed_turns)
-            same = bool(previous_acts) and self._turn_acts == previous_acts
+            self._replays = self._replays + 1 if self._replayed else 0
+            if self._replayed:
+                self._turn_acts = previous_acts  # still what the next turn must not do again
+                if self._runaway is None and self._replays > MAX_REPLAYS:
+                    self._runaway = "It was repeating the same actions as the turn before"
+                    self._log("runaway", repeated=len(previous_acts))
+            same = bool(previous_acts) and self._turn_acts == previous_acts and not self._replayed
             self._same_turns = self._same_turns + 1 if same else 1
             going = moved and not self._turn_commits and self._same_turns <= MAX_SAME_TURNS  # reading on down a page
             if same and going:
@@ -1467,7 +1505,8 @@ class Brain:
                 self._runaway = "It was repeating the same actions as the turn before"
                 self._log("runaway", repeated=len(previous_acts))
             self._idle_turns = 0 if self._turn_acts or self.cfg.guide else self._idle_turns + 1
-            self._history = [self._turn_acts] if same and going else (self._history + [self._turn_acts])[-12:]
+            if not self._replayed:
+                self._history = [self._turn_acts] if same and going else (self._history + [self._turn_acts])[-12:]
             moved = False
             if self._runaway is None and (self._idle_turns >= MAX_IDLE_TURNS or alternating(self._history)):
                 self._runaway = (f"It took {self._idle_turns} turns without doing anything" if self._idle_turns >= MAX_IDLE_TURNS

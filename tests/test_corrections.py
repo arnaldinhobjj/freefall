@@ -2,12 +2,15 @@
 "Freefall"; talk in the room does not."""
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from freefall.config import Config
 from freefall.live.addressee import Addressee, rule
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
+from freefall.server.session import Session
 
 from test_live_local import SaysProvider
 from test_server import ack, client
@@ -65,9 +68,27 @@ def test_the_judge_can_end_the_task():
         s.addressee = Addressee(SaysProvider("stop"))
         assert (await s.hear("alright, let us leave it right there for today"))["heard"] == "stop"
         s.stop.assert_awaited_once()
+        lines = [c.kwargs["text"] for c in s.emit.await_args_list if c.args[0] == "say"]
+        assert lines and "stop" not in " ".join(lines).lower()  # shown, and never heard back as a stop
         s.job.cancel()
 
     asyncio.run(run())
+
+
+def test_a_follow_up_is_judged_with_the_task_that_just_ended():
+    from freefall.live.addressee import prompt
+    from freefall.server.session import JUST_DID_S
+
+    s = Session(Config(provider="fake:scripted", decider="local", grounder="", live_provider="local"))
+    now = [100.0]
+    s.clock = SimpleNamespace(now=lambda: now[0])
+    assert s.just_did() is None
+    s.remember_turn("plan the offsite", "Three hotels, 4,200 in total")
+    now[0] += JUST_DID_S - 1
+    text = prompt("is it under budget?", just_did=s.just_did())
+    assert "plan the offsite" in text and "4,200" in text
+    now[0] += 2
+    assert s.just_did() is None
 
 
 def test_fillers_cost_no_model_call():

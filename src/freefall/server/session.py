@@ -57,6 +57,7 @@ def _trace(line: str) -> None:
 MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 CONVERSATION = 4  # earlier requests and outcomes a new request sees (all modes)
+JUST_DID_S = 60.0  # a follow-up this soon after a task is likely about it
 CONVERSATION_S = 300.0  # ... when they are this recent: older talk is a new conversation
 # Connections stay open for providers._http.KEEPALIVE_S; warming more often
 # than this only re-sends a HEAD on a connection that is already open.
@@ -1251,6 +1252,11 @@ class Session:
         now = self.clock.now()
         return [(q, a) for t, q, a in self.conversation[-CONVERSATION:] if now - t <= CONVERSATION_S]
 
+    def just_did(self):
+        """(request, result) of the task that ended moments ago, or None."""
+        t, request, outcome = self.conversation[-1] if self.conversation else (0.0, "", "")
+        return (request, outcome) if request and self.clock.now() - t <= JUST_DID_S else None
+
     # "yes", "go ahead", "do it": says nothing itself about what will happen.
     AGREES = re.compile(r"^(?:yes|yeah|yep|sure|ok|okay|go ahead|do it|please do|go on|that one|confirm)\b", re.I)
 
@@ -2220,7 +2226,8 @@ class Session:
         else:
             self.judging += 1
             try:
-                verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent)
+                verdict = await self.judge().judge(text, last_said=last_said, busy=busy, recent=recent,
+                                                     just_did=None if busy else self.just_did())
             finally:
                 self.judging -= 1
         live_log.info("live heard a sentence: addressed=%s why=%s judge_ms=%.0f",
@@ -2310,6 +2317,8 @@ class Session:
             self.withdraw()
             await self.hush()
             await self.stop()
+            # A judged sentence, not a plain "stop": show that it was taken as one.
+            await self.emit("say", text="Okay, leaving it there.")
             return {"ok": True, "heard": "stop"}
         if kind == "no" or not await self.steer_job(text, always=True, question=kind == "question"):
             live_log.info("live heard a sentence: addressed=no why=busy judge=%s", verdict.why)
