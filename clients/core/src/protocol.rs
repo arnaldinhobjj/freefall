@@ -23,6 +23,7 @@ pub mod ev {
     pub const FRAME_META: &str = "media.frame.meta";
     pub const LIVE_START: &str = "live.start";
     pub const LIVE_STOP: &str = "live.stop";
+    pub const LIVE_MUTE: &str = "live.mute";
     pub const AX_RESULT: &str = "ax.result";
     pub const AX_ELEMENTS: &str = "ax.elements";
     // brain -> client
@@ -44,7 +45,7 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 15] = [
+pub const CLIENT_TO_BRAIN: [&str; 16] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -58,6 +59,7 @@ pub const CLIENT_TO_BRAIN: [&str; 15] = [
     ev::FRAME_META,
     ev::LIVE_START,
     ev::LIVE_STOP,
+    ev::LIVE_MUTE,
     ev::AX_RESULT,
     ev::AX_ELEMENTS,
 ];

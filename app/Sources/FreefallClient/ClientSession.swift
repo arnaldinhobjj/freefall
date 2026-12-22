@@ -26,6 +26,8 @@ public struct SessionConfig {
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
     public var flyBeforeActing = true
+    /// Wait for the screen to settle after every step (Settings > General > Careful).
+    public var careful = false
     /// Stop a running command when the user touches the mouse or keyboard.
     /// nil = by mode: on for drive and dry-run, off for background (the user
     /// keeps working while Freefall acts inside another app; Esc twice still
@@ -38,7 +40,8 @@ public struct SessionConfig {
     /// Applies in Drive and Dry-run; Background keeps Standard.
     public var pointerTolerance: PointerTolerance = .standard
     public var takeoverTolerance: PointerTolerance { pointerTolerance.effective(for: mode) }
-    /// Live mode: play the agent's voice (brain -> client PCM). Off for freefall-client.
+    /// Live mode: play the agent's voice (brain -> client PCM). Off in the app:
+    /// Freefall never speaks while Live listens. Only `freefall-client --speak` turns it on.
     public var speakLive = false
     /// Spoken `say` lines (Settings > Voice). nil = silent (freefall-client default).
     public var speech: SpeechSettings?
@@ -99,7 +102,10 @@ public final class ClientSession {
     /// Marks wait to be cleared instead of fading (`notes_stay` in the brain's config).
     var notesStay = false
     public private(set) var busy = false
-    public private(set) var stopped = false
+    public private(set) var stopped = false {
+        didSet { if stopped { stoppedAt = clock.now() } }
+    }
+    private var stoppedAt = 0.0
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
     var history: FrameHistory
@@ -119,12 +125,24 @@ public final class ClientSession {
     }
 
     var queue: [WireCommand] = []
+    /// See SessionConfig.careful; may change while the session runs.
+    public var careful: Bool
+    /// When the last command that acted on an app was done (session clock).
+    var actedAt: Double?
     var inFlight: WireCommand?
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
+    /// The microphone is muted while Live stays on (`muteLive`).
+    public private(set) var micMuted = false
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
+    /// The display capture moved to; nil until it follows the user to another one.
+    var captureDisplay: CGDirectDisplayID?
+    var follow = DisplayFollow()
+    /// The task the brain runs now, and its last label (both from its events).
+    var runningTask: String?
+    var brainState: BuddyState = .idle
     var stateTimer: Timer?
     /// Fades marks whose window scrolled, moved or went behind another.
     var markWatch = MarkWatch()
@@ -137,6 +155,7 @@ public final class ClientSession {
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
         self.overlay = overlay
+        careful = config.careful
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
@@ -256,6 +275,7 @@ public final class ClientSession {
         events.log("connected to brain, mode \(config.mode.rawValue)")
         if config.captureEnabled { startCapture() }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.followDisplay()
             self?.checkMarks()
             self?.publishState()
         }
@@ -400,9 +420,47 @@ public final class ClientSession {
         var o = config.capture
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
-        // Screen mode: the display the user is working on (the pointer's).
-        if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
+        // Screen mode: the display the user is working on (followDisplay's
+        // choice while that display is there, else the pointer's).
+        if o.mode == .screen {
+            if let id = captureDisplay, Displays.all().contains(where: { $0.id == id }) {
+                o.displayID = id
+            } else if let d = Displays.containing(Displays.pointer) {
+                o.displayID = d.id
+            }
+        }
         return o
+    }
+
+    /// Nothing runs or is about to: capture may move to another display.
+    var canMoveCapture: Bool {
+        !busy && inFlight == nil && queue.isEmpty && executor.held.isEmpty && runningTask == nil
+            && ![BuddyState.thinking, .working, .waiting].contains(brainState)
+    }
+
+    /// Move capture to the display the user settled on (DisplayFollow). Every
+    /// frame keeps its own mapping (`frames`), so a line written against a
+    /// frame of the old display still lands there, or is refused as stale.
+    func followDisplay() {
+        // A frame from the current display has arrived: capture is up, and it
+        // has caught up with the last move.
+        guard config.captureMode == .screen, capturing, let c = capturer, let shown = latest?.display.id,
+              shown == c.options.displayID else { return }
+        let displays = Displays.all()
+        guard displays.count > 1 else { return }
+        func display(_ p: CGPoint) -> UInt32? { displays.first { $0.contains(p.x, p.y) }?.id }
+        let front = Apps.frontmost.flatMap { app -> UInt32? in
+            guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  let w = ScreenCapturer.windowBounds(pid: app.processIdentifier).first(where: { $0.w >= 100 && $0.h >= 100 })
+            else { return nil }
+            return display(CGPoint(x: w.x + w.w / 2, y: w.y + w.h / 2))
+        }
+        let pointer = OwnWindows.hasTheUser() ? nil : display(Displays.pointer)
+        guard let next = follow.next(current: shown, pointer: pointer, front: front, idle: canMoveCapture, now: clock.now()) else { return }
+        events.log("capture: moving to display \(next)")
+        captureDisplay = next
+        c.stop()
+        startCapture()
     }
 
     // MARK: - Outgoing
@@ -418,8 +476,22 @@ public final class ClientSession {
         tap?.resetKillSwitch()
     }
 
+    /// Cloud Live has no `addressed` event: the model acts on what it hears. So
+    /// after the Stop button, speech that began after it lifts the stop. The
+    /// words still arriving from before it do not.
+    static func liftsStop(stoppedFor: Double, speechStarted: Bool) -> Bool {
+        speechStarted || stoppedFor > 2
+    }
+
+    func cloudLiveHeard(speechStarted: Bool) {
+        guard stopped, let provider = live?.provider, !LiveProviders.isLocal(provider),
+              Self.liftsStop(stoppedFor: clock.now() - stoppedAt, speechStarted: speechStarted) else { return }
+        resumeInput()
+    }
+
     public func sendText(_ text: String) {
         resumeInput()
+        overlay?.model.dismissQuestion()
         send(EventType.inputTextAppend, ["text": text])
     }
 
@@ -435,6 +507,7 @@ public final class ClientSession {
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
         guard sessionID != nil else { return }
+        overlay?.model.dismissQuestion()  // what was just said answers it
         let p = Displays.pointer
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
     }
@@ -443,10 +516,18 @@ public final class ClientSession {
 
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
-    public func startLive(provider: String? = nil) {
+    public func startLive(provider: String? = nil, muted: Bool = false) {
         stopped = false
         tap?.resetKillSwitch()
+        if muted { muteLive(true) }
         send(EventType.liveStart, LiveStart(provider: provider))
+    }
+
+    /// Mute or unmute the microphone; Live stays on. The brain drops the
+    /// sentence being spoken, and takes audio sent while muted as push to talk.
+    public func muteLive(_ muted: Bool) {
+        micMuted = muted
+        send(EventType.liveMute, LiveMute(muted: muted))
     }
 
     public func stopLive() {
@@ -612,7 +693,10 @@ public final class ClientSession {
                 reviewing = BuddyState.isReview(l.label)
                 if l.label == "Listening" { tookOverAt = nil }  // nothing runs any more
                 if l.label == "Paused" || l.label == "Listening" { halt(nack: nil) }
-                overlay?.model.setLabel(l.label, detail: l.detail)
+                brainState = BuddyState(label: l.label)
+                // Muted, the companion rests instead of saying "Listening".
+                if micMuted && l.label == "Listening" { overlay?.model.set(state: .idle) }
+                else { overlay?.model.setLabel(l.label, detail: l.detail) }
                 events.label(l)
             }
         case EventType.commands:
@@ -635,7 +719,11 @@ public final class ClientSession {
             if let t = try? env.payload(TaskUpdated.self) {
                 // The brain sends its whole list again, old finished tasks
                 // included: only the one that was running is news.
-                if t.state == "active" { activeTask = t.task_id }
+                if t.state == "active" {
+                    if t.task_id != runningTask { overlay?.model.dismissQuestion() }  // a new request
+                    runningTask = t.task_id
+                    activeTask = t.task_id
+                } else if t.task_id == runningTask { runningTask = nil }
                 if t.state == "done", t.task_id == activeTask {
                     activeTask = nil
                     if overlay?.model.state != .error { overlay?.model.setUnlessAsking(.done) }
@@ -648,13 +736,14 @@ public final class ClientSession {
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
-                overlay?.model.set(state: l.on ? .listening : .idle)
+                overlay?.model.set(state: l.on && !micMuted ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user", !t.text.isEmpty { cloudLiveHeard(speechStarted: false) }
+                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text, typed: false) }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
@@ -665,8 +754,12 @@ public final class ClientSession {
                 }
                 // A new hands-free request: frames and commands flow again
                 // after a stop, as they do when the user presses to talk.
-                if a.addressed == true { resumeInput() }
-                if a.who == "user", a.active, !busy { overlay?.model.setUnlessAsking(.listening) }
+                if a.addressed == true {
+                    resumeInput()
+                    overlay?.model.dismissQuestion()
+                }
+                if a.who == "user", a.active { cloudLiveHeard(speechStarted: true) }
+                if a.who == "user", a.active, !busy, !micMuted { overlay?.model.setUnlessAsking(.listening) }
                 events.liveActivity(a)
             }
         case EventType.agentNotice:
@@ -685,10 +778,9 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
-            // A read-back is spoken first and answered by voice: give it time.
-            let cap = r.isReadBack ? 30.0 : 10.0
             let summary = r.isReadBack ? "Go ahead: \(r.summary)?" : r.summary
-            o.model.requestConfirm(id: r.confirm_id, summary: summary, countdown: min(r.countdown_s, cap))
+            // The brain's own countdown: it waits exactly this long for the answer.
+            o.model.requestConfirm(id: r.confirm_id, summary: summary, countdown: r.countdown_s)
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
@@ -800,7 +892,8 @@ public final class ClientSession {
     /// A `say` line: the bubble always; the voice only without Live. While
     /// Live listens, the microphone would hear Freefall's own voice and take
     /// it for a new request (the same action ran several times), so it shows
-    /// what it would say and stays quiet. A cloud Live model has its own voice.
+    /// what it would say and stays quiet. A cloud Live model's words arrive as
+    /// a transcript and show the same way.
     func say(_ text: String) {
         overlay?.model.say(text)
         if live == nil, !stopped { speaker?.speak(text) }
@@ -891,6 +984,15 @@ public final class ClientSession {
                 return
             }
             tookOverAt = nil
+        }
+        if careful {
+            let changed = history.entries.last { $0.changedRect?.isEmpty != true }?.ts
+            let wait = StepPace.wait(now: clock.now(), acted: actedAt, changed: changed)
+            if wait > 0 {
+                busy = true  // a step is pending: a takeover or Stop drops it from the queue
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.pump() }
+                return
+            }
         }
         let cmd = queue.removeFirst()
         inFlight = cmd
@@ -1010,6 +1112,7 @@ public final class ClientSession {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
         inFlight = nil
         busy = !queue.isEmpty
+        if out.ok, !["noop", "overlay", "dry-run", "ax-read"].contains(out.via) { actedAt = clock.now() }
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so
@@ -1054,6 +1157,7 @@ public final class ClientSession {
     }
 
     public func userStop() {
+        overlay?.model.dismissQuestion()
         stopped = true
         halt(nack: .escape)
     }

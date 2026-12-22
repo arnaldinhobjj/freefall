@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -25,6 +26,16 @@ public enum OwnWindows {
         lock.lock()
         defer { lock.unlock() }
         takingClicks = rects
+    }
+
+    /// The user is typing into Freefall or pointing at one of its windows (the
+    /// bar in the notch), so the pointer does not say which display they work
+    /// on. Main thread only.
+    static func hasTheUser() -> Bool {
+        guard let app = NSApp else { return false }
+        if app.keyWindow != nil { return true }
+        let p = NSEvent.mouseLocation
+        return app.windows.contains { $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(p) }
     }
 
     public static func snapshot() -> (clickThrough: Set<Int>, takingClicks: [CGRect]) {

@@ -87,6 +87,16 @@ public enum BrainLaunch {
         return env
     }
 
+    /// The brain's `review_pause_s`: how long it waits before a send or a
+    /// delete that it does not ask about, so the user can stop it.
+    public static let reviewPauseEnv = "FREEFALL_REVIEW_PAUSE_S"
+
+    /// Its value for Settings > Safety > Countdown. Nil until the user picks
+    /// one, so the brain's own config still counts. Never 0: that is no pause.
+    public static func reviewPause(countdown: Int?) -> String? {
+        countdown.map { String(min(max($0, 1), 10)) }
+    }
+
     // MARK: - Brain token
 
     /// The brain reads its client token from this variable (and drops it).

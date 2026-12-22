@@ -291,6 +291,7 @@ class Session:
         self.warmed_at = None  # brain clock of the last warm-up
         self.stt_stream = None  # realtime transcription of the current push to talk
         self.talking = False  # push to talk: audio is arriving
+        self.mic_muted = False  # live.mute: Live hears nothing; audio that still comes is push to talk
         self.partial_watch = None  # task transcribing the audio so far (start_on_partial)
         self.early_brain = None  # the brain started from a partial transcript
         self.early_text = ""  # the partial transcript it started from
@@ -504,7 +505,7 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError('invalid timestamp')
         payload = msg[HEADER.size :]
-        if kind == 2 and self.live is not None:
+        if kind == 2 and self.live is not None and not self.mic_muted:
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)
@@ -682,6 +683,8 @@ class Session:
             live_log.info("live partial: not started (%s)", why)
             return {"ok": True, "heard": "partial", "started": False, "why": why}
 
+        if self.mic_muted:
+            return skip("muted")
         if not text or not self.live_early_start_allowed():
             return skip("off")
         self.drop_stale_early()
@@ -962,6 +965,10 @@ class Session:
                 await self.live_start(d.get("provider"))
             case "live.stop":
                 await self.live_stop()
+            case "live.mute":
+                if type(d["muted"]) is not bool:
+                    raise ValueError("invalid mute")
+                await self.live_mute(d["muted"])
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
@@ -1651,6 +1658,16 @@ class Session:
         if not (self.job and not self.job.done()):
             await self.label("Listening")  # the app drops its queued commands on this label
 
+    async def live_mute(self, muted):
+        """The mute button: Live stays on and hears nothing. What was being
+        said is dropped, so half a request never runs and is never joined to
+        the first words after unmuting."""
+        self.mic_muted = muted
+        if muted and self.live is not None:
+            self.finals_heard += 1  # a partial still being judged is stale
+            self.early_brain = None  # a task it already started gets no final transcript
+            await self.live.mute()
+
     async def live_stop(self, notify=True, *, disconnected=False):
         agent, self.live = self.live, None
         watch, self.live_watch = getattr(self, "live_watch", []), []
@@ -1795,6 +1812,8 @@ class Session:
                 await asyncio.sleep(min(5.0, every))
             if self.live is None:
                 return
+            if self.mic_muted:
+                continue
             mins = max(1, round((self.clock.now() - began) / 60))
             span = f"{mins} minute{'s' if mins != 1 else ''}" if mins < 120 else f"{mins // 60} hours"
             live_log.info("live: reminder after %d min", mins)

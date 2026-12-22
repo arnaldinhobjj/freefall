@@ -204,6 +204,7 @@ class LiveAgent:
         self.video = video if video in VIDEO_MODES else "continuous"
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
+        self.cut_off = False  # muted mid-sentence: a cloud model may still act on the half it heard
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
@@ -264,6 +265,16 @@ class LiveAgent:
             if self.audio_dropped % 50 == 1:
                 live_log.warning("live dropped microphone audio: the audio queue is full (%d chunks)", self.audio_dropped)
 
+    async def mute(self) -> None:
+        """The user muted the microphone: a sentence cut off by it never runs."""
+        while not self.audio_q.empty():
+            self.audio_q.get_nowait()
+        self.cut_off = self.s.clock.now() - self.last_voice_t < self.s.cfg.live_silence_ms / 1000
+        try:
+            await self.backend.drop_audio()
+        except Exception as exc:
+            self.metrics.errors.append(f"mute: {exc}"[:200])
+
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
         while True:
@@ -273,6 +284,7 @@ class LiveAgent:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
+                self.cut_off = False
             # A dropped socket (the backend reconnects by itself, or its event
             # stream ends and closes Live) must not end this loop: the mic
             # would stay deaf for the rest of the session. Try the same chunk
@@ -437,6 +449,7 @@ class LiveAgent:
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
+            self.cut_off = False
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
@@ -446,6 +459,11 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
+        # Local Live's hear and hear_partial only carry sentences that ended
+        # before the mute (LocalLiveBackend.drop_audio, Session.hear_partial).
+        if self.cut_off and ev.name not in ("hear", "hear_partial"):
+            await self._reply(ev, {"ok": False, "error": "the user muted the microphone mid-sentence: ignore it"})
+            return
         handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say,
                    "task": self.tool_task, "hear": self.tool_hear, "hear_partial": self.tool_hear_partial}.get(ev.name)
         try:
