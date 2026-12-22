@@ -165,6 +165,13 @@ async def _sse_data(resp: httpx.Response, lines: AsyncIterator[str]) -> AsyncIte
     yield None
 
 
+def unsendable() -> ProviderError:
+    """For httpx.LocalProtocolError: it refused our own request, in practice a
+    key no header can carry. Its message quotes the whole header, key included: leave it out."""
+    return ProviderError("the request could not be sent: the API key holds a line break or another character "
+                         "that is not allowed in it")
+
+
 async def sse_json(
     url: str,
     *,
@@ -177,7 +184,10 @@ async def sse_json(
     """POST `payload` and yield each SSE `data:` JSON object as it arrives.
     `last`: the `type` of the vendor's final event, when it sends no `[DONE]`."""
     c = client(base_url or _origin(url))
-    resp = await c.send(c.build_request("POST", url, headers=headers, json=payload), stream=True)
+    try:
+        resp = await c.send(c.build_request("POST", url, headers=headers, json=payload), stream=True)
+    except httpx.LocalProtocolError:
+        raise unsendable() from None
     lines = sse_lines(resp)
     ended = False  # `_drain` closes the response
     try:
@@ -224,7 +234,10 @@ async def post_json(
     url: str, *, headers: dict[str, str], payload: dict[str, Any], base_url: str = "", timeout: float | None = None
 ) -> dict[str, Any]:
     c = client(base_url or _origin(url))
-    resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
+    try:
+        resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
+    except httpx.LocalProtocolError:
+        raise unsendable() from None
     if resp.status_code >= 400:
         raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}")
     return resp.json()

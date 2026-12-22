@@ -81,8 +81,11 @@ def _secret_env_names() -> set[str]:
 
 
 def configured_secrets() -> list[str]:
-    """Values of every key env var that is set, longest first."""
-    values = {os.environ.get(n, "") for n in _secret_env_names()}
+    """Values of every key env var that is set, longest first. White space
+    around a key is dropped, and one inside it also counts as `repr` and JSON
+    write it (httpx quotes a header it refuses: `b'Bearer key\\n'`)."""
+    values = {os.environ.get(n, "").strip() for n in _secret_env_names()}
+    values |= {repr(v)[1:-1] for v in values}
     return sorted((v for v in values if len(v) >= _MIN_SECRET_LEN), key=len, reverse=True)
 
 

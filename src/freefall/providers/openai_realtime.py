@@ -36,7 +36,7 @@ class OpenAIRealtime:
     ):
         """Supply a finite async iterable of PCM chunks via audio to stream an utterance."""
         self.timing = StreamTiming()
-        key = self.api_key or os.environ.get("OPENAI_API_KEY")
+        key = self.api_key or os.environ.get("OPENAI_API_KEY", "").strip()
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
         url = (

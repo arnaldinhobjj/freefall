@@ -1,6 +1,5 @@
 """After `data: [DONE]` the connection is kept for the next request."""
 import asyncio
-import json
 import time
 
 import pytest
