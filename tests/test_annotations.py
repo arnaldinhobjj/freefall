@@ -1,5 +1,6 @@
 """Callouts, element ink and the Guide coaching flow."""
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -9,9 +10,11 @@ from freefall.brain.prompt import build_context, system_prompt
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.commands import GUIDE_VERBS, MUTATING, NORM1000, Command, LineParser, Rejected, parse_line
+from freefall.config import Config
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
-from freefall.server.dispatch import CALLOUT_TTL_MS, WireSink
+from freefall.server.dispatch import CALLOUT_STAY_MS, CALLOUT_TTL_MS, WireSink, callout_ttl_ms
+from freefall.server.session import Session
 from freefall.types import Frame
 
 from test_guide import Recorder
@@ -89,7 +92,7 @@ def test_wire_sink_draws_callout_without_a_client_command():
     res = asyncio.run(sink.execute(cmd, None))
     assert res.error is None
     kind, data = sent[0]
-    assert kind == "ink.draw" and data["shape"] == "callout" and data["ttl_ms"] == CALLOUT_TTL_MS
+    assert kind == "ink.draw" and data["shape"] == "callout" and data["ttl_ms"] == CALLOUT_STAY_MS
     assert data["params"]["text"] == "Open Settings" and data["params"]["size"] == "small"
     assert data["params"]["side"] == "left" and data["color"] == "#22a06b"
 
@@ -197,3 +200,52 @@ def test_stale_callout_is_not_drawn(monkeypatch):
     cmd = parse_line('callout 10 20 "Open Settings"', width=W, height=H)
     res = asyncio.run(sink.execute(cmd, Frame(frame()[13:], W, H, 0.0)))
     assert res.error == "stale_target" and sent == []
+
+
+def test_callout_stays_until_cleared_unless_turned_off():
+    class Cfg:
+        notes_stay = True
+
+    assert callout_ttl_ms(Cfg()) == CALLOUT_STAY_MS >= 3_600_000
+    assert callout_ttl_ms(None) == CALLOUT_STAY_MS  # the default
+    Cfg.notes_stay = False
+    assert callout_ttl_ms(Cfg()) == CALLOUT_TTL_MS
+    assert Config().notes_stay is True
+
+
+@pytest.mark.parametrize("mode,stay,cleared", [("guide", True, 1), ("guide", False, 0), ("background", True, 0)])
+def test_a_new_guide_question_clears_the_last_marks(mode, stay, cleared):
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder="", notes_stay=stay))
+        s.mode = mode
+        s.emit = AsyncMock()
+
+        class Broken:  # the clear comes before the planner is asked anything
+            cfg = None
+
+            def __getattr__(self, name):
+                raise RuntimeError("planner reached")
+
+        t = s.tasks.add("where is the search box", activate=True)
+        try:
+            await s.plan(Broken(), t)
+        except RuntimeError:
+            pass
+        return [c for c in s.emit.await_args_list if c.args[0] == "ink.draw"]
+
+    sent = asyncio.run(run())
+    assert len(sent) == cleared
+    if cleared:
+        assert sent[0].kwargs == {"shape": "clear", "params": {}}
+
+
+@pytest.mark.parametrize("stay", [True, False])
+def test_the_app_is_told_whether_notes_stay(stay):
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder="", notes_stay=stay))
+        s.emit = AsyncMock()
+        await s.create({})
+        return s.emit.await_args_list
+
+    created = [c for c in asyncio.run(run()) if c.args[0] == "session.created"]
+    assert created and created[0].kwargs["notes_stay"] is stay

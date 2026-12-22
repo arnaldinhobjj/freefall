@@ -1,0 +1,209 @@
+import ApplicationServices
+import Foundation
+import Testing
+@testable import FreefallClient
+@testable import FreefallCore
+
+/// Regression tests for the December 2026 bug hunt in the Mac app.
+@Suite struct ExecutorBugfixTests {
+    let mapping = Mapping(shotW: 1000, shotH: 1000, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1))
+
+    @Test func driveKeysNeedTheTargetInFront() {
+        let poster = RecordingPoster()
+        let ex = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
+        var front = false
+        ex.targetIsFront = { front }
+        ex.frontmostWait = 0.05
+        for c in [Command.type(text: "secret"), .press(keys: ["return"])] {
+            let out = ex.execute(c, mapping: mapping)
+            #expect(!out.ok && out.error?.hasPrefix("off_target_window: ") == true)
+        }
+        #expect(poster.log.isEmpty && ex.held.isEmpty)
+        front = true
+        #expect(ex.execute(.press(keys: ["return"]), mapping: mapping).ok)
+        // It comes forward a moment after a click in it.
+        var asked = 0
+        ex.targetIsFront = { asked += 1; return asked > 2 }
+        ex.frontmostWait = 1
+        #expect(ex.execute(.type(text: "hi"), mapping: mapping).ok)
+        ex.targetIsFront = { front }
+        // The whole screen is shared: any app may take the keys.
+        front = false
+        ex.restrictClicksToTarget = false
+        #expect(ex.execute(.press(keys: ["return"]), mapping: mapping).ok)
+    }
+
+    @Test func aStopEndsTheRunningCommand() throws {
+        final class StopsAtThird: EventPoster {
+            var log: [OSEvent] = []
+            var onThird: () -> Void = {}
+            func post(_ e: OSEvent, to target: PostTarget) throws {
+                log.append(e)
+                if log.count == 3 { onThird() }
+            }
+        }
+        let poster = StopsAtThird()
+        let ex = Executor(mode: .drive, poster: poster)
+        poster.onThird = { ex.stopRunning() }
+        let since = ex.stops
+        let out = try #require(ex.run(since: since) { ex.execute(.drag(x1: 10, y1: 10, x2: 500, y2: 500), mapping: mapping) })
+        #expect(!out.ok && poster.log.count == 3)
+        #expect(ex.held.names == ["mouse_left"])  // the stop releases it
+        #expect(ex.releaseAll() == ["mouse_left"] && poster.log.last?.kind == .mouseUp && ex.held.isEmpty)
+        // Queued before the stop: never starts. Queued after it: runs.
+        #expect(ex.run(since: since) { true } == nil)
+        #expect(ex.run(since: ex.stops) { true } == true)
+    }
+
+    @Test func aPressThatTimesOutWasStillIssued() {
+        #expect(AXNode.issued(.success) && AXNode.issued(.cannotComplete))
+        #expect(!AXNode.issued(.actionUnsupported) && !AXNode.issued(.invalidUIElement))
+    }
+
+    @Test func clicksAndFocusKeysForgetTheClickedField() {
+        #expect(Executor.movesFocus(.click(x: 1, y: 1, button: .left, count: 1)))
+        #expect(Executor.movesFocus(.press(keys: ["tab"])) && Executor.movesFocus(.press(keys: ["shift", "tab"])))
+        #expect(!Executor.movesFocus(.press(keys: ["cmd", "a"])) && !Executor.movesFocus(.type(text: "x")))
+    }
+}
+
+@Suite struct OverlayBugfixTests {
+    @Test func talkingWhileAQuestionWaitsDoesNotAnswerIt() {
+        let m = BuddyModel()
+        var answers: [Bool] = []
+        m.onConfirm = { _, ok in answers.append(ok) }
+        m.requestConfirm(id: "c1", summary: "Go ahead?", countdown: 30)
+        m.setUnlessAsking(.listening)
+        m.setUnlessAsking(.thinking)
+        m.setUnlessAsking(.done)
+        #expect(m.state == .waiting && m.confirm != nil && answers.isEmpty)
+        m.answerConfirm(true)
+        #expect(answers == [true])
+        m.setUnlessAsking(.listening)
+        #expect(m.state == .listening)
+    }
+
+    @Test func listeningWithTheMicClosedIsIdle() {
+        let m = BuddyModel()
+        m.setLabel("Working")
+        m.setLabel("Listening")
+        #expect(m.state == .idle && m.labelText.isEmpty)
+        m.showError("No model key")
+        m.setLabel("Listening")
+        #expect(m.state == .error && m.labelText == "No model key")
+        m.micOpen = true
+        m.setLabel("Listening")
+        #expect(m.state == .listening)
+    }
+
+    @Test func anIdleOverlayStopsRedrawing() {
+        let m = BuddyModel()
+        let t0 = BuddyModel.now
+        m.set(state: .idle, text: "")
+        var redraws = 0
+        let sub = m.objectWillChange.sink { redraws += 1 }
+        defer { sub.cancel() }
+        m.advance(pointer: .zero, now: t0 + 60)
+        redraws = 0
+        for i in 1...60 { m.advance(pointer: CGPoint(x: i, y: i), now: t0 + 60 + Double(i) / 60) }
+        #expect(redraws == 0)
+        m.micOpen = true
+        m.setLabel("Listening")
+        redraws = 0
+        m.advance(pointer: .zero, now: t0 + 62)
+        #expect(redraws > 0)
+    }
+
+    @Test func theReviewPauseKeepsThePill() {
+        #expect(BuddyState(label: "Sending in 3 s") == .working)
+        #expect(BuddyState(label: "Deleting in 3 s") == .working)
+        let m = BuddyModel()
+        m.setLabel("Sending in 3 s")
+        #expect(m.labelText == "Sending in 3 s")
+    }
+}
+
+@Suite struct SessionBugfixTests {
+    func session(_ mode: InputMode = .drive) -> ClientSession {
+        var cfg = SessionConfig()
+        cfg.mode = mode
+        cfg.driveConsent = true
+        cfg.captureEnabled = false
+        return ClientSession(config: cfg)
+    }
+
+    func label(_ text: String) throws -> Envelope {
+        Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string(text)])
+    }
+
+    @Test func movingTheMouseCancelsAPendingSend() throws {
+        let s = session()
+        var log: [String] = []
+        s.events.log = { log.append($0) }
+        s.handle(try label("Sending in 3 s"))
+        #expect(s.reviewing)
+        s.userInput(.interrupt)
+        #expect(!s.reviewing)
+        #expect(log.contains { $0.hasPrefix("nack user-input") })
+    }
+
+    @Test func stoppingDoesNotWaitForASlowCommand() {
+        let s = session()
+        let slow = DispatchSemaphore(value: 0)
+        s.work.async { slow.wait() }  // an app that does not answer
+        let t = s.clock.now()
+        s.userInput(.interrupt)
+        s.userInput(.killAll)
+        #expect(s.clock.now() - t < 0.5 && s.stopped)
+        slow.signal()
+        s.work.sync {}
+    }
+
+    @Test func commandsWaitWhileTheUserIsStillBusy() {
+        let s = session()
+        s.tookOverAt = s.clock.now()
+        s.queue = [WireCommand(cmdID: "c1", line: "wait 1", mode: "drive")]
+        s.pump()
+        #expect(s.inFlight == nil && s.queue.isEmpty)  // refused, not run
+        s.resumeInput()  // a new request is not a takeover
+        #expect(s.tookOverAt == nil)
+    }
+
+    @Test func modesThatActNeedTheEscStop() {
+        #expect(ClientSession.needsInputTap(.drive) && ClientSession.needsInputTap(.background))
+        #expect(!ClientSession.needsInputTap(.dryRun) && !ClientSession.needsInputTap(.guide))
+    }
+
+    @Test func framesFromAGoneLayoutAreRefused() {
+        let s = session()
+        s.frameSeq = 7
+        s.forgetLayout()
+        var results: [(String, String?)] = []
+        s.events.commandDone = { c, out in results.append((c.cmd_id, out.error)) }
+        s.queue = [WireCommand(cmdID: "c1", line: "click 10 10", frameSeq: 7, mode: "drive")]
+        s.pump()
+        #expect(results.count == 1 && results.first?.1 == "stale_target")
+    }
+
+    @Test func everyFrameSaysWhichPartOfTheScreenItShows() {
+        let d = DisplayGeometry(id: 1, x: -1280, y: 0, widthPt: 1280, heightPt: 720, scale: 2)
+        let f = CapturedFrame(jpeg: Data(), seq: 1, ts: 0, width: 1280, height: 720, display: d)
+        #expect(f.meta.region == [-1280, 0, 1280, 720])  // a whole display, maybe resized since the session began
+    }
+
+    @Test func privateModeWithoutAnAppActsOnNothing() {
+        var cfg = SessionConfig()
+        cfg.captureMode = .app
+        cfg.mode = .background
+        let s = ClientSession(config: cfg)
+        #expect(s.backend(for: WireCommand(cmdID: "c1", line: "scroll 0 3", mode: "background")) == nil)
+    }
+}
+
+@Suite struct BrainAddressTests {
+    @Test func stopCancelsNothingWhenNothingRuns() {
+        let b = BrainProcess()
+        b.stop()
+        #expect(!b.running && b.endpoint == nil)
+    }
+}

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+import re
 import uuid
 from io import BytesIO
 
@@ -12,10 +13,16 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import Brain
 from ..clock import ActionTiming
 from ..decide import taxonomy
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, SHOW_VERBS, Command, describe_command, parse_line
+from ..safety import speech
 from ..safety.gate import SafetyGate
 from . import bgverify
 from .. import overlay_style
+
+
+# An amount of money: $12.99, 12,50 €, EUR 40, 1200 yen.
+_CUR = r"(?:[$€£¥₹]|\b(?:usd|eur|gbp|chf|jpy|inr|cad|aud|dollars?|euros?|pounds?|yen)\b)"
+AMOUNT = re.compile(rf"{_CUR}\s*\d[\d.,]*|\d[\d.,]*\s*{_CUR}", re.I)
 
 
 def target(cmd, frame):
@@ -111,7 +118,9 @@ class WireGate(SafetyGate):
         """What kind of irreversible step this may be (decide/taxonomy.py),
         from the line, its element and the task."""
         task = self.s.tasks.active() if getattr(self.s, "tasks", None) else None
-        return taxonomy.kinds(" ".join([describe_command(cmd), getattr(task, "title", "") or ""]))
+        b = getattr(self.s, "job_brain", None)  # knows what was added to the task since
+        return taxonomy.kinds(" ".join([describe_command(cmd), getattr(task, "title", "") or "",
+                                        str(getattr(b, "task", "") or ""), str(getattr(b, "gate_extra", "") or "")]))
 
     def summary(self, cmd) -> str:
         """`click 400 300 in Mail (sends a message or posts; held: shift)`:
@@ -119,6 +128,24 @@ class WireGate(SafetyGate):
         app = self.target_name()
         notes = self.kinds(cmd) + (["held: " + ", ".join(sorted(self.held))] if self.held else [])
         return describe_command(cmd) + (f" in {app}" if app else "") + (f" ({'; '.join(notes)})" if notes else "")
+
+    COST_CHARS = 200
+
+    def cost_said(self, cmd) -> str:
+        """The planner's latest line that names an amount, when this step
+        pays: the card then shows the cost next to the step. The planner read
+        it off the screen, so it is quoted, on one line, and the card says to
+        check it. A long line keeps every amount in it."""
+        if "pays or buys" not in self.kinds(cmd):
+            return ""
+        for said in reversed(getattr(getattr(self.s, "job_brain", None), "said", None) or []):
+            line = " ".join(speech.check(str(said)).text.split()).replace('"', "'")
+            if not (found := [m.group(0).strip() for m in AMOUNT.finditer(line)]):
+                continue
+            if len(line) > self.COST_CHARS:
+                line = line[:self.COST_CHARS // 2].rstrip() + "… Amounts: " + ", ".join(dict.fromkeys(found))
+            return f'. Freefall read (check the page): "{line[:2 * self.COST_CHARS]}"'
+        return ""
 
     async def ask(self, cmd, verdict):
         s = self.s
@@ -130,7 +157,7 @@ class WireGate(SafetyGate):
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=self.summary(cmd),
+            summary=self.summary(cmd) + self.cost_said(cmd),
             app=self.target_name(),
             kinds=self.kinds(cmd),
             countdown_s=60,
@@ -188,9 +215,19 @@ class WireGate(SafetyGate):
         return v
 
 
-# How long a callout stays up (the client fades it at the end): long enough
-# to read a sentence while doing the step.
+# How long a callout stays up (the client fades it at the end). With
+# `notes_stay` (the default) it stays until it is cleared: by asking, by Esc,
+# or by the X on the note, or until the app sees that the window under it
+# scrolled, moved or went behind another (MarkWatch). The hour is only a
+# backstop for a forgotten note.
+# Otherwise: long enough to read a sentence while doing the step.
+CALLOUT_STAY_MS = 3_600_000
 CALLOUT_TTL_MS = 12_000
+MARK_TTL_MS = 6_000  # points and shapes the app draws itself (BuddyModel.guideInkSeconds)
+
+
+def callout_ttl_ms(cfg) -> int:
+    return CALLOUT_STAY_MS if getattr(cfg, "notes_stay", True) else CALLOUT_TTL_MS
 
 
 class DryRunOnly(ValueError):
@@ -241,7 +278,15 @@ class WireSink(Executor):
             await s.emit("ink.draw", shape="callout",
                          params={"x": a["x"], "y": a["y"], "w": 1, "h": 1, "text": a["text"],
                                  "size": look["size"], "side": a["side"]},
-                         color=look["color"], ttl_ms=CALLOUT_TTL_MS)
+                         color=look["color"], ttl_ms=callout_ttl_ms(getattr(s, "cfg", None)))
+            return ExecResult(cmd, posted_t=s.clock.now())
+        if cmd.verb in ("draw", "panel"):
+            # Drawn by the brain, like a callout.
+            if cmd.verb == "draw" and frame is not None and stale(cmd, frame, s.ring.newest(), s.clock.now()):
+                return ExecResult(cmd, error="stale_target")
+            keys, shape = (("x", "y", "points"), "path") if cmd.verb == "draw" else (("title", "text", "side"), "panel")
+            await s.emit("ink.draw", shape=shape, params={k: cmd.args[k] for k in keys},
+                         color=cmd.args["color"], ttl_ms=callout_ttl_ms(getattr(s, "cfg", None)))
             return ExecResult(cmd, posted_t=s.clock.now())
         if s.local:
             res = await super().execute(cmd, frame)
@@ -294,6 +339,8 @@ class WireSink(Executor):
             return ExecResult(cmd, error=error, exec=info)
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
+        if cmd.verb in SHOW_VERBS:  # drawn by the client: no ink.draw event to see
+            s.track_ink(cmd.verb, CALLOUT_STAY_MS if getattr(s.cfg, "notes_stay", True) else MARK_TTL_MS)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
         # no_change is not a failure (it may have worked invisibly), but the

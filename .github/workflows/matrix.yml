@@ -30,7 +30,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        # macOS runs these tests at the end of its "Clients and protocol" job:
+        # GitHub often has no free macOS runner and drops the queued job, so
+        # this workflow asks for one macOS runner, not two.
+        os: [windows-latest, ubuntu-latest]
         python: ["3.12"]
         # Every Python version pyproject.toml allows (>=3.11), on the cheapest runner.
         include:
@@ -46,6 +49,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install the brain (pinned, hash-checked dependencies)
+        shell: bash  # PowerShell (the Windows default) ignores a failure of the first line
         run: |
           python -m pip install --disable-pip-version-check --require-hashes -r requirements-dev.lock
           python -m pip install --disable-pip-version-check --no-deps -e .
@@ -120,6 +124,10 @@ jobs:
         run: cargo test --locked --manifest-path clients/Cargo.toml
       - name: Release build
         run: cargo build --locked --release --manifest-path clients/Cargo.toml
+      - name: Python tests (macOS; the other systems run them in "Brain tests")
+        # Runs even when a client step above failed, as a separate job would.
+        if: runner.os == 'macOS' && !cancelled()
+        run: python -m pytest -p no:cacheprovider
 
   coverage:
     name: Coverage (Python and Rust, report only)
@@ -151,6 +159,7 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
           cargo install --locked cargo-llvm-cov --version "$CARGO_LLVM_COV_VERSION"
       - name: Rust coverage
+        shell: bash  # with pipefail, so a failing test is not hidden by tee
         run: |
           cargo llvm-cov --locked --manifest-path clients/Cargo.toml --workspace --summary-only | tee rust-coverage.txt
           { echo "## Rust coverage"; echo '```'; tail -n 1 rust-coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

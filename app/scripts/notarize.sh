@@ -15,13 +15,17 @@ FILE="$1"
 : "${NOTARY_ISSUER:?set NOTARY_ISSUER (issuer id)}"
 echo "==> notarize $FILE (waits for Apple, usually a few minutes)"
 OUT="$(xcrun notarytool submit "$FILE" --key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" \
-  --issuer "$NOTARY_ISSUER" --wait --output-format json)"
+  --issuer "$NOTARY_ISSUER" --wait --output-format json)" || echo "notarytool failed (exit $?)" >&2
 echo "$OUT"
-STATUS="$(printf '%s' "$OUT" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')"
+# One field of the answer; empty when notarytool printed no JSON.
+field() {
+  printf '%s' "$OUT" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1]) or "")' "$1" 2>/dev/null || true
+}
+STATUS="$(field status)"
 if [ "$STATUS" != "Accepted" ]; then
-  ID="$(printf '%s' "$OUT" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')"
+  ID="$(field id)"
   [ -n "$ID" ] && xcrun notarytool log "$ID" --key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" || true
-  echo "error: notarization $STATUS" >&2
+  echo "error: notarization ${STATUS:-failed}" >&2
   exit 1
 fi
 xcrun stapler staple "$FILE"

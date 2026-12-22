@@ -66,7 +66,9 @@ public final class BuddyModel: ObservableObject {
 
     /// A drawing on the overlay. Shapes: circle, rect (inspect), highlight,
     /// arrow (from `rect.origin` to `end`), label (a bubble next to `rect`),
-    /// text. Fades out over its last `fade` seconds.
+    /// text, callout, path (a freehand stroke through `points`), panel (a
+    /// titled card at one side of the display `rect` covers). Fades out over
+    /// its last `fade` seconds.
     public struct Ink: Identifiable, Equatable {
         public var id = UUID()
         public var shape: String
@@ -84,6 +86,25 @@ public final class BuddyModel: ObservableObject {
         /// anchor the box sits on (above, below, left, right).
         public var size: String? = nil
         public var side: String? = nil
+        /// Stays until cleared, with an X while the pointer is over it.
+        public var closable = false
+        /// Marks drawn together (an outline and its label) close together.
+        public var group: UUID? = nil
+        /// Paths: the stroke, global points.
+        public var points: [CGPoint] = []
+        /// Panels: the heading above `text`.
+        public var title: String? = nil
+
+        /// The place it points at, global points; nil for a panel, which
+        /// points at nothing.
+        var place: CGPoint? {
+            switch shape {
+            case "panel": return nil
+            case "callout": return rect.origin
+            case "arrow": return end
+            default: return CGPoint(x: rect.midX, y: rect.midY)
+            }
+        }
 
         public func opacity(at t: Double) -> Double {
             guard fade > 0 else { return t < until ? 1 : 0 }
@@ -93,6 +114,18 @@ public final class BuddyModel: ObservableObject {
 
     /// How long Guide ink and points stay up (seconds), fading at the end.
     public static let guideInkSeconds = 6.0
+    /// How long marks stay when they wait to be cleared: a backstop for a
+    /// forgotten one (the brain's CALLOUT_STAY_MS).
+    public static let stayInkSeconds = 3600.0
+    /// Marks with at least this long to live get an X.
+    public static let closableAfter = 60.0
+
+    /// The X shown beside the mark the pointer is over (global points).
+    public struct InkClose: Equatable {
+        public var id: UUID
+        public var rect: CGRect
+    }
+    public static let closeSide: CGFloat = 20
 
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
@@ -112,6 +145,10 @@ public final class BuddyModel: ObservableObject {
     public var followPointer = false
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
+    @Published public private(set) var inkClose: InkClose?
+    /// Where text marks were drawn (global points), set by the view: their
+    /// size depends on the text.
+    var inkBox: [UUID: CGRect] = [:]
     public var onStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
 
@@ -138,13 +175,23 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Commands from the session
 
+    /// The microphone is open (push to talk or Live), set by the app.
+    public var micOpen = false
+
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
+        if s == .listening, !micOpen {
+            // The brain says "Listening" whenever it has nothing to do. With
+            // the mic closed that is idle; "Done" and errors fade on their own.
+            if state != .done, state != .error { set(state: .idle, text: "") }
+            return
+        }
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state
+        pose.time = Self.now  // it stands still while nothing moves; effects start from here
         state = s
         labelText = text ?? s.word
         if changed {
@@ -160,6 +207,13 @@ public final class BuddyModel: ObservableObject {
             confirm = nil
             onConfirm?(c.id, false)
         }
+    }
+
+    /// A state that only decorates (listening, thinking, done). While a
+    /// question waits it is skipped, because leaving `.waiting` answers no,
+    /// and the user may be saying yes right now.
+    public func setUnlessAsking(_ s: BuddyState) {
+        if confirm == nil { set(state: s) }
     }
 
     public func showError(_ text: String) { set(state: .error, text: String(text.prefix(40))) }
@@ -191,13 +245,92 @@ public final class BuddyModel: ObservableObject {
     public func setMicLevel(_ level: Double) { rawLevel = min(1, max(0, level)) }
 
     public func draw(_ i: Ink) {
+        // One panel on each side of a display: a new one takes its place.
+        if i.shape == "panel" { ink.removeAll { $0.shape == "panel" && $0.side == i.side && $0.rect == i.rect } }
         ink.append(i)
-        if ink.count > 24 { ink.removeFirst(ink.count - 24) }
+        while ink.count > 24, let old = ink.first {  // an outline goes with its label
+            ink.removeAll { $0.id == old.id || (old.group != nil && $0.group == old.group) }
+        }
+        pruneInk()
+    }
+
+    /// Drop what belonged to marks that are gone.
+    private func pruneInk() {
+        let ids = Set(ink.map(\.id))
+        if inkBox.keys.contains(where: { !ids.contains($0) }) { inkBox = inkBox.filter { ids.contains($0.key) } }
+        if let c = inkClose, !ids.contains(c.id) { inkClose = nil }
+    }
+
+    /// The area a mark covers on screen: nil while its text is not drawn yet,
+    /// or when its clip (the target app's windows) hides all of it.
+    func bounds(of i: Ink) -> CGRect? {
+        let box: CGRect
+        switch i.shape {
+        case "label", "callout", "panel": return inkBox[i.id]  // drawn unclipped
+        case "arrow":
+            guard let e = i.end else { return nil }
+            box = CGRect(x: min(i.rect.minX, e.x), y: min(i.rect.minY, e.y),
+                         width: abs(e.x - i.rect.minX), height: abs(e.y - i.rect.minY))
+        default: box = i.rect.standardized
+        }
+        guard let clip = i.clip else { return box }
+        let seen = clip.map { $0.intersection(box) }.filter { !$0.isNull }
+        return seen.isEmpty ? nil : seen.dropFirst().reduce(seen[0]) { $0.union($1) }
+    }
+
+    /// The X sits just outside a corner, top left when there is room, so it
+    /// never covers a small button that a mark points at. Kept on `screen`.
+    static func closeRect(for box: CGRect, on screen: CGRect) -> CGRect {
+        let s = closeSide, inner = screen.insetBy(dx: 2, dy: 2)
+        for (x, y) in [(box.minX - s + 2, box.minY - s + 2), (box.maxX - 2, box.minY - s + 2),
+                       (box.minX - s + 2, box.maxY - 2), (box.maxX - 2, box.maxY - 2)] {
+            let r = CGRect(x: x, y: y, width: s, height: s)
+            if inner.contains(r) { return r }
+        }
+        return CGRect(x: min(max(box.minX - s + 2, inner.minX), inner.maxX - s),
+                      y: min(max(box.minY - s + 2, inner.minY), inner.maxY - s), width: s, height: s)
+    }
+
+    /// Show the X for the mark under the pointer: the smallest one, so a big
+    /// one around it does not hide its X. Moving from the mark to its X keeps it up.
+    func hoverInk(pointer: CGPoint, on screen: CGRect) {
+        if let c = inkClose, c.rect.insetBy(dx: -4, dy: -4).contains(pointer) { return }
+        var hit: (id: UUID, box: CGRect)?
+        for i in ink.reversed() where i.closable {
+            guard let b = bounds(of: i), b.insetBy(dx: -8, dy: -8).contains(pointer) else { continue }
+            if let h = hit, h.box.width * h.box.height <= b.width * b.height { continue }
+            hit = (id: i.id, box: b)
+        }
+        let next = hit.map { InkClose(id: $0.id, rect: Self.closeRect(for: $0.box, on: screen)) }
+        if next != inkClose { inkClose = next }
+    }
+
+    /// The X: remove one mark, with whatever was drawn together with it.
+    public func removeInk(_ id: UUID) {
+        guard let hit = ink.first(where: { $0.id == id }) else { return }
+        ink.removeAll { $0.id == id || (hit.group != nil && $0.group == hit.group) }
+        pruneInk()
+    }
+
+    /// These marks no longer point at what they were drawn on (MarkWatch):
+    /// they fade out now, with whatever was drawn together with them.
+    func fadeInk(_ ids: Set<UUID>) {
+        guard ink.contains(where: { ids.contains($0.id) }) else { return }
+        let groups = Set(ink.filter { ids.contains($0.id) }.compactMap(\.group)), t = Self.now
+        ink = ink.map { i in
+            guard ids.contains(i.id) || i.group.map({ groups.contains($0) }) == true else { return i }
+            var i = i
+            i.until = min(i.until, t + i.fade)
+            i.closable = false
+            return i
+        }
+        if let c = inkClose, !ink.contains(where: { $0.id == c.id && $0.closable }) { inkClose = nil }
     }
 
     /// `clear`, and Esc: every drawing goes at once.
     public func clearInk() {
         if !ink.isEmpty { ink.removeAll() }
+        pruneInk()
         holdUntil = nil
     }
 
@@ -216,6 +349,7 @@ public final class BuddyModel: ObservableObject {
     public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
         let t = Self.now
         holdUntil = nil
+        pose.time = t  // published, so a resting overlay wakes for the flight
         if Theme.Motion.reduce {
             pose.tip = target
             flight = nil
@@ -276,8 +410,11 @@ public final class BuddyModel: ObservableObject {
             landing.removeAll { $0.0 <= t }
             due.forEach { $0.1() }
         }
-        // idle breathing 2 s after the last state change
-        if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {
+        // Idle breathing from 2 s after the last state change. Waiting for the
+        // user (idle, paused) it comes to rest after a few breaths.
+        let breathing = t - lastStateChange - 2
+        let rests = (state == .idle || state == .paused) && breathing >= Self.restingBreaths * Theme.Buddy.breathPeriod
+        if !Theme.Motion.reduce, flight == nil, breathing > 0, !rests {
             p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
         } else {
             p.breath = 0
@@ -291,11 +428,34 @@ public final class BuddyModel: ObservableObject {
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
         if let b = bubble, b.expired(at: t) { bubble = nil }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
-        if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
+        if ink.contains(where: { $0.until < t }) {
+            ink.removeAll { $0.until < t }
+            pruneInk()
+        }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
-        pose = p
+        // Publish only what changes the picture: every publish redraws the
+        // overlay on each display, 60 times a second.
+        var still = p
+        still.time = pose.time
+        if still != pose || animates(at: t) { pose = p }
+    }
+
+    /// Breaths an idle or paused companion takes before it rests.
+    static let restingBreaths = 3.0
+
+    /// Whether something on the overlay moves with the time alone.
+    func animates(at t: Double) -> Bool {
+        if flight != nil || ripple != nil || burstStart != nil || confirm != nil { return true }
+        if state == .listening || state == .thinking || bubble?.style == .say { return true }
+        return ink.contains { $0.until - t < $0.fade }
+    }
+
+    /// Nothing moves and nothing can be clicked: the overlay may look less often.
+    var resting: Bool {
+        state == .idle && !followPointer && landing.isEmpty && ink.isEmpty && holdUntil == nil && !animates(at: Self.now)
+            && Self.now - lastStateChange > 2 + Self.restingBreaths * Theme.Buddy.breathPeriod
     }
 }
 

@@ -68,10 +68,12 @@ CONFIG_PATHS = [
 CWD_CONFIG_UNTRUSTED = frozenset({
     "zero_retention", "openrouter_privacy", "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
     "confirmations", "review_pause_s",
+    # data_dir holds your standing instructions; the others are how Freefall
+    # behaves around you, not a project's business.
+    # data_dir holds your standing instructions and the list of files Full access
+    # may delete without asking: a checkout must not supply its own.
+    "data_dir", "resume_after_takeover", "live_reminder_min", "notes_stay",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
-    # Holds your standing instructions and the list of files Full access may
-    # delete without asking: a checkout must not supply its own.
-    "data_dir",
 })
 # It may turn these on (or off, for learn) but never undo your choice.
 CWD_CONFIG_KEEP = {"offline": True, "redact_pii": True, "learn": False}
@@ -139,9 +141,9 @@ class Config:
     allowed_apps: list[str] = field(default_factory=list)
 
     # brain
-    max_turns: int = 6
-    max_seconds: float = 120.0
-    max_actions: int = 20  # runaway cap: actions one task may send (0 = no cap)
+    max_turns: int = 40
+    max_seconds: float = 600.0
+    max_actions: int = 150  # runaway cap: actions one task may send (0 = no cap)
     max_tokens: int = 600
     frames_per_turn: int = 1
     # First planner turn: cap the screenshot's long edge here when the model
@@ -187,6 +189,12 @@ class Config:
     # ends, as before. Esc twice always ends it.
     resume_after_takeover: bool = True
 
+    # Notes and marks Freefall draws (callouts, circles, arrows, highlights,
+    # labels) stay on screen until you clear them: ask ("clear"), press Esc,
+    # or click the X that shows when the pointer is over one (as Skydive
+    # does). False: they fade after a few seconds, as before.
+    notes_stay: bool = True
+
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
     # FREEFALL_DEXTER_URL set these from the environment.
@@ -231,6 +239,9 @@ class Config:
     # fps while you talk or it acts, one frame every 3 s when idle);
     # "changes": only changed frames, small changes as crops (fewer tokens).
     live_video: str = "continuous"
+
+    # Live keeps the microphone on: remind you every so many minutes. 0 = never.
+    live_reminder_min: float = 60.0
 
     # ChatGPT plan (provider "chatgpt:"): runs the user's own Codex CLI. Off
     # unless that provider is picked. "" = find a trusted `codex` in the usual

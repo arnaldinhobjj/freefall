@@ -40,6 +40,8 @@ jobs:
     # brain build (which runs third-party build backends) never sees them.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # the job token can write releases
 
       - name: Check secrets and version
         id: v
@@ -181,14 +183,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           V="${{ steps.v.outputs.version }}"
-          # A rerun after a later step failed finds the release already there:
-          # keep it (its DMG is what users download) and go on to the cask.
-          if gh release view "v$V" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "Release v$V already exists: keeping its assets"
-            exit 0
-          fi
           PRE=""
           [ "${{ steps.v.outputs.stable }}" = "1" ] || PRE="--prerelease"
+          # A rerun after a later step failed finds the release already there:
+          # keep it (its DMG is what users download) and go on to the cask.
+          # A release made by hand on github.com, or a draft left by a job
+          # that was cut off, has no files yet: add them and publish it.
+          if names="$(gh release view "v$V" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+            if printf '%s\n' "$names" | grep -qxF "Freefall-$V.dmg" && printf '%s\n' "$names" | grep -qxF appcast.xml; then
+              echo "Release v$V already exists: keeping its assets"
+            else
+              gh release upload "v$V" "app/build/Freefall-$V.dmg" app/build/appcast.xml \
+                --repo "${{ github.repository }}" --clobber
+            fi
+            gh release edit "v$V" --repo "${{ github.repository }}" --draft=false $PRE
+            exit 0
+          fi
           gh release create "v$V" "app/build/Freefall-$V.dmg" app/build/appcast.xml \
             --repo "${{ github.repository }}" --title "Freefall $V" --generate-notes $PRE
 

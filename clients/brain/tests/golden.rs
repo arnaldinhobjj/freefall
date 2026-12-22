@@ -409,3 +409,13 @@ fn full_access_own_files_match_python() {
     }
     report("own files", paths.len() + lines.len() + gate.len(), bad);
 }
+
+/// Not in the fixture: GitHub's push protection refuses a file that holds this shape.
+#[test]
+fn a_stripe_key_is_redacted() {
+    for prefix in ["sk_", "rk_"] {
+        let key = format!("{prefix}live_{}", "z".repeat(24));
+        let shown = redact::redact(&format!("key {key} end"), &[]);
+        assert!(!shown.contains(&key) && shown.starts_with("key ") && shown.ends_with(" end"), "{shown}");
+    }
+}

@@ -62,8 +62,23 @@ PY="$DEST/bin/python3"
 echo "==> brain dependencies (requirements.lock, hashes required)"
 "$PY" -I -m pip install --quiet --disable-pip-version-check --no-warn-script-location \
   --require-hashes -r "$ROOT/requirements.lock"
+# setuptools builds in the checkout and packs whatever an earlier build left
+# in build/lib, including modules deleted since.
+rm -rf "$ROOT/build/lib"
 "$PY" -I -m pip install --quiet --disable-pip-version-check --no-warn-script-location --no-deps "$ROOT"
 "$PY" -I -c 'import freefall.cli, freefall.server' || { echo "error: the bundled brain does not import" >&2; exit 1; }
+
+# pip writes this machine's build path into the script's first line, which
+# does not exist where the app is installed.
+cat > "$DEST/bin/freefall" <<'SH'
+#!/bin/sh
+f="$0"
+while [ -L "$f" ]; do  # run through a link, such as /usr/local/bin/freefall
+  l="$(readlink "$f")"
+  case "$l" in /*) f="$l" ;; *) f="$(dirname "$f")/$l" ;; esac
+done
+exec "$(dirname "$f")/python3" -I -m freefall.cli "$@"
+SH
 
 echo "==> trim"
 SITE="$("$PY" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
@@ -80,10 +95,10 @@ if [ -n "${FREEFALL_SIGN_ID:-}" ]; then
   echo "==> sign the brain's binaries"
   find "$DEST" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) | while read -r f; do
     if file -b "$f" | grep -q 'Mach-O'; then
-      codesign --force --options runtime --timestamp --sign "$FREEFALL_SIGN_ID" "$f"
+      codesign --force --options runtime "${FREEFALL_SIGN_TIMESTAMP:---timestamp}" --sign "$FREEFALL_SIGN_ID" "$f"
     fi
   done
-  codesign --force --options runtime --timestamp --entitlements Resources/brain.entitlements \
+  codesign --force --options runtime "${FREEFALL_SIGN_TIMESTAMP:---timestamp}" --entitlements Resources/brain.entitlements \
     --sign "$FREEFALL_SIGN_ID" "$DEST/bin/python${PY_VERSION%.*}"
 fi
 echo "==> bundled Python $PY_VERSION ($ARCH) brain in $DEST ($(du -sh "$DEST" | cut -f1))"

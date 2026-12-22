@@ -258,9 +258,10 @@
         "session": {"type": "string"},
         "brain": {"type": "string"},
         "provider": {"type": ["string", "null"]},
-        "decider": {"type": ["string", "null"]}
+        "decider": {"type": ["string", "null"]},
+        "notes_stay": {"type": "boolean"}
       },
-      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local"}]
+      "examples": [{"session": "s_1", "brain": "freefall/0.2", "provider": "fake:demo", "decider": "local", "notes_stay": true}]
     },
     "LabelUpdated": {
       "x-events": ["computer.label.updated"], "x-direction": "brain-to-client", "x-swift": "LabelUpdated",
@@ -329,7 +330,7 @@
       "x-events": ["ink.draw"], "x-direction": "brain-to-client", "x-swift": "InkDraw",
       "type": "object", "required": ["shape", "params"], "additionalProperties": false,
       "properties": {
-        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear", "callout"]},
+        "shape": {"enum": ["circle", "rect", "arrow", "line", "text", "clear", "callout", "path", "panel"]},
         "params": {"type": "object"},
         "color": {"type": "string"},
         "ttl_ms": {"type": "integer", "minimum": 0}

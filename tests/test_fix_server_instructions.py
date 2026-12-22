@@ -26,7 +26,7 @@ def told(s):
 
 
 async def ask(s, text):
-    await s.start(text)
+    await s.start(text, ask=True)
     await s.job
 
 

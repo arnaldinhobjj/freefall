@@ -211,7 +211,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, profile: str 
                 cmd = parse_line(line, elements=_AnyElement())
                 if isinstance(cmd, Command) and cmd.verb not in GUIDE_VERBS:
                     raise ValueError(f'this MCP server runs with profile "guide": {cmd.verb} acts, only showing '
-                                     "lines are allowed (point, circle, arrow, highlight, callout, clear, say)")
+                                     "lines are allowed (point, circle, arrow, highlight, callout, draw, panel, clear, say)")
         return await bridge.call("act", lines=lines)
 
     @m.tool()

@@ -31,7 +31,9 @@ fi
 
 command -v openssl >/dev/null 2>&1 || { echo "error: openssl is needed to create the local signing identity" >&2; exit 1; }
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# A half-made keychain would make every later run stop at the check above.
+MADE_KC=0
+trap 'rm -rf "$WORK"; [ "$MADE_KC" = 0 ] || security delete-keychain "$KC" >/dev/null 2>&1 || rm -f "$KC"' EXIT
 cat > "$WORK/cs.cnf" <<EOF
 [req]
 distinguished_name=dn
@@ -45,7 +47,8 @@ keyUsage=critical,digitalSignature
 extendedKeyUsage=critical,codeSigning
 EOF
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$WORK/cs.cnf" \
-  -keyout "$WORK/key.pem" -out "$WORK/cert.pem" 2>/dev/null
+  -keyout "$WORK/key.pem" -out "$WORK/cert.pem" 2>"$WORK/err" \
+  || { cat "$WORK/err" >&2; echo "error: openssl could not create the signing certificate" >&2; exit 1; }
 P12PASS="$(openssl rand -hex 16)"
 # OpenSSL 3 needs -legacy for a PKCS#12 that `security import` can read; LibreSSL has no such flag.
 openssl pkcs12 -export -legacy -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -name "$NAME" \
@@ -56,11 +59,15 @@ openssl pkcs12 -export -legacy -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -name
 mkdir -p "$SUPPORT"
 ( umask 077; openssl rand -hex 24 > "$PASSFILE" )
 KCPASS="$(cat "$PASSFILE")"
+MADE_KC=1
 security create-keychain -p "$KCPASS" "$KC"
 security set-keychain-settings "$KC"  # no auto-lock timeout
 security unlock-keychain -p "$KCPASS" "$KC"
 security import "$WORK/id.p12" -k "$KC" -P "$P12PASS" -T /usr/bin/codesign >/dev/null
 # Let codesign use the key without a dialog.
 security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPASS" "$KC" >/dev/null
+id="$(identity)"
+[ -n "$id" ] || { echo "error: the new signing identity is not in $KC" >&2; exit 1; }
+MADE_KC=0
 echo "    created the local signing identity \"$NAME\" in $KC" >&2
-identity
+echo "$id"

@@ -66,6 +66,11 @@ HAND_LINES = [
     "press #999", "press #0", "press #2", "open \"Safari\"", "open \"\"", "Open the app", "ink circle 10 10 5",
     "ink nothing", "Ink is great", "circle 10 10 0", "circle 10 10", "Circle the total", "arrow 1 1 1 1",
     "arrow 1 1 5 5", "highlight 1 1 5 5", "highlight 1 1 0 5", "highlight 5000 1 5 5", "clear", "clear all",
+    "draw 10 10 20 30 40 5", "draw 10,10, 20,30 green", "draw 1 1 5 5 #A1B2C3", "draw 1 1", "draw 1 1 2", "draw 1 1 1 1",
+    "draw 1 1 5000 5", "draw 1 1 5 5 pink", "Draw a circle", "draw 1 1 5 x", "draw " + "1 2 3 4 " * 31,
+    'panel "Scores" "Ajax 2\\nPSV 1"', 'panel "Scores" "Ajax 2" left green', "panel 'A' 'b' right, #00ff00",
+    'panel "Only a title"', 'panel "T" "x" below', 'panel "" "x"', 'panel "T" " "', 'panel "T" "a\\tb"',
+    "panel left open", 'panel "T" "unclosed', 'panel "' + "t" * 61 + '" "x"', 'panel "T" "' + "x" * 601 + '"',
     "# comment", "// comment", "", "   ", "finish \"x\"", "hover 3 3", "mouse_move 3 3", "move a b",
     "move 1e3 5", "“type” “smart”", "type “smart quotes”", "click 2147483647 1", "click 2147483648 1",
     "  * click 1 2  ", "> click 1 2", "``click 1 2``", "click 1 2;", "move ٣ 4",
@@ -216,10 +221,11 @@ HAND_REDACT = [
     "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefgh", "error 401: invalid key sk-proj-abcdefghijklmnop",
     "value secretvalue12345 and secretvalue12", "prefix-secret-longer and prefix-secret", "plain message, nothing here",
     "Basic dXNlcjpwYXNz", "Bearer short", "access_token=abc&token=def", "",
-    # Provider token shapes (synthetic): GitHub, GitLab, Hugging Face, Slack, AWS, Stripe, a key block.
+    # Provider token shapes (synthetic): GitHub, GitLab, Hugging Face, Slack, AWS, a key block.
+    # No Stripe shape: GitHub refuses a push whose fixture holds one. tests/golden.rs checks it on its own.
     # Built from pieces, so GitHub's push protection does not take them for real keys.
     "gh" + "p_" + "a1" * 18, "github" + "_pat_11AB" + "c" * 30, "gl" + "pat-" + "x" * 22, "h" + "f_" + "q" * 34,
-    "xo" + "xb-123456789012-abcdefghij", "AK" + "IA" + "Q" * 16 + " and AKIAshort", "sk" + "_live_" + "z" * 24,
+    "xo" + "xb-123456789012-abcdefghij", "AK" + "IA" + "Q" * 16 + " and AKIAshort",
     "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
     "key:\n-----BEGIN RSA " + "PRIVATE KEY-----\nTUlJRXZRSUJBREFOQmdrcWhraUc5\nd0JBUUVGQUFTQ0JLY3dnZ1Nq\n-----END RSA " + "PRIVATE KEY-----\nafter",
     "-----BEGIN EC " + "PRIVATE KEY-----\nTUlJRXZRSUJBREFOQmdrcWhraUc5 cut off",
@@ -233,6 +239,9 @@ HAND_INSTANT = [
     "type \"a reply to Anna\"", "type “quoted”", "again", "a little more", "keep scrolling", "Hey freefall, scroll down please.",
     "can you click", "type", "", "open", "open it", "scroll down 0", "press a b c d e f",
     "open H²O", "open Cafe\u0301",
+    "clear your notes", "Freefall, hide all of your drawings", "remove all your labels", "close your panel",
+    "dismiss your callout.", "close your notes", "close your notes app", "clear the arrows", "hide the panel",
+    "clear the screen", "clear your notes in Bear",
 ]
 
 

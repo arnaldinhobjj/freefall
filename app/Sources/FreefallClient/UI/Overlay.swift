@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Transparent panel covering one screen at screen-saver level. Click-through
@@ -28,7 +29,9 @@ final class OverlayPanel: NSPanel {
     override var ignoresMouseEvents: Bool {
         didSet { OwnWindows.set(windowNumber, ignoresMouseEvents: ignoresMouseEvents) }
     }
-    override var canBecomeKey: Bool { true }  // Return / Esc on the confirmation pill
+    /// Never: with the keyboard here, a Return meant for the app in front could
+    /// approve a payment. The pill and a note's X take clicks without it.
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
@@ -56,7 +59,17 @@ struct OverlayRootView: View {
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
-            if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
+            if !model.ink.isEmpty {
+                // A fixed time unless something is fading: marks stay up for long,
+                // and laying out their text 60 times a second would be waste.
+                let fading = model.ink.contains { $0.until - pose.time < $0.fade }
+                InkLayer(model: model, inks: model.ink, origin: origin, time: fading ? pose.time : 0)
+            }
+            if let c = model.inkClose, CGRect(origin: origin, size: size).contains(CGPoint(x: c.rect.midX, y: c.rect.midY)) {
+                InkCloseButton { model.removeInk(c.id) }
+                    .frame(width: c.rect.width, height: c.rect.height)
+                    .position(local(CGPoint(x: c.rect.midX, y: c.rect.midY)))
+            }
             if !pose.trail.isEmpty && !Theme.Motion.reduce {
                 Canvas { ctx, _ in
                     for d in pose.trail {
@@ -115,6 +128,8 @@ struct OverlayRootView: View {
 /// `clip` rects (the target app's windows); labels are not, so a label next
 /// to a window edge stays readable.
 struct InkLayer: View {
+    /// Not observed: only told where text marks landed.
+    let model: BuddyModel
     let inks: [BuddyModel.Ink]
     let origin: CGPoint
     let time: Double
@@ -125,7 +140,7 @@ struct InkLayer: View {
                 var c = ctx
                 c.opacity = ink.opacity(at: time)
                 let r = ink.rect.offsetBy(dx: -origin.x, dy: -origin.y)
-                if let clip = ink.clip, ink.shape != "label", ink.shape != "callout" {
+                if let clip = ink.clip, !["label", "callout", "panel"].contains(ink.shape) {
                     var p = Path()
                     for w in clip { p.addRect(w.offsetBy(dx: -origin.x, dy: -origin.y)) }
                     c.clip(to: p)
@@ -141,13 +156,24 @@ struct InkLayer: View {
                     guard let e = ink.end else { continue }
                     Self.arrow(&c, from: r.origin, to: CGPoint(x: e.x - origin.x, y: e.y - origin.y), color: ink.color)
                 case "label":
-                    Self.label(&c, ink.text ?? "", near: r, size: size, color: ink.color)
+                    // On the display its target is on, like a callout: labels are
+                    // kept inside the canvas, so another display would show a copy.
+                    guard CGRect(origin: .zero, size: size).contains(CGPoint(x: r.midX, y: r.midY)) else { continue }
+                    place(ink.id, Self.label(&c, ink.text ?? "", near: r, size: size, color: ink.color))
                 case "callout":
                     // Every display's canvas gets the same inks: draw a callout
                     // only on the display its anchor is on.
                     guard CGRect(origin: .zero, size: size).contains(CGPoint(x: r.minX, y: r.minY)) else { continue }
-                    Self.callout(&c, ink.text ?? "", at: CGPoint(x: r.minX, y: r.minY), textSize: ink.size,
-                                 side: ink.side, canvas: size, color: ink.color)
+                    place(ink.id, Self.callout(&c, ink.text ?? "", at: CGPoint(x: r.minX, y: r.minY), textSize: ink.size,
+                                               side: ink.side, canvas: size, color: ink.color))
+                case "path":
+                    let pts = ink.points.map { CGPoint(x: $0.x - origin.x, y: $0.y - origin.y) }
+                    c.stroke(Self.stroke(pts), with: .color(ink.color),
+                             style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                case "panel":
+                    guard CGRect(origin: .zero, size: size).contains(CGPoint(x: r.midX, y: r.midY)) else { continue }
+                    place(ink.id, Self.panel(&c, title: ink.title ?? "", text: ink.text ?? "", side: ink.side,
+                                             canvas: size, color: ink.color))
                 case "text":
                     c.draw(c.resolve(Text(ink.text ?? "").font(Theme.Typography.headline).foregroundColor(ink.color)),
                            at: CGPoint(x: r.midX, y: r.midY))
@@ -158,6 +184,11 @@ struct InkLayer: View {
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private func place(_ id: UUID, _ box: CGRect?) {
+        guard let b = box?.offsetBy(dx: origin.x, dy: origin.y), model.inkBox[id] != b else { return }
+        model.inkBox[id] = b
     }
 
     static func arrow(_ c: inout GraphicsContext, from a: CGPoint, to b: CGPoint, color: Color) {
@@ -174,12 +205,44 @@ struct InkLayer: View {
         c.fill(tip, with: .color(color))
     }
 
+    /// A smooth line through the points, like a pen stroke: curves that meet
+    /// halfway between them. Two points make a straight line.
+    static func stroke(_ p: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = p.first, let last = p.last, p.count > 1 else { return path }
+        path.move(to: first)
+        for i in 1..<max(1, p.count - 1) {
+            let mid = CGPoint(x: (p[i].x + p[i + 1].x) / 2, y: (p[i].y + p[i + 1].y) / 2)
+            path.addQuadCurve(to: mid, control: p[i])
+        }
+        path.addLine(to: last)
+        return path
+    }
+
+    /// A card at the left or right edge, halfway down the screen.
+    static func panel(_ c: inout GraphicsContext, title: String, text: String, side: String?, canvas: CGSize,
+                      color: Color) -> CGRect? {
+        guard !text.isEmpty else { return nil }
+        let inner = CGSize(width: 268, height: max(80, canvas.height * 0.7))
+        let head = c.resolve(Text(title).font(.system(size: 16, weight: .bold)).foregroundColor(.white))
+        let body = c.resolve(Text(text).font(.system(size: 14)).foregroundColor(.white))
+        let hs = head.measure(in: CGSize(width: inner.width, height: 48)), bs = body.measure(in: inner)
+        let w = inner.width + 32, h = hs.height + bs.height + 40, edge: CGFloat = 24
+        let box = CGRect(x: side == "left" ? edge : canvas.width - w - edge, y: (canvas.height - h) / 2, width: w, height: h)
+        let card = Path(roundedRect: box, cornerRadius: 14)
+        c.fill(card, with: .color(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.94)))
+        c.stroke(card, with: .color(color), lineWidth: 2)
+        c.draw(head, in: CGRect(x: box.minX + 16, y: box.minY + 14, width: inner.width, height: hs.height))
+        c.draw(body, in: CGRect(x: box.minX + 16, y: box.minY + 14 + hs.height + 8, width: inner.width, height: bs.height))
+        return box
+    }
+
     /// A callout: a rounded text box beside an anchor point, with a short
     /// pointer line to it. It flips to the other side when it would leave
     /// the screen, and stays inside the canvas.
     static func callout(_ c: inout GraphicsContext, _ text: String, at p: CGPoint, textSize: String?, side: String?,
-                        canvas: CGSize, color: Color) {
-        guard !text.isEmpty else { return }
+                        canvas: CGSize, color: Color) -> CGRect? {
+        guard !text.isEmpty else { return nil }
         let pt: CGFloat = textSize == "small" ? 13 : textSize == "large" ? 22 : 16
         let t = c.resolve(Text(text).font(.system(size: pt, weight: .semibold)).foregroundColor(.white))
         let m = t.measure(in: CGSize(width: 340, height: 200))
@@ -206,11 +269,12 @@ struct InkLayer: View {
         c.fill(Path(ellipseIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)), with: .color(color))
         c.fill(Path(roundedRect: b, cornerRadius: 10), with: .color(color))
         c.draw(t, in: b.insetBy(dx: 12, dy: 7))
+        return b
     }
 
     /// A bubble below the target (above it near the bottom edge), kept on screen.
-    static func label(_ c: inout GraphicsContext, _ text: String, near r: CGRect, size: CGSize, color: Color) {
-        guard !text.isEmpty else { return }
+    static func label(_ c: inout GraphicsContext, _ text: String, near r: CGRect, size: CGSize, color: Color) -> CGRect? {
+        guard !text.isEmpty else { return nil }
         let t = c.resolve(Text(text).font(Theme.Typography.headline).foregroundColor(.white))
         let m = t.measure(in: CGSize(width: 280, height: 60))
         let w = m.width + 20, h = m.height + 10
@@ -220,6 +284,25 @@ struct InkLayer: View {
         let box = CGRect(x: x, y: y, width: w, height: h)
         c.fill(Path(roundedRect: box, cornerRadius: h / 2), with: .color(color))
         c.draw(t, in: box.insetBy(dx: 10, dy: 5))
+        return box
+    }
+}
+
+/// The X that clears one mark.
+struct InkCloseButton: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Circle().fill(Color.black.opacity(0.75)))
+                .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear this note")
     }
 }
 
@@ -241,12 +324,20 @@ struct PillContent: View {
     }
 }
 
+/// Takes the first click although its window never becomes key.
+final class OverlayHostingView: NSHostingView<OverlayRootView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Owns the overlay windows and steps the model at 60 Hz.
 public final class OverlayController {
     public let model: BuddyModel
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
+    private var wake: AnyCancellable?
+    /// Steps per second drop to 10 while nothing moves (`BuddyModel.resting`).
+    static let fast = 1.0 / 60, slow = 0.1
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
@@ -254,10 +345,14 @@ public final class OverlayController {
 
     public func show() {
         rebuild()
-        timer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        schedule(Self.fast)
+        // Any change of the model ends the slow steps at once.
+        wake = model.objectWillChange.sink { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, let t = self.timer, t.timeInterval > Self.fast * 2 else { return }
+                self.schedule(Self.fast)
+            }
+        }
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -265,7 +360,15 @@ public final class OverlayController {
         }
     }
 
+    private func schedule(_ interval: Double) {
+        timer?.invalidate()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
     public func hide() {
+        wake = nil
         timer?.invalidate()
         timer = nil
         panels.forEach { $0.orderOut(nil) }
@@ -293,8 +396,9 @@ public final class OverlayController {
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
+            p.sharingType = visibleToCapture ? .readOnly : .none
             let b = CGDisplayBounds(id)
-            let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
+            let host = OverlayHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
             p.contentView = host
             p.orderFrontRegardless()
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
@@ -305,14 +409,18 @@ public final class OverlayController {
     func step() {
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
-        // Clicks pass through except over a pill.
+        let screen = panels.map { CGDisplayBounds($0.displayID) }.first { $0.contains(pointer) }
+        if let screen { model.hoverInk(pointer: pointer, on: screen) }
+        // Clicks pass through except over a pill or a note's X.
         let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
-        OwnWindows.setTakingClicks(pill.map { [$0] } ?? [])
-        let overPill = pill?.contains(pointer) ?? false
-        for p in panels where p.ignoresMouseEvents == overPill {
-            p.ignoresMouseEvents = !overPill
+        let targets = [pill, model.inkClose?.rect].compactMap { $0 }
+        OwnWindows.setTakingClicks(targets)
+        let overTarget = targets.contains { $0.contains(pointer) }
+        for p in panels where p.ignoresMouseEvents == overTarget {
+            p.ignoresMouseEvents = !overTarget
         }
+        if let t = timer, model.resting, t.timeInterval < Self.slow { schedule(Self.slow) }
     }
 }

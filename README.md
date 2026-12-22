@@ -88,13 +88,13 @@ flowchart LR
   </picture>
 </p>
 
-- **Native macOS app.** Just a cloud floating at the top centre of your screen (no Dock icon, no menu bar item) with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
+- **Native macOS app.** It lives in the MacBook notch (no Dock icon, no menu bar item, no floating window) with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
 - **Spoken replies (off by default).** Replies show in Freefall's bubble. Turn on Settings > Voice > Speak replies to hear them too, on your Mac with no key and no network (an OpenAI voice is optional; ⌃Space or Esc stops it at once). Even then Freefall stays quiet while Live listens, so the microphone never takes its voice for a new request.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
 - **Voice in.** Live microphone or a WAV file. Partial transcripts are checked while you speak, and the agent starts as soon as the request is complete. In the app, push-to-talk audio streams to OpenAI realtime transcription while you hold ⌃Space (`stt_stream`, needs an OpenAI key), so the request is ready right after you let go; if that fails, the whole clip goes to `stt` as before.
 - **Steer it while it works.** Say or type a change during a task ("no, the second one", "also cc Maria", "use Safari instead") and the running task takes it, keeping what it has done so far. Typed or push-to-talk input during a task is always a follow-up; hands free, a sentence that reads as a new request still replaces the task. "Stop" stops.
-- **Custom instructions.** Tell it once how you like things done and it keeps that for every later request: "remember that I prefer Apple Mail over Gmail", "from now on save exports to the Reports folder", "always reply in Portuguese". "What are your instructions" shows them, "forget that…" or "forget your instructions" removes them. They live in `~/.freefall/instructions.md`, one per line, which you can also edit by hand. They never loosen the safety checks.
+- **Custom instructions.** Tell it once how you like things done and it keeps that for every later request: "remember that I prefer Apple Mail over Gmail", "from now on save exports to the Reports folder", "always reply in Portuguese". "What are your instructions" shows them, "forget that…" or "forget your instructions" removes them. They live in `~/.freefall/instructions.md`, one per line, which you can also edit by hand. They never loosen the safety checks. A cloud live model gets them too.
 - **Instant commands, no model.** "Scroll down", "next tab", "zoom in", "press cmd+t", "click", "type hello", "open Safari", and "again" or "a little more" after a scroll run in about a millisecond with no model call and no key, through the same safety gate and mode as everything else. Anything else goes to the model. See [Command grammar](#command-grammar).
 - **Commands run as they stream.** The planner writes one command per line (`click`, `type`, `press`, `drag`, `scroll`, ...) and each line runs the moment it is complete.
 - **Fast decision model.** Bounded questions (is this speech for me, is the step done, is this action risky, is the plan stale) go to a typed decision backend: OpenAI Decisions, structured output from any provider, TypeSafe, or an offline heuristic.
@@ -103,7 +103,7 @@ flowchart LR
 - **Six clocks.** Every action logs observation, transport, inference, dispatch, app response and feedback time to local JSONL. `freefall replay` prints the table; `freefall stats` gives p50, p95 and p99 for each clock across all your runs, plus token totals; `freefall bench` measures capture and provider latency. `latency = "fast"` in the config sends smaller screenshots for a quicker first action, `"accurate"` larger, sharper ones (`"balanced"` is the default).
 - **MCP server.** `freefall mcp` lets other agents (Claude Code, Codex, Cursor) watch the screen, start tasks and send commands through the same safety gate. See [Use it from other agents](#use-it-from-other-agents-mcp).
 - **Brain server.** `freefall serve` runs the planner, decision model, safety gate and task list behind a local WebSocket. The macOS app streams frames and audio to it.
-- **Out of your way.** The app acts in Background mode by default and asks only before sending, deleting, paying or entering a password. Esc twice stops everything. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
+- **Out of your way.** The app acts in Background mode by default and, in Full access (its default), asks only before paying or deleting something it did not create. Choose Default permissions to be asked before sending and entering passwords too. Esc twice stops everything. The command line stays dry-run unless you pass `--live`. See [Safety](#safety).
 
 ## Command line
 
@@ -148,29 +148,29 @@ freefall replay                                                        # timing 
 
 ## Live mode (preview)
 
-Live mode is hands free: you turn it on once and then just talk. It is separate from the `--live` flag, which only turns off dry-run. There are two kinds.
+Live mode is hands free: you turn it on once and then just talk. It is separate from the `--live` flag, which only turns off dry-run. There are two kinds. After an hour, and every hour after that, it reminds you that it is still listening (`live_reminder_min`, 0 turns that off).
 
-**Local Live (default, no key).** `live_provider = "local"`. The microphone stays open and nothing leaves the Mac for listening:
+**Local Live (default).** `live_provider = "local"`. The microphone stays open and a detector on the Mac listens. What it hears as speech goes to your speech-to-text and your planner, which are cloud services by default; nothing leaves the Mac for listening only if both are local:
 
 1. a voice detector on the Mac cuts what it hears into sentences (it waits about 0.7 s of quiet, so a breath mid-sentence does not cut you off);
-2. each sentence goes to your speech-to-text (`stt`, for example `ollama:gemma4:e2b` or `openai-compatible:gemma4:e2b`);
+2. each sentence goes to your speech-to-text (`stt`: OpenAI by default, which needs a key; on the Mac with for example `ollama:gemma4:e2b` or `openai-compatible:gemma4:e2b`);
 3. a short yes/no question to a text model decides whether you were talking to Freefall or to someone else (a call, a person in the room, a video). By default that model is the planner itself, so no second large model is loaded; set `live_listen_model` to use another one. Saying "Freefall" in the sentence always counts as talking to it;
 4. a request meant for Freefall runs exactly like push to talk: read back or announced per the permission mode, instant commands, then the planner on the newest screen frame.
 
-While a task runs, "stop" or "cancel" stops it, and a new request meant for Freefall replaces it. "Yes" or "no" answers a read-back. Freefall does not speak while Live listens: what it would say (the read-back, the announcement, how a task ended) shows in its bubble, so the microphone never hears Freefall and takes it for a new request. With no model to judge (a scripted planner), everything heard counts, as with push to talk.
+While a task runs, "stop" or "cancel" stops it, and a sentence that says "Freefall" changes it or, if it reads as a new request, replaces it. Anything else you say is ignored until the task ends. "Yes" or "no" answers a read-back. Freefall does not speak while Live listens: what it would say (the read-back, the announcement, how a task ended) shows in its bubble, so the microphone never hears Freefall and takes it for a new request. With no model to judge (a scripted planner), everything heard counts, as with push to talk.
 
 **Cloud Live.** `gemini-live:<model>` or `openai-realtime:<model>` keeps one realtime multimodal model connected: it hears your raw microphone audio (no transcription step in between), sees the screen as a continuous low-frame-rate video (about one frame per second while you talk or it acts, one every 3 s when idle) and acts through tool calls while you are still speaking. These need the provider's key. The points below are about cloud Live, except the safety ones, which hold for both.
 
 - **Video.** `live_video = "continuous"` (default) sends the whole screen at that steady rate, changed or not, so the model sees animations and slow page loads as they happen. `"changes"` sends only frames that changed, and small changes as crops, for fewer tokens.
 - **Moving targets.** Just before each click on a target `find` returned, Freefall looks for it again if the screen changed since, so a button that moved or animated is hit where it is now. If it is gone, the click is refused and the model is told to find it again.
-- **On by default.** The app starts in Live mode once you have turned it on yourself at least once, when the live model needs no key (local) or its key is saved, and you already agreed to where your screen and voice go. Turning Live off in the Freefall bar (or Settings > Voice > Start in Live mode) keeps it off. Settings > Voice > Live model picks Local, Gemini Live or OpenAI Realtime. If Live cannot start (for example a cloud model without its key), the app says why and turns Live off, so push to talk keeps working.
+- **On by default.** The app starts in Live mode once you have turned it on yourself at least once, when the live model is local or its key is saved, and you already agreed to where your screen and voice go. Turning Live off in the Freefall bar (or Settings > Voice > Start in Live mode) keeps it off. Say "turn Live off" to end it for now. Settings > Voice > Live model picks Local, Gemini Live or OpenAI Realtime. If Live cannot start (for example a cloud model without its key), the app says why and turns Live off, so push to talk keeps working.
 
 - **Tools.** `act` runs command lines, `find` resolves a described target from the target app's accessibility tree first and falls back to a grounding model, `check` asks the decision model whether something is done, `say` shows text in the speech bubble, and `task` hands longer multi-step work to the regular planner.
-- **Same safety.** Every action goes through the same gate as the rest of Freefall: confirmation for sends, deletes, payments and credentials, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
+- **Same safety.** Every action goes through the same gate as the rest of Freefall: the same confirmations for your permission mode, the Dry-run, Background and Drive modes, and Esc twice. Raw coordinates are only accepted near something `find` returned.
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `local` (default), `gemini-live:<model>` or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
-Turn it on with **Live** in the Freefall bar (click the cloud), or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
+Turn it on with **Live** in the Freefall bar (click the notch), or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
 
@@ -185,7 +185,7 @@ Live mode is a preview. Results with real models are still being measured, and t
   <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
-Freefall for Mac lives in `app/` (Swift, macOS 14 or later). On screen it is just a cloud pinned to the top centre of the main screen, with no Dock icon and no menu bar item. Click the cloud to open the bar under it, where you type or talk, see what Freefall is doing now in plain words, turn Live on or off, and stop it. The bar folds back into the cloud when Freefall gets to work, on Esc, or when you click elsewhere. While Freefall works the cloud changes colour and breathes; hover it for Stop (Esc twice stops it from anywhere). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
+Freefall for Mac lives in `app/` (Swift, macOS 14 or later). On screen it lives in the notch, with no Dock icon and no menu bar item: the notch is a little wider, with a small cloud on its left and a status dot on its right. Click the notch to open the bar out of it, where you type or talk, see what Freefall is doing now in plain words, turn Live on or off, and stop it. The bar folds back into the notch when Freefall gets to work, on Esc, or when you click elsewhere. While Freefall works the cloud changes colour and breathes; hover the notch for Stop (Esc twice stops it from anywhere). On a screen without a notch, Freefall is a black tab of the same shape at the top centre. It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
 make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
@@ -202,9 +202,9 @@ To run the brain yourself (another port, a remote machine, your own keys from th
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
-**Start and stop like Skydive.** Pressing **⌃⌥Space** starts a session: Live comes on if you have used it before, otherwise the bar opens under the cloud. **Esc twice**, the Stop on the cloud, or ⌃⌥Space again stops and exits: the task stops, Live goes off and the bar folds back into the cloud.
+**Start and stop like Skydive.** Pressing **⌃⌥Space** starts a session: Live comes on if you have used it before, otherwise the bar opens out of the notch. **Esc twice**, the Stop on the notch, or ⌃⌥Space again stops and exits: the task stops, Live goes off and the bar folds back into the notch.
 
-**Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. Or type in the Freefall bar (click the cloud). The shortcut is shown on the last onboarding screen, in the bar's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
+**Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. Or type in the Freefall bar (click the notch). The shortcut is shown on the last onboarding screen, in the bar's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
@@ -212,7 +212,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 |---|---|
 | Screen Recording | frames for the model |
 | Accessibility | pressing buttons, focusing fields and inserting text; posting input; noticing when you touch the mouse or keyboard |
-| Microphone | push to talk, open only while ⌃Space is held |
+| Microphone | your voice: open while ⌃Space is held, and all the time while Live is on |
 | Input Monitoring | only if macOS refuses the listen-only input tap without it |
 
 **Four modes.** Pick one in Settings.
@@ -226,7 +226,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 | Dry-run | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
 | Background (app default) | Acts in the app it is working on through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
-| Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight, draw an arrow or float a text callout that explains the step. For a task with several steps it coaches: it shows one step, waits for you to do it, then shows the next (`guide_coach`, on by default). Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
+| Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight, draw an arrow, sketch freehand, float a text callout that explains the step, or keep a list in a panel at the side of the screen. For a task with several steps it coaches: it shows one step, waits for you to do it, then shows the next (`guide_coach`, on by default). Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
 
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
@@ -438,11 +438,13 @@ task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N            type #N "text"      focus #N             (accessibility element N)
 open "Safari"       open "Downloads"                        (open an app or a folder)
-point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
+point X Y ["label"] | point #N ["label"]                     (show a place, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 circle #N           highlight #N                             (ink around element N)
 callout X Y "text" [small|medium|large] [above|below|left|right] [blue|green|orange|red|purple|yellow|#rrggbb]
 callout #N "text" [...]                                      (a floating text box)
+draw X1 Y1 X2 Y2 [X3 Y3 ...] [colour]                        (a freehand line, up to 60 points)
+panel "Title" "text" [left|right] [colour]                   (a card at the side of the screen; \n starts a new line)
 ```
 
 **Instant commands.** These requests skip the model: the brain matches them first and sends the lines above through the same safety gate and mode.
@@ -453,6 +455,7 @@ callout #N "text" [...]                                      (a floating text bo
 | next tab, previous tab | `press control+tab`, `press control+shift+tab` |
 | zoom in, zoom out | `press cmd+=`, `press cmd+-` |
 | make your notes bigger, use green for your notes, your labels are too small, reset your notes | changes how callouts look from now on (size and colour, kept in `~/.freefall/overlay.json`); a callout line that names its own size or colour keeps it |
+| clear your notes, hide your drawings, close your panel; while something Freefall drew is up also clear the arrows, remove those notes, clear the screen | `clear`: wipes every note and mark Freefall drew. They stay until you do: ask, press Esc once, or move the pointer onto one and click the X at its top-left corner (set `notes_stay = false` to have them fade after a few seconds instead). A mark that points at something also fades when its window is scrolled, moved, resized or closed, or when another window comes to the front; panels stay. A new Guide question clears the last answer's marks |
 | press cmd+t, press return | `press ...` |
 | click, double click, right click | at the pointer when you release ⌃Space |
 | click Send, press the Save button | `press #N` when exactly one element of the target app has that name; otherwise the model plans it |
@@ -469,16 +472,17 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|
 | Screen frames | Every window on the display you use | That app's windows only, the rest black |
-| Voice | While you hold ⌃Space, or always while Live is on | Same |
+| Voice | While you hold ⌃Space, or while Live is on (local Live: only what sounds like speech) | Same |
 | Accessibility text | The app being acted on; never password fields | That app only; never password fields |
 
 | Who gets it | What | How often |
 |---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google) | Newest frame, task, accessibility text | Once per planning turn |
-| Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
-| OpenAI, if its key is saved | Push-to-talk audio; the action and frame for the safety check | Per push to talk; per click or typed text |
+| Your model (OpenRouter, OpenAI, Anthropic, Google) | Newest frame, task, accessibility text, your last few requests, custom instructions, lessons from earlier tasks, the name of the app in front (not in Private mode) | Once per planning turn |
+| Your model, while local Live is on | The text of what it heard, to judge if you meant Freefall | Per sentence |
+| Cloud Live model, if you pick one (Google or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
+| OpenAI, if its key is saved | Push-to-talk and local Live audio; the action and frame for the safety check; the request and frame to check a task is done | Per push to talk or sentence; per step the offline check flags; at the end of a task |
 
-A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode. Planner requests through OpenRouter go only to hosts with zero data retention by default (`openrouter_privacy`); [DATA-RETENTION.md](DATA-RETENTION.md) lists what each provider keeps.
+A local model keeps it all on your Mac if speech-to-text (`stt`) and the decision model (`decider`) are local too. Settings > Privacy switches between the whole screen and Private mode. Planner requests through OpenRouter go only to hosts with zero data retention by default (`openrouter_privacy`); [DATA-RETENTION.md](DATA-RETENTION.md) lists what each provider keeps.
 
 Set `redact_pii = true` to replace email addresses, phone, card, social security and IBAN numbers in the accessibility text with tags such as `[email]` before it goes to a model. Screenshots are sent unchanged, so pair it with Private mode or a local model. It is off by default because the planner sometimes needs that text, such as a recipient's address, to pick the right element.
 
@@ -487,14 +491,14 @@ Set `redact_pii = true` to replace email addresses, phone, card, social security
 Freefall acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
-- **Permissions: Default or Full access** (Settings > Safety). Default repeats each spoken or typed request back ("You asked me to ... Should I go ahead?") and acts only after you say yes, type yes, or press the button. Quick commands ("scroll down", "next tab", "click Send") skip the read-back; the send/delete/pay/password confirmation below still applies to them. Full access (the app's default) says the request out loud and acts at once. It asks only before paying or buying and before deleting something it did not create; sends, typing into a terminal and every other step run without asking. Full access keeps every hard block (`sudo`, `curl | sh`, disk erase and the rest) except one: it may `rm` a file or folder it created itself with a plain `mkdir` or `touch` in a terminal. It remembers those paths across restarts in `~/.freefall/created-paths.json` (owner-only), forgets a path once it is deleted or gone, and ignores the file if anyone else could write to it. System files (anything outside your home folder or `/tmp`, and `~/Library`, `~/.ssh` and shell profiles) stay blocked even then. Dry-run and Guide never ask, because they never act.
-- **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first. Typing into a terminal app (Terminal, iTerm2, Warp, Ghostty and others) and pressing Return there also ask, because a typed command can do anything. Everything else runs without a prompt. Settings > Safety turns confirmations off entirely.
-- **Off limits and extra care.** Clicks, typing and key presses are refused while a password manager or Keychain Access is in front, and every one asks first in System Settings. Screen text that reads like orders to the AI ("ignore previous instructions") makes every later step in that run ask. The same click more than 3 times in a row is refused, and a confirmation answered within half a second counts as no. Add your own lists in the config: `blocked_apps = ["Slack"]` keeps Freefall from acting in those apps, and `allowed_apps = ["Mail", "Notes"]` keeps it to those. See [THREAT-MODEL.md](THREAT-MODEL.md).
+- **Permissions: Default or Full access** (Settings > Safety). Default shows each spoken or typed request back to you ("You asked me to ... Should I go ahead?") and acts only after you say yes, type yes, or press the button. Quick commands ("scroll down", "next tab", "click Send") skip the read-back; the send/delete/pay/password confirmation below still applies to them. Full access (the app's default) shows what it is about to do and acts at once. It asks only before paying or buying and before deleting something it did not create; sends, typing into a terminal and every other step run without asking. Full access keeps every hard block (`sudo`, `curl | sh`, disk erase and the rest) except one: it may `rm` a file or folder it created itself with a plain `mkdir` or `touch` in a terminal. It remembers those paths across restarts in `~/.freefall/created-paths.json` (owner-only), forgets a path once it is deleted or gone, and ignores the file if anyone else could write to it. System files (anything outside your home folder or `/tmp`, and `~/Library`, `~/.ssh` and shell profiles) stay blocked even then. Dry-run and Guide never ask, because they never act.
+- **Asks only before what you cannot undo.** On the command line and in Default permissions, sending a message or email, deleting, purchases and payments, and entering credentials ask first. Typing into a terminal app (Terminal, iTerm2, Warp, Ghostty and others) and pressing Return there also ask, because a typed command can do anything. Everything else runs without a prompt. In Default, Settings > Safety turns confirmations off entirely. Full access, the app's default, skips most of these asks (see above).
+- **Off limits and extra care.** Clicks, typing and key presses are refused while a password manager or Keychain Access is in front, and, except in Full access, every one asks first in System Settings. Screen text that reads like orders to the AI ("ignore previous instructions") makes every later step in that run ask; in Full access the model is only warned. The same click more than 3 times in a row is refused, and a confirmation answered within half a second counts as no. Add your own lists in the config: `blocked_apps = ["Slack"]` keeps Freefall from acting in those apps, and `allowed_apps = ["Mail", "Notes"]` keeps it to those. See [THREAT-MODEL.md](THREAT-MODEL.md).
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
-- **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing pauses the agent at once; a task carries on when you have been still for a moment, looking at the screen again first (set `resume_after_takeover = false` to end it instead, and it always ends if you take over during the pause before a send or a delete). In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
+- **Your input wins.** In the CLI with `--live` and in the app's Drive and Dry-run modes, moving the mouse or typing pauses the agent at once; a task carries on when you have been still for a moment, looking at the screen again first (in the app, set `resume_after_takeover = false` to end it instead, and it always ends if you take over during the pause before a send or a delete). In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.
-- **Checks the whole plan, not only each step.** Shell text split across several typed lines is blocked like the whole command, typing into a terminal the plan just opened asks first, and select all followed by delete or typing asks first.
-- **No telemetry.** Timing logs stay on your machine under `~/.freefall/runs`, owner-only, and are deleted after 30 days (`runs_keep_days`, `runs_keep_files`); `freefall purge` deletes them all now. Typed text in them is replaced by its length. Settings > Privacy > Zero retention (or `zero_retention = true`) keeps your requests, transcripts and typed text off the disk entirely. Frames go only to the model providers you choose; use a local model if that is not acceptable.
+- **Checks the whole plan, not only each step.** Shell text split across several typed lines is blocked like the whole command, and typing into a terminal the plan just opened, or select all followed by delete or typing, asks first (not in Full access).
+- **No telemetry.** Timing logs stay on your machine under `~/.freefall/runs`, owner-only, and are deleted after 30 days (`runs_keep_days`, `runs_keep_files`); `freefall purge` deletes them all now. Typed text in them is replaced by its length. Settings > Privacy > Zero retention (or `zero_retention = true`) keeps new requests, transcripts and typed text off the disk; [DATA-RETENTION.md](DATA-RETENTION.md) says what to delete from before. Frames go only to the model providers you choose; use a local model if that is not acceptable.
 - **The brain answers only its app.** The brain the app starts accepts only that app's connection, and proves to the app that it is that brain. With Settings > Brain > Start the brain automatically on, the app never streams to a brain it did not start.
 - **MCP stays local.** HTTP binds to `127.0.0.1` and requires a bearer token. Anyone with the token can use the same brain and see screen images. Share it only with trusted clients.
 
@@ -506,7 +510,7 @@ What is checked, what is blocked and the known limits: [SAFETY.md](SAFETY.md). W
 
 **Where do my keys go?** The app keeps them in your login Keychain and passes the ones the brain needs (your model's key, the Live model's key, and OpenAI's for voice) to the brain it starts, as environment variables of that one process. A brain you start yourself, and the command line, read your environment instead. Keys are never written to files or logs, and provider errors that echo a key back are scrubbed before they are shown or logged.
 
-**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold ⌃Space or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. Pick a local model if nothing should leave the machine.
+**What leaves my Mac?** Your whole screen while Freefall runs (or one app's windows in Private mode), your voice while you hold ⌃Space or while Live is on, and the text of the app you are using, sent to the providers you picked. See [What leaves your computer](#what-leaves-your-computer). There is no telemetry. If nothing should leave the machine, pick a local model, a local `stt` and `decider = "local"` ([Run it fully local](#run-it-fully-local)).
 
 **Will it take over my mouse?** Only in Drive mode, which you have to allow in Settings. Dry-run posts nothing, and Background acts in your apps while your pointer stays put. Esc twice stops everything in every mode.
 

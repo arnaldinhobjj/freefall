@@ -174,6 +174,115 @@ final class FakeSink: PCMSink {
         #expect(b.ink.isEmpty && b.holdUntil == nil)
     }
 
+    @Test func aNoteThatStaysGetsAnXAndClosesWithItsLabel() throws {
+        let b = BuddyModel()
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let until = BuddyModel.now + BuddyModel.stayInkSeconds
+        let pair = UUID()
+        let box = CGRect(x: 400, y: 300, width: 16, height: 16)  // a small button
+        b.draw(.init(shape: "label", rect: box, color: .blue, until: until, text: "Save", closable: true, group: pair))
+        b.draw(.init(shape: "highlight", rect: box, color: .blue, until: until, closable: true, group: pair))
+        b.draw(.init(shape: "circle", rect: CGRect(x: 100, y: 100, width: 40, height: 40), color: .blue, until: until, closable: true))
+        b.draw(.init(shape: "rect", rect: CGRect(x: 600, y: 600, width: 40, height: 40), color: .blue, until: BuddyModel.now + 1))
+        b.advance(pointer: .zero, now: BuddyModel.now + 60)
+        #expect(b.ink.count == 3)  // only the short-lived one went
+
+        b.hoverInk(pointer: CGPoint(x: 700, y: 700), on: screen)
+        #expect(b.inkClose == nil)
+        b.hoverInk(pointer: CGPoint(x: 408, y: 308), on: screen)
+        let x = try #require(b.inkClose)
+        #expect(!x.rect.contains(CGPoint(x: 408, y: 308)))  // the button's centre still takes the click
+        b.hoverInk(pointer: CGPoint(x: x.rect.midX, y: x.rect.midY), on: screen)
+        #expect(b.inkClose == x)  // still there once the pointer reaches it
+        b.removeInk(x.id)
+        #expect(b.ink.map(\.shape) == ["circle"] && b.inkClose == nil)  // the label went with it
+    }
+
+    @Test func theXStaysOnScreenAndTextMarksUseTheirDrawnBox() throws {
+        let screen = CGRect(x: 1000, y: 0, width: 500, height: 400)
+        let r = BuddyModel.closeRect(for: CGRect(x: 1000, y: 0, width: 50, height: 50), on: screen)
+        #expect(screen.contains(r))
+        let corner = CGRect(x: 1000, y: 0, width: 16, height: 16)  // a button in the screen's corner
+        #expect(!BuddyModel.closeRect(for: corner, on: screen).contains(CGPoint(x: 1008, y: 8)))
+        let b = BuddyModel()
+        b.draw(.init(shape: "callout", rect: CGRect(x: 1100, y: 100, width: 1, height: 1), color: .blue,
+                     until: BuddyModel.now + 3600, text: "Type here", closable: true))
+        b.hoverInk(pointer: CGPoint(x: 1150, y: 150), on: screen)
+        #expect(b.inkClose == nil)  // not drawn yet
+        b.inkBox[b.ink[0].id] = CGRect(x: 1080, y: 118, width: 140, height: 34)
+        b.hoverInk(pointer: CGPoint(x: 1150, y: 130), on: screen)
+        #expect(b.inkClose?.id == b.ink[0].id)
+        b.clearInk()
+        #expect(b.inkBox.isEmpty && b.inkClose == nil)
+    }
+
+    @Test func theXSkipsHiddenMarksAndPrefersTheSmallest() {
+        let b = BuddyModel()
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), until = BuddyModel.now + 3600
+        let small = CGRect(x: 300, y: 300, width: 40, height: 40), p = CGPoint(x: 320, y: 320)
+        b.draw(.init(shape: "highlight", rect: small, color: .blue, until: until, clip: [], closable: true))
+        b.hoverInk(pointer: p, on: screen)
+        #expect(b.inkClose == nil)  // clipped away: nothing to see, nothing to close
+        b.draw(.init(shape: "highlight", rect: small, color: .blue, until: until, closable: true))
+        b.draw(.init(shape: "path", rect: CGRect(x: 100, y: 100, width: 600, height: 600), color: .blue, until: until, closable: true))
+        b.hoverInk(pointer: p, on: screen)
+        #expect(b.inkClose?.id == b.ink[1].id)
+    }
+
+    @MainActor @Test func aScrollFadesTheMarkAndItsLabelButNotAPanel() {
+        let o = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: o)
+        let until = BuddyModel.now + 3600, group = UUID(), at = CGRect(x: 100, y: 100, width: 40, height: 20)
+        for shape in ["label", "highlight"] {
+            o.model.draw(.init(shape: shape, rect: at, color: .blue, until: until, text: "Here", closable: true, group: group))
+        }
+        o.model.draw(.init(shape: "panel", rect: at, color: .blue, until: until, text: "Steps", side: "left", closable: true))
+        #expect(o.model.ink[2].place == nil)
+        // One of the two is enough: they were drawn together.
+        s.markWatch.drawn(o.model.ink[1].id, x: 120, y: 110, windows: [.init(id: 1, x: 0, y: 0, w: 500, h: 400)], now: s.clock.now())
+        s.marksScrolled(at: CGPoint(x: 300, y: 300), dx: 0, dy: -60, ours: false)
+        #expect(o.model.ink[0].until < until && o.model.ink[1].until < until && o.model.ink[2].until == until)
+        #expect(!o.model.ink[0].closable && o.model.ink[2].closable)
+    }
+
+    @Test func markWindowsLeavesOutMenusInvisibleAndClickThroughWindows() {
+        func row(_ id: Int, pid: Int32, layer: Int = 0, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowNumber as String: NSNumber(value: id), kCGWindowOwnerPID as String: NSNumber(value: pid),
+             kCGWindowLayer as String: NSNumber(value: layer), kCGWindowAlpha as String: NSNumber(value: alpha),
+             kCGWindowBounds as String: ["X": CGFloat(1), "Y": CGFloat(2), "Width": CGFloat(300), "Height": CGFloat(200)]]
+        }
+        let rows = [row(1, pid: 7, layer: 1000), row(2, pid: 7, layer: 27), row(3, pid: 8, layer: 101), row(4, pid: 8, alpha: 0), row(5, pid: 8)]
+        let got = MarkWindows.list(rows, own: 7, clickThrough: [1])
+        #expect(got.map(\.id) == [2, 5] && got.map(\.own) == [true, false])
+        #expect(got[1] == MarkWatch.Window(id: 5, x: 1, y: 2, w: 300, h: 200))
+    }
+
+    @Test func aPanelReplacesTheOneOnItsSideAndAStrokeKeepsItsEnds() {
+        let b = BuddyModel()
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), until = BuddyModel.now + 3600
+        for (side, title) in [("left", "One"), ("right", "Two"), ("left", "Three")] {
+            b.draw(.init(shape: "panel", rect: screen, color: .blue, until: until, text: "x", side: side, closable: true, title: title))
+        }
+        #expect(b.ink.compactMap(\.title) == ["Two", "Three"])
+        let pts = [CGPoint(x: 10, y: 10), CGPoint(x: 50, y: 80), CGPoint(x: 90, y: 20)]
+        let box = InkLayer.stroke(pts).boundingRect
+        #expect(abs(box.minX - 10) < 0.5 && abs(box.maxX - 90) < 0.5)
+        #expect(!InkLayer.stroke(Array(pts.prefix(2))).isEmpty && InkLayer.stroke([pts[0]]).isEmpty)
+        let parsed = ClientSession.points(.array([.array([.number(1), .number(2)]), .string("x"), .array([.number(3)])]))
+        #expect(parsed.count == 1 && parsed[0].x == 1 && parsed[0].y == 2)
+    }
+
+    @MainActor @Test func theBrainSaysWhetherNotesStayAndCanClearThem() {
+        let o = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: o)
+        #expect(!s.notesStay)
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": .string("s"), "notes_stay": .bool(true)]))
+        #expect(s.notesStay)
+        o.model.draw(.init(shape: "circle", rect: .zero, color: .blue, until: BuddyModel.now + 60))
+        s.ink(InkDraw(shape: "clear", params: .object([:])))  // works before the first frame too
+        #expect(o.model.ink.isEmpty)
+    }
+
     @MainActor @Test func escapeClearsInkAndStopsSpeech() {
         let s = ClientSession(config: SessionConfig())
         let fake = FakeSpeech()

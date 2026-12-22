@@ -10,8 +10,10 @@ and Screen Recording allowed, and about two hours.
 1. `freefall bg-stats --reset` so only this pass is counted.
 2. Make sure zero retention is off (Settings > Privacy), or nothing is counted.
 3. Start the brain with the model you use day to day: `freefall serve`.
-4. Use test accounts or throwaway content. Steps that would send something
-   stop at the confirmation pill: press Cancel.
+4. Use test accounts or throwaway content. Set Settings > Safety > Permissions
+   to Default, so that steps that would send something stop at the
+   confirmation pill: press Cancel. In Full access they are only delayed by
+   3 seconds.
 
 ## For each app
 

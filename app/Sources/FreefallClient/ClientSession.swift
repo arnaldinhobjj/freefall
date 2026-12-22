@@ -96,6 +96,8 @@ public final class ClientSession {
     public let connection: BrainConnection
     public let overlay: OverlayController?
     public private(set) var sessionID: String?
+    /// Marks wait to be cleared instead of fading (`notes_stay` in the brain's config).
+    var notesStay = false
     public private(set) var busy = false
     public private(set) var stopped = false
     var capturer: ScreenCapturer?
@@ -108,6 +110,8 @@ public final class ClientSession {
 
     func backend(for command: WireCommand) -> Executor? {
         guard !stopped else { return nil }
+        // Private mode with no app picked shares nothing and acts on nothing.
+        if config.captureMode == .app, config.targetApp == nil, command.mode != InputMode.dryRun.rawValue { return nil }
         if command.mode == InputMode.dryRun.rawValue { return simulation }
         guard command.mode == config.mode.rawValue,
               config.mode != .drive || config.driveConsent else { return nil }
@@ -122,6 +126,10 @@ public final class ClientSession {
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var stateTimer: Timer?
+    /// Fades marks whose window scrolled, moved or went behind another.
+    var markWatch = MarkWatch()
+    /// When the last command that acted on an app ended (session clock).
+    var lastCommandAt = -Double.infinity
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
@@ -175,7 +183,9 @@ public final class ClientSession {
         let interrupts = config.interruptsOnInput
         t.agentBusy = { [weak self] in
             guard let self, interrupts else { return false }
-            return self.busy || !self.executor.held.isEmpty
+            // Also in the pause before a send, and after a takeover, so the
+            // session knows whether the user is still busy.
+            return self.busy || !self.executor.held.isEmpty || self.reviewing || self.tookOverAt != nil
         }
         t.onDecision = { [weak self] d, _ in
             DispatchQueue.main.async { self?.userInput(d) }
@@ -183,9 +193,13 @@ public final class ClientSession {
         t.onEscape = { [weak self] in
             DispatchQueue.main.async { self?.escapePressed() }
         }
+        t.onScroll = { [weak self] e in  // the tap runs on the main run loop
+            guard let self, let x = e.x, let y = e.y else { return }
+            self.marksScrolled(at: CGPoint(x: x, y: y), dx: e.dx, dy: e.dy, ours: false)
+        }
         if !t.start() {
-            if config.mode == .drive {
-                events.disconnected("Drive requires Input Monitoring")
+            if Self.needsInputTap(config.mode) {  // it acts for real: Esc must be able to stop it
+                events.disconnected("Allow Accessibility or Input Monitoring for Freefall in System Settings, so Esc can stop it")
                 return
             }
             events.log("input tap unavailable; user takeover detection is off")
@@ -194,10 +208,15 @@ public final class ClientSession {
         connection.connect()
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onConfirm = { [weak self] id, ok in
+            self?.tookOverAt = nil  // moving to the button and clicking it is an answer, not a takeover
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
         }
         installCrashRelease()
     }
+
+    /// Modes that act on the Mac never run without the Esc stop. Guide and
+    /// Dry-run act on nothing, so they may.
+    static func needsInputTap(_ mode: InputMode) -> Bool { mode == .drive || mode == .background }
 
     public func close() {
         stopped = true
@@ -205,15 +224,20 @@ public final class ClientSession {
         connection.onOpen = nil
         connection.onClose = nil
         halt(nack: nil)
+        work.sync {}  // the app may quit next: nothing stays held down
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
+        if let o = screenObserver { NotificationCenter.default.removeObserver(o) }
+        screenObserver = nil
         capturing = true  // no more retries
         closed = true
         captureRetry?.invalidate()
         capturer?.stop()
         frameWindow.reset()
         tap?.stop()
+        overlay?.model.clearInk()  // Esc and "clear" cannot reach the marks any more
         stateTimer?.invalidate()
+        if let m = overlay?.model, m.state != .error { m.set(state: .idle) }  // "Working" must not outlive the session
         connection.close()
     }
 
@@ -231,18 +255,42 @@ public final class ClientSession {
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
         events.log("connected to brain, mode \(config.mode.rawValue)")
         if config.captureEnabled { startCapture() }
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.checkMarks()
+            self?.publishState()
+        }
     }
 
     func startCapture() {
+        captureRun = UUID()
+        let run = captureRun
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
-            DispatchQueue.main.async { self?.sendFrame(f) }
+            DispatchQueue.main.async {
+                guard let self, self.captureRun == run else { return }  // from a capture since replaced
+                self.sendFrame(f)
+            }
         }
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
-        c.onError = { [weak self] e in
+        c.onError = { [weak self, weak c] e in
             DispatchQueue.main.async {
-                self?.events.log(e)
-                if e.contains("target app exited") { self?.capturing = false }
+                guard let self else { return }
+                self.events.log(e)
+                if e.contains("target app exited"), self.capturer === c { self.capturing = false }
+            }
+        }
+        c.onStreamEnded = { [weak self, weak c] byUser in
+            DispatchQueue.main.async {
+                guard let self, self.capturer === c, !self.closed else { return }
+                if byUser {  // the user ended screen sharing: do not start it again
+                    self.sharingEnded = true
+                    self.userStop()  // nothing may act on a screen it cannot see
+                    self.overlay?.model.showError("Screen sharing was stopped")
+                    return
+                }
+                // Without frames the brain would keep acting on the last picture.
+                self.capturing = false
+                self.forgetLayout()
+                self.retryCaptureLater()
             }
         }
         capturer = c
@@ -250,6 +298,7 @@ public final class ClientSession {
         Task {
             do { try await c.start() } catch {
                 await MainActor.run {
+                    guard self.capturer === c else { return }  // replaced meanwhile
                     self.capturing = false
                     self.events.log("capture failed: \(error.localizedDescription)")
                     self.retryCaptureLater()
@@ -257,6 +306,36 @@ public final class ClientSession {
             }
         }
         watchTargetApp()
+        watchDisplays()
+    }
+
+    /// The user ended screen sharing from macOS: capture stays off for this session.
+    var sharingEnded = false
+    var screenObserver: NSObjectProtocol?
+    /// The running capture: frames of an earlier one that are still on their way are dropped.
+    var captureRun = UUID()
+    /// Frames up to this number were taken with a display layout that is gone.
+    var staleLayoutSeq: UInt32 = 0
+
+    /// A new resolution or display arrangement: the running capture still maps
+    /// with the old one, so clicks would land in the wrong place. Start again.
+    func watchDisplays() {
+        guard screenObserver == nil else { return }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.closed, self.capturing, !self.sharingEnded, let c = self.capturer,
+                  !Displays.all().contains(c.fullDisplay) else { return }
+            self.events.log("capture: the display changed, starting again")
+            self.forgetLayout()
+            c.stop()
+            self.startCapture()
+        }
+    }
+
+    /// Nothing may be clicked from the frames so far: their mapping is gone.
+    func forgetLayout() {
+        staleLayoutSeq = frameSeq
+        latest = nil
     }
 
     /// False when target-app capture refused (app not on screen yet) or the
@@ -270,7 +349,7 @@ public final class ClientSession {
     /// grant belongs to an earlier build): try again every few seconds, so
     /// granting it in System Settings starts frames without a reconnect.
     func retryCaptureLater() {
-        guard !closed, captureRetries < 120 else { return }
+        guard !closed, !sharingEnded, captureRetries < 120 else { return }
         captureRetries += 1
         captureRetry?.invalidate()
         captureRetry = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
@@ -297,7 +376,7 @@ public final class ClientSession {
         let ws = NSWorkspace.shared.notificationCenter
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let self, self.connection.isOpen, !self.capturing else { return }
+                guard let self, self.connection.isOpen, !self.capturing, !self.sharingEnded else { return }
                 self.capturer?.stop()
                 self.events.log("capture: retrying target app")
                 self.startCapture()
@@ -306,6 +385,14 @@ public final class ClientSession {
         appObservers = [
             ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: retry),
             ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: retry),
+            // Its exit is otherwise noticed only while encoding a frame, and a
+            // closed app sends none, so the relaunch would be ignored.
+            ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+                guard let self, let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let pid = self.capturer?.bound?.pid, a.processIdentifier == pid else { return }
+                self.capturer?.stop()
+                self.capturing = false
+            },
         ]
     }
 
@@ -327,6 +414,7 @@ public final class ClientSession {
 
     public func resumeInput() {
         stopped = false
+        tookOverAt = nil  // this input is a request, not a takeover
         tap?.resetKillSwitch()
     }
 
@@ -335,7 +423,10 @@ public final class ClientSession {
         send(EventType.inputTextAppend, ["text": text])
     }
 
+    /// Nothing before the brain's session.created: it closes a socket whose
+    /// first message is not session.create.
     public func sendAudio(_ chunk: Data, seq: UInt32) {
+        guard sessionID != nil else { return }
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
@@ -343,6 +434,7 @@ public final class ClientSession {
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
+        guard sessionID != nil else { return }
         let p = Displays.pointer
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
     }
@@ -388,8 +480,16 @@ public final class ClientSession {
     /// screen that sat in a send queue.
     var frameWindow = FrameSendWindow<CapturedFrame>(limit: 2)
 
-    func sendFrame(_ f: CapturedFrame) {
+    /// Frames are numbered per session, not per capturer: the brain refuses a
+    /// number it has passed, so a restarted capture must carry on counting.
+    var frameSeq: UInt32 = 0
+
+    func sendFrame(_ frame: CapturedFrame) {
         guard connection.isOpen else { return }
+        captureRetries = 0
+        frameSeq &+= 1
+        var f = frame
+        f.seq = frameSeq
         if let now = frameWindow.offer(f) { transmit(now) }
     }
 
@@ -482,7 +582,7 @@ public final class ClientSession {
         guard !busy else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
-                                               hasTarget: config.isPrivate, targetPID: targetPID)
+                                               hasTarget: config.captureMode == .app, targetPID: targetPID)
         let s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded())
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
@@ -504,10 +604,13 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                notesStay = c.notes_stay ?? false
                 events.connected(c)
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
+                reviewing = BuddyState.isReview(l.label)
+                if l.label == "Listening" { tookOverAt = nil }  // nothing runs any more
                 if l.label == "Paused" || l.label == "Listening" { halt(nack: nil) }
                 overlay?.model.setLabel(l.label, detail: l.detail)
                 events.label(l)
@@ -530,7 +633,13 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                // The brain sends its whole list again, old finished tasks
+                // included: only the one that was running is news.
+                if t.state == "active" { activeTask = t.task_id }
+                if t.state == "done", t.task_id == activeTask {
+                    activeTask = nil
+                    if overlay?.model.state != .error { overlay?.model.setUnlessAsking(.done) }
+                }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -557,7 +666,7 @@ public final class ClientSession {
                 // A new hands-free request: frames and commands flow again
                 // after a stop, as they do when the user presses to talk.
                 if a.addressed == true { resumeInput() }
-                if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
+                if a.who == "user", a.active, !busy { overlay?.model.setUnlessAsking(.listening) }
                 events.liveActivity(a)
             }
         case EventType.agentNotice:
@@ -587,16 +696,99 @@ public final class ClientSession {
         }
     }
 
+    /// Note where each new mark points, and forget the ones that are gone.
+    /// Reads the windows only when there is a new one.
+    func anchorMarks() {
+        guard let o = overlay else { return }
+        let now = BuddyModel.now
+        // Marks already fading are not taken up again.
+        let live = o.model.ink.filter { $0.place != nil && $0.until > now + $0.fade }
+        markWatch.keep(Set(live.map(\.id)))
+        let new = live.filter { !markWatch.watches($0.id) }
+        guard !new.isEmpty else { return }
+        let windows = MarkWindows.current()
+        for i in new {
+            guard let p = i.place else { continue }
+            markWatch.drawn(i.id, x: Double(p.x), y: Double(p.y), windows: windows, now: clock.now())
+        }
+    }
+
+    /// Every 0.5 s with the state timer; does nothing without marks.
+    func checkMarks() {
+        guard !markWatch.isEmpty else { return }
+        anchorMarks()
+        guard !markWatch.isEmpty else { return }
+        let now = clock.now()
+        overlay?.model.fadeInk(markWatch.windowsNow(MarkWindows.current(), ours: now - lastCommandAt <= MarkWatch.grace, now: now))
+    }
+
+    func marksScrolled(at p: CGPoint, dx: Double, dy: Double, ours: Bool) {
+        guard !markWatch.isEmpty else { return }
+        let gone = markWatch.scrolled(x: Double(p.x), y: Double(p.y), dx: dx, dy: dy, ours: ours, now: clock.now())
+        if !gone.isEmpty { overlay?.model.fadeInk(gone) }
+    }
+
+    /// A command ran: it may have moved windows, and a scroll moved what marks
+    /// sit on. (The tap skips Freefall's own events, and never sees the ones
+    /// Background mode posts to a process.)
+    func marksAfter(_ c: Command, _ out: ExecOutcome) {
+        guard out.ok, !["noop", "overlay", "dry-run", "ax-read"].contains(out.via) else { return }
+        lastCommandAt = clock.now()
+        if case .scroll(_, _, let dx, let dy) = c, let p = out.cursor {
+            marksScrolled(at: p, dx: Double(dx), dy: Double(dy), ours: true)
+        }
+    }
+
     func ink(_ i: InkDraw) {
-        guard let o = overlay, let m = latest else { return }
+        defer { anchorMarks() }
+        if i.shape == "clear" {
+            overlay?.model.clearInk()
+            return
+        }
+        guard !stopped, let o = overlay, let m = latest else { return }
+        let life = Double(i.ttl_ms ?? 1200) / 1000, until = BuddyModel.now + life
+        let stays = life >= BuddyModel.closableAfter
+        if i.shape == "path" {
+            let pts = Self.points(i.params["points"]).map { p in
+                let g = m.toGlobal(p.x, p.y)
+                return CGPoint(x: g.x, y: g.y)
+            }
+            guard pts.count > 1 else { return }
+            let xs = pts.map(\.x), ys = pts.map(\.y)
+            let box = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+            o.model.draw(.init(shape: "path", rect: box, color: Self.inkColor(i.color) ?? Theme.Palette.canopy, until: until,
+                               clip: inkClip(m), closable: stays, points: pts))
+            return
+        }
+        if i.shape == "panel" {
+            // The whole display, not the shared window: panels keep their place
+            // when the window moves.
+            let a = Self.area(m)
+            let d = Displays.containing(CGPoint(x: a.midX, y: a.midY)) ?? Displays.main
+            let whole = CGRect(x: d.x, y: d.y, width: d.widthPt, height: d.heightPt)
+            o.model.draw(.init(shape: "panel", rect: whole, color: Self.inkColor(i.color) ?? Theme.Palette.canopy,
+                               until: until, text: i.params["text"]?.string, side: i.params["side"]?.string ?? "right",
+                               closable: stays, title: i.params["title"]?.string))
+            return
+        }
         let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
         let h = i.params["h"]?.double ?? w
         let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
         let color = Self.inkColor(i.color) ?? Theme.Palette.canopy
         o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), color: color,
-                           until: BuddyModel.now + Double(i.ttl_ms ?? 1200) / 1000, text: i.params["text"]?.string,
-                           clip: inkClip(m), size: i.params["size"]?.string, side: i.params["side"]?.string))
+                           until: until, text: i.params["text"]?.string,
+                           clip: inkClip(m), size: i.params["size"]?.string, side: i.params["side"]?.string,
+                           closable: stays))
+    }
+
+    /// `[[x, y], ...]`; anything else in the list is skipped.
+    static func points(_ v: JSONValue?) -> [(x: Double, y: Double)] {
+        guard case .array(let items)? = v else { return [] }
+        return items.compactMap { item in
+            guard case .array(let p) = item, p.count == 2, let x = p[0].double, let y = p[1].double else { return nil }
+            return (x: x, y: y)
+        }
     }
 
     /// `#rrggbb` from the brain (callout colours), else nil (the theme colour).
@@ -661,7 +853,9 @@ public final class ClientSession {
         guard let mark = Self.mark(for: c, mapping: mapping, area: out.area, at: out.cursor) else { return }
         events.guide(mark)
         guard let o = overlay else { return }
-        let until = BuddyModel.now + BuddyModel.guideInkSeconds
+        defer { anchorMarks() }
+        let until = BuddyModel.now + (notesStay ? BuddyModel.stayInkSeconds : BuddyModel.guideInkSeconds)
+        let stay = notesStay, group = UUID()
         let color = Theme.Palette.canopy
         let clip = inkClip(mapping)
         switch mark.kind {
@@ -670,17 +864,17 @@ public final class ClientSession {
         case "point":
             if let p = mark.point { o.model.point(to: p) }
             if let label = mark.label, !label.isEmpty, let r = mark.rect {
-                o.model.draw(.init(shape: "label", rect: r, color: color, until: until, text: label))
+                o.model.draw(.init(shape: "label", rect: r, color: color, until: until, text: label, closable: stay, group: group))
             }
             if let r = mark.rect, r.width > 2, r.height > 2 {  // an element: outline it too
-                o.model.draw(.init(shape: "highlight", rect: r, color: color, until: until, clip: clip))
+                o.model.draw(.init(shape: "highlight", rect: r, color: color, until: until, clip: clip, closable: stay, group: group))
             }
         case "arrow":
             if let r = mark.rect, let p = mark.point {
-                o.model.draw(.init(shape: "arrow", rect: CGRect(origin: r.origin, size: .zero), color: color, until: until, end: p, clip: clip))
+                o.model.draw(.init(shape: "arrow", rect: CGRect(origin: r.origin, size: .zero), color: color, until: until, end: p, clip: clip, closable: stay, group: group))
             }
         default:
-            if let r = mark.rect { o.model.draw(.init(shape: mark.kind, rect: r, color: color, until: until, clip: clip)) }
+            if let r = mark.rect { o.model.draw(.init(shape: mark.kind, rect: r, color: color, until: until, clip: clip, closable: stay, group: group)) }
         }
     }
 
@@ -689,6 +883,15 @@ public final class ClientSession {
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
+        if let t = tookOverAt {
+            if clock.now() - t < Self.takeoverQuiet {
+                // The user is still typing or moving the mouse: refuse, and
+                // the brain waits again (session.py pause_for_user).
+                halt(nack: .userInput)
+                return
+            }
+            tookOverAt = nil
+        }
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
@@ -707,6 +910,10 @@ public final class ClientSession {
         }
         if command.element != nil {
             runElement(cmd, command, backend: backend, ticket: ticket)
+            return
+        }
+        if command.point != nil, let seq = cmd.frame_seq, seq <= staleLayoutSeq {
+            finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
         if let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
@@ -737,9 +944,13 @@ public final class ClientSession {
         }
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
+            let since = backend.stops
             self.work.async {
-                let out = backend.run(eventsOnly: cmd.events_only == true) { backend.execute(command, mapping: mapping) }
+                guard let out = backend.run(since: since, {
+                    backend.run(eventsOnly: cmd.events_only == true) { backend.execute(command, mapping: mapping) }
+                }) else { return }  // stopped before it started
                 DispatchQueue.main.async {
+                    self.marksAfter(command, out)
                     if self.generation == ticket { self.finish(cmd, out) }
                 }
             }
@@ -764,11 +975,15 @@ public final class ClientSession {
         let mapping = latest
         let run = { [weak self] in
             guard let self, self.generation == ticket else { return }
+            let since = backend.stops
             self.work.async {
-                let out = backend.run(eventsOnly: cmd.events_only == true) {
-                    backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
-                }
+                guard let out = backend.run(since: since, {
+                    backend.run(eventsOnly: cmd.events_only == true) {
+                        backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
+                    }
+                }) else { return }
                 DispatchQueue.main.async {
+                    self.marksAfter(command, out)
                     guard self.generation == ticket else { return }
                     if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
                     self.finish(cmd, out)
@@ -811,10 +1026,25 @@ public final class ClientSession {
 
     // MARK: - Stop paths
 
+    /// The task the overlay says "Done" for.
+    var activeTask: String?
+    /// The brain is counting down before a send or a delete. No command runs
+    /// then, but the user's input must still cancel it.
+    var reviewing = false
+    /// The user took over (Drive, Dry-run): when they last touched anything.
+    var tookOverAt: Double?
+    /// How long the input must be quiet before commands run again; the brain
+    /// waits as long before it carries on.
+    static let takeoverQuiet = 1.5
+
     func userInput(_ d: InputArbiter.Decision) {
         switch d {
         case .ignore: return
-        case .interrupt: halt(nack: .userInput)
+        case .interrupt:
+            // Keys already on their way up are no reason to stop again.
+            let acting = busy || reviewing || (releasing == 0 && !executor.held.isEmpty)
+            tookOverAt = clock.now()
+            if acting { halt(nack: .userInput) }
         case .killAll:
             halt(nack: .escape)
             stopped = true
@@ -828,10 +1058,17 @@ public final class ClientSession {
         halt(nack: .escape)
     }
 
-    /// Cancel pending work, release held input, tell the brain.
+    /// Stops whose release still waits for the running command to end.
+    private var releasing = 0
+
+    /// Cancel pending work, release held input, tell the brain. Never waits
+    /// for the running command: a slow app would otherwise block the main
+    /// thread, and with it the second Esc.
     func halt(nack scope: NackScope?) {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
+        let wasReviewing = reviewing
+        reviewing = false
         if scope == .escape {
             voice.flush()
             escapePressed()
@@ -839,12 +1076,17 @@ public final class ClientSession {
         inFlight = nil
         busy = false
         generation = UUID()
-        let released = work.sync {
+        simulation.stopRunning()
+        executor.stopRunning()
+        let released = releasing == 0 ? executor.held.names : []  // going up now
+        releasing += 1
+        work.async { [simulation, executor, weak self] in
             simulation.releaseAll()
-            return executor.releaseAll()
+            executor.releaseAll()
+            DispatchQueue.main.async { self?.releasing -= 1 }
         }
         guard let scope else { return }
-        if !ids.isEmpty || scope == .escape || !released.isEmpty {
+        if !ids.isEmpty || scope == .escape || !released.isEmpty || wasReviewing {
             send(EventType.inputNack, InputNack(scope: scope, cmdIDs: ids, released: released))
             events.log("nack \(scope.rawValue) cmds=\(ids) released=\(released)")
         }

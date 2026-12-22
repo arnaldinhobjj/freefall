@@ -18,10 +18,12 @@ public protocol EventPoster: AnyObject {
 public enum PostError: Error, CustomStringConvertible, Equatable {
     case createFailed(String)
     case noPostAccess
+    case stopped
     public var description: String {
         switch self {
         case .createFailed(let k): return "could not create \(k) event"
         case .noPostAccess: return "no permission to post events (Accessibility)"
+        case .stopped: return "stopped"
         }
     }
 }
@@ -92,7 +94,9 @@ public final class CGEventPoster: EventPoster {
     }
 
     func currentPoint(_ target: PostTarget) -> CGPoint {
-        if let p = lastPoint[target] { return p }
+        // The real pointer may have been moved by the user since our last
+        // event; only a background app's pointer is ours alone.
+        if case .process = target, let p = lastPoint[target] { return p }
         return CGEvent(source: nil)?.location ?? .zero
     }
 
