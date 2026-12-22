@@ -651,6 +651,17 @@ fn odd_brackets_and_ports_are_not_valid_urls() {
     }
 }
 
+/// `base_urls.ollama = ""` in the config turns the endpoint off; it does not
+/// mean the default endpoint.
+#[test]
+fn an_empty_configured_base_url_is_not_the_default() {
+    let config = ProviderConfig { base_urls: vec![("ollama".into(), String::new())], ..Default::default() };
+    assert_eq!(config.base_url("ollama").unwrap(), "");
+    let mut p = providers::get_provider("ollama:m", &config, Http::default()).unwrap();
+    assert_eq!(run(&mut p).1.unwrap(), "no base URL for ollama");
+    assert_eq!(ProviderConfig::default().base_url("ollama").unwrap(), "http://localhost:11434/v1");
+}
+
 /// `set_key_env` makes Python scrub the value of a key env var whatever its
 /// name is.
 #[test]

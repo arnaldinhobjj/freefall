@@ -177,10 +177,11 @@ impl ProviderConfig {
         let env_name = format!("FREEFALL_{}_BASE_URL", vendor.to_uppercase().replace('-', "_"));
         let configured = self.base_urls.iter().find(|(v, _)| v == vendor).map(|(_, u)| u.as_str());
         let default = DEFAULT_BASE_URLS.iter().find(|(v, _)| *v == vendor).map(|(_, u)| *u);
+        // A configured "" replaces the default: that vendor has no endpoint.
         let url = self
             .var(&env_name)
             .filter(|v| !v.is_empty())
-            .or(configured.filter(|v| !v.is_empty()))
+            .or(configured)
             .or(default)
             .unwrap_or("")
             .trim_end_matches('/')
