@@ -23,6 +23,11 @@ def check_blocked(ev: dict) -> None:
             raise ProviderError(f"Gemini blocked this request: {reason}")
 
 
+def hit_limit(ev: dict) -> bool:
+    """The reply stopped at `maxOutputTokens`."""
+    return any(c.get("finishReason") == "MAX_TOKENS" for c in ev.get("candidates") or [])
+
+
 def default_thinking(model: str) -> dict | None:
     """Lowest-latency thinking setting for a control loop.
 
@@ -95,6 +100,7 @@ class GeminiProvider:
                     if "error" in ev:
                         raise ProviderError(f"Gemini error: {ev['error'].get('status', 'unknown')}")
                     check_blocked(ev)
+                    self.timing.truncated |= hit_limit(ev)
                     for cand in ev.get("candidates", []):
                         for part in cand.get("content", {}).get("parts", []):
                             text = part.get("text")

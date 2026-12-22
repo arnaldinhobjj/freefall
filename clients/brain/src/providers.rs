@@ -224,6 +224,9 @@ pub struct StreamTiming {
     pub done_at: Option<Instant>,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
+    /// The reply was cut off at the token limit, so an unfinished last line
+    /// is only part of what the model meant: never run it.
+    pub truncated: bool,
 }
 
 impl Default for StreamTiming {
@@ -235,6 +238,7 @@ impl Default for StreamTiming {
             done_at: None,
             input_tokens: None,
             output_tokens: None,
+            truncated: false,
         }
     }
 }
@@ -638,6 +642,8 @@ pub enum Step {
     Text(String),
     InputTokens(Option<i64>),
     OutputTokens(Option<i64>),
+    /// The reply stopped at the token limit.
+    Truncated,
     Done,
 }
 
@@ -662,6 +668,9 @@ pub fn chat_event(vendor: &str, ev: &Map<String, Value>) -> Result<Vec<Step>, Pr
     for choice in ev.get("choices").and_then(Value::as_array).into_iter().flatten() {
         if choice.get("finish_reason").and_then(Value::as_str) == Some("content_filter") {
             return Err(ProviderError::new(format!("{vendor}: the reply was blocked (content_filter)")));
+        }
+        if choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
+            out.push(Step::Truncated);
         }
         let text = obj(choice.get("delta")).and_then(|d| d.get("content")).and_then(Value::as_str);
         if let Some(t) = text.filter(|t| !t.is_empty()) {
@@ -696,7 +705,14 @@ pub fn anthropic_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderErr
         {
             return Err(ProviderError::new("Anthropic: the model refused this request"));
         }
-        Some("message_delta") => vec![Step::OutputTokens(int(obj(ev.get("usage")).and_then(|u| u.get("output_tokens"))))],
+        Some("message_delta") => {
+            let mut out = vec![Step::OutputTokens(int(obj(ev.get("usage")).and_then(|u| u.get("output_tokens"))))];
+            let stop = obj(ev.get("delta")).and_then(|d| d.get("stop_reason")).and_then(Value::as_str);
+            if matches!(stop, Some("max_tokens" | "model_context_window_exceeded")) {
+                out.push(Step::Truncated);
+            }
+            out
+        }
         Some("error") => {
             let kind = obj(ev.get("error")).and_then(|e| e.get("type")).map(py_str).unwrap_or_else(|| "unknown".into());
             return Err(ProviderError::new(format!("Anthropic error: {kind}")));
@@ -730,6 +746,11 @@ pub fn gemini_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderError>
     }
     let mut out = Vec::new();
     for cand in ev.get("candidates").and_then(Value::as_array).into_iter().flatten() {
+        if cand.get("finishReason").and_then(Value::as_str) == Some("MAX_TOKENS") {
+            out.push(Step::Truncated);
+        }
+    }
+    for cand in ev.get("candidates").and_then(Value::as_array).into_iter().flatten() {
         let parts = obj(cand.get("content")).and_then(|c| c.get("parts")).and_then(Value::as_array);
         for part in parts.into_iter().flatten() {
             let text = part.get("text").and_then(Value::as_str).filter(|t| !t.is_empty());
@@ -757,13 +778,15 @@ pub fn responses_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderErr
     let kind = ev.get("type").and_then(Value::as_str).ok_or_else(|| ProviderError::new("OpenAI Responses: bad event"))?;
     Ok(match kind {
         "response.output_text.delta" => vec![Step::Text(ev.get("delta").map(py_str).unwrap_or_default())],
-        "response.completed" => {
+        "response.completed" | "response.incomplete" if kind == "response.completed" || responses_hit_limit(ev) => {
             let usage = obj(obj(ev.get("response")).and_then(|r| r.get("usage")));
-            vec![
+            let mut out = if kind == "response.completed" { vec![] } else { vec![Step::Truncated] };
+            out.extend([
                 Step::InputTokens(int(usage.and_then(|u| u.get("input_tokens")))),
                 Step::OutputTokens(int(usage.and_then(|u| u.get("output_tokens")))),
                 Step::Done,
-            ]
+            ]);
+            out
         }
         "error" | "response.failed" | "response.incomplete" | "response.refusal.done" => {
             return Err(ProviderError::new(format!("OpenAI Responses: {kind}")));
@@ -1216,11 +1239,6 @@ impl HttpProvider {
         let result = {
             let timing = &mut timing;
             let mut on_event = |ev: Map<String, Value>| -> Result<Flow, ProviderError> {
-                if self.kind == Kind::Responses && max_tokens < RESPONSES_MIN_TOKENS && responses_hit_limit(&ev) {
-                    // Only the first words were asked for (cache warm-up, yes or no).
-                    done = true;
-                    return Ok(Flow::Stop);
-                }
                 for step in self.handle(&ev)? {
                     match step {
                         Step::Text(t) => {
@@ -1233,6 +1251,7 @@ impl HttpProvider {
                         }
                         Step::InputTokens(n) => timing.input_tokens = n,
                         Step::OutputTokens(n) => timing.output_tokens = n,
+                        Step::Truncated => timing.truncated = true,
                         Step::Done => {
                             done = true;
                             return Ok(Flow::Stop);

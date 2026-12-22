@@ -983,7 +983,11 @@ class Brain:
                 else:
                     parser.feed(chunk)
             else:
-                handle(parser.flush(), self.clock.now(), line_start)
+                if getattr(getattr(self.provider, "timing", None), "truncated", False):
+                    if not done_queued:
+                        self._reply_cut_off(turn, parser)
+                else:
+                    handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -1007,6 +1011,17 @@ class Brain:
                     pass
         return n_cmds, stopped, text_parts, parser
 
+    def _reply_cut_off(self, turn: int, parser: LineParser) -> None:
+        """The reply hit the token limit. Its unfinished last line must not run:
+        `click 412 2` may be the start of `click 412 230`. Whole lines ran."""
+        cut, parser.buffer = parser.buffer.strip(), ""
+        self._turn_wrote.add("(cut off)")  # more was coming: not a question to the user
+        at = f" in the middle of this line, which did not run: {cut[:80]!r}" if cut else ""
+        self.print(f"reply cut off at the token limit{at}")
+        self._log("reply_cut_off", raw=cut, turn=turn)
+        self.feedback.append(f"Your last reply was too long and was cut off{at}. The complete lines before it were "
+                             "handled. Continue from there with fewer lines; split long text into several type lines.")
+
     def _turn_done(self, turn: int, n_cmds: int, text_parts: list[str], parser: LineParser) -> None:
         """Log the finished turn and tell the model when it wrote no command."""
         pt = getattr(self.provider, "timing", None)
@@ -1024,7 +1039,7 @@ class Brain:
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
         )
-        if n_cmds == 0:
+        if n_cmds == 0 and not getattr(pt, "truncated", False):
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")

@@ -80,20 +80,16 @@ class OpenAIResponses:
                     if kind == "response.output_text.delta":
                         self.timing.mark_token()
                         yield event["delta"]
-                    elif kind == "response.completed":
+                    elif kind == "response.completed" or (
+                        kind == "response.incomplete"
+                        and ((event.get("response") or {}).get("incomplete_details") or {}).get("reason")
+                        == "max_output_tokens"
+                    ):
+                        self.timing.truncated = kind == "response.incomplete"
                         self.timing.mark_done()
                         usage = event["response"].get("usage") or {}
                         self.timing.input_tokens = usage.get("input_tokens")
                         self.timing.output_tokens = usage.get("output_tokens")
-                        return
-                    elif (
-                        kind == "response.incomplete"
-                        and max_tokens < MIN_OUTPUT_TOKENS
-                        and ((event.get("response") or {}).get("incomplete_details") or {}).get("reason")
-                        == "max_output_tokens"
-                    ):
-                        # Only the first words were asked for (cache warm-up, yes or no).
-                        self.timing.mark_done()
                         return
                     elif kind in (
                         "error",

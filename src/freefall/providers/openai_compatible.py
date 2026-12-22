@@ -81,6 +81,8 @@ class OpenAICompatibleProvider:
             for choice in ev.get("choices") or []:
                 if choice.get("finish_reason") == "content_filter":
                     raise ProviderError(f"{self.vendor}: the reply was blocked (content_filter)")
+                if choice.get("finish_reason") == "length":
+                    self.timing.truncated = True
                 text = (choice.get("delta") or {}).get("content")
                 if text:
                     self.timing.mark_token()

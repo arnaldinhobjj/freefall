@@ -557,6 +557,8 @@ class GeminiLiveSession:
 
             if server_content.get("interrupted"):
                 self.state.interrupted_count += 1
+                if timing is not None:
+                    timing.truncated = True
                 if self.on_interrupt is not None:
                     self.on_interrupt()
                 # Generation was cancelled by barge-in; stop yielding the interrupted turn.
@@ -590,6 +592,10 @@ class GeminiLiveSession:
             interaction_status = server_content.get("interactionStatus") or server_content.get("interaction_status")
             if turn_complete and interaction_status != "IN_PROGRESS":
                 if timing is not None:
+                    # The Live API has no finish reason: a reply that used its
+                    # whole budget is taken as cut off.
+                    if self.max_tokens and (timing.output_tokens or 0) >= self.max_tokens:
+                        timing.truncated = True
                     timing.mark_done()
                 return
 

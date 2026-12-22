@@ -116,7 +116,10 @@ class OpenAIRealtime:
                 elif event["type"] == "response.done":
                     self.timing.mark_done()
                     status = event["response"]["status"]
-                    if status != "completed":
+                    details = event["response"].get("status_details") or {}
+                    if status == "incomplete" and details.get("reason") == "max_output_tokens":
+                        self.timing.truncated = True
+                    elif status != "completed":
                         raise ProviderError(f"Realtime response: {status}")
                     return
 

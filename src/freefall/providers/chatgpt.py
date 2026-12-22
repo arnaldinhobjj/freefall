@@ -747,12 +747,14 @@ class ChatGPTProvider:
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
                         raise ProviderError(f"Codex turn failed: {str(err.get('message') or 'unknown')[:200]}")
+                    # The protocol has no token-limit marker; a turn stopped early is cut too.
+                    self.timing.truncated = t.get("status") == "interrupted"
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the
                 # safety gate decide what they are, as for any text provider.
                 self.timing.mark_token()
-                yield "".join(text).strip() + "\n"
+                yield "".join(text).strip() + ("" if self.timing.truncated else "\n")
         except TimeoutError as exc:
             raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:

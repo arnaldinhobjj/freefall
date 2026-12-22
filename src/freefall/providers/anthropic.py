@@ -72,7 +72,10 @@ class AnthropicProvider:
                 usage = ev.get("message", {}).get("usage", {})
                 self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
-                if (ev.get("delta") or {}).get("stop_reason") == "refusal":
+                stop = (ev.get("delta") or {}).get("stop_reason")
+                if stop in ("max_tokens", "model_context_window_exceeded"):
+                    self.timing.truncated = True
+                if stop == "refusal":
                     # The text so far must not be used: never let its cut-off last line run.
                     raise ProviderError("Anthropic: the model refused this request")
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
