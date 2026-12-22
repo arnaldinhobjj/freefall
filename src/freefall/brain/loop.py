@@ -60,6 +60,8 @@ MAX_IDLE_TURNS = 6
 # The same turn again is fine while the screen changes (next, next...), this
 # many times, and never when it types, sends or submits.
 MAX_SAME_TURNS = 10
+# New notes that count as progress when the same steps come round again.
+MAX_NOTED = 6
 # The last this many actions being 1 to 4 lines over and over is a loop.
 LOOP_ACTIONS = 20
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -312,6 +314,7 @@ class Brain:
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
         self._turn_failed = False  # one of them failed (refused as stale, an error...)
+        self._noted: set[str] = set()  # the different notes written this task
         self._history: list[list[str]] = []  # the actions of each turn, oldest first
         self._idle_turns = 0
         self._same_turns = 1  # the last turn ran this many times in a row
@@ -570,6 +573,7 @@ class Brain:
             await self._point(cmd, timing, frame)
             return
         if cmd.verb == "note":
+            self._noted.add(" ".join(cmd.args["text"].casefold().split()))
             self.tasks.note(cmd.args["text"])
         elif cmd.verb == "task":
             self._task_cmd(cmd)
@@ -1535,7 +1539,7 @@ class Brain:
             self._shown_t = None
             self._turn_verbs = set()
             self._turn_wrote = set()
-            said_before = len(self.said)
+            said_before, noted = len(self.said), len(self._noted)
             self._turn_open = None
             previous_acts, self._turn_acts = self._turn_acts, []
             previous_failed, self._turn_failed = self._turn_failed, False
@@ -1583,7 +1587,9 @@ class Brain:
                 self._runaway = "It was repeating the same actions as the turn before"
                 self._log("runaway", repeated=len(previous_acts))
             self._idle_turns = 0 if self._turn_acts or self.cfg.guide else self._idle_turns + 1
-            self._history = [self._turn_acts] if same and going else (self._history + [self._turn_acts])[-12:]
+            # A new fact written down is progress: going back for it is not a loop.
+            learned = len(self._noted) > noted and noted < MAX_NOTED
+            self._history = [self._turn_acts] if (same and going) or learned else (self._history + [self._turn_acts])[-12:]
             moved = False
             if self._runaway is None and alternating(self._history, 2):
                 # Often the task is complete and it keeps checking (open a
@@ -1721,7 +1727,8 @@ def alternating(turns: list[list[str]], times: int = 3) -> bool:
 CIRCLING = (
     "Your last turns repeated the same steps and came back to where they started. Do not do them again. If everything "
     'the task asks for is done, write done "summary" now; what you already saw does not need another check. If not, '
-    "take a different step, or say what is blocking you.")
+    "take a different step, or say what is blocking you. If you keep going back for something you read on another "
+    'screen, save it with note "..." while it is in view.')
 
 
 def key_limit(keys: list[str]) -> int:

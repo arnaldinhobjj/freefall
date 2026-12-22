@@ -143,3 +143,16 @@ def test_the_history_names_what_each_step_moved():
                          'click 330 130 (ok) [on "Documents, folder"]', "click 900 700 (ok)"]
     assert not any(c.startswith("wait") for c in shown)
     assert not any("notes" in c for c in brain.confirmed)  # the risk check does not read names from the screen
+
+
+@pytest.mark.parametrize("note, status", [('note "opens at 10:30"\n', "done"), ("", "runaway")])
+def test_a_new_note_is_progress_not_another_round(note, status):
+    turns = ["click 1 1\n", "click 2 2\n"] * 2 + ["click 1 1\n", note + "click 2 2\n", 'click 3 3\ndone "x"\n']
+    brain, _, _, _ = live(*turns, max_turns=12)
+    assert asyncio.run(brain.run("write down when it opens")).status == status
+
+
+def test_the_same_note_does_not_keep_a_loop_alive():
+    brain, _, _, _ = live(*(['note "hm"\nclick 1 1\n', "click 2 2\n"] * 9), max_turns=30)
+    result = asyncio.run(brain.run("tick the box"))
+    assert result.status == "runaway" and result.turns <= 8
