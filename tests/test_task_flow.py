@@ -594,3 +594,34 @@ def test_reading_down_a_page_is_not_a_loop_unless_nothing_moves(moves):
     brain.executor.execute = execute
     result = asyncio.run(brain.run("read the page"))
     assert (result.status, len(provider.calls)) == (("done", 10) if moves else ("runaway", 2))
+
+
+@pytest.mark.parametrize("when", ["verify", "early"])
+def test_an_early_done_does_not_swallow_a_correction(when):
+    scripts = ['click 1 1\ndone "x"\n' if when == "verify" else "click 1 1\n"] + ['click 2 2\ndone "y"\n'] * 3
+    brain, provider, backend, _ = live(*scripts, max_turns=6, early_done_threshold=0.8)
+    judge, steered = brain._verify_done if when == "verify" else brain._early_done, []
+
+    async def slow(*a):
+        if not steered:
+            steered.append(brain.steer("no, the second one"))
+        return await judge(*a)
+
+    setattr(brain, "_verify_done" if when == "verify" else "_early_done", slow)
+    result = asyncio.run(brain.run("find the invoice"))
+    assert result.status == "done" and len(clicks(backend)) == 2
+
+
+@pytest.mark.parametrize("text, stops", [
+    ("stop", True), ("cancel", True), ("stop it", True), ("Stop now!", True), ("please stop", True),
+    ("don't stop", False), ("cancel my meeting", False), ("stop the music", False), ("stop Spotify", False)])
+def test_only_a_plain_stop_typed_stops_the_task(monkeypatch, text, stops):
+    async def run():
+        async with task(monkeypatch, ["wait 400\n"], silent=["wait 400"]) as (ws, s, app, planner):
+            await s.start("fill in the form")
+            await wait_for(lambda: app.lines)
+            await typed(ws, text)
+            await asyncio.sleep(0.15)
+            assert (1 in s.stopped) is stops
+
+    asyncio.run(run())

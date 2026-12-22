@@ -1342,6 +1342,10 @@ class Brain:
                     paused = self.clock.now()
                     await asyncio.sleep(0.1)
                     self.pause_waited(self.clock.now() - paused)
+                if self._user_interrupted():
+                    # The planner must read their words before anything calls
+                    # the task done from the steps that ran earlier.
+                    self._turn_mutated = False
                 self.interrupted.clear()
                 self.feedback.append(
                     "The rest of that turn was skipped; re-check the screen before acting."
