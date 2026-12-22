@@ -217,3 +217,11 @@ def test_end_to_end_the_send_waits_for_the_pause_and_wait_cancels_it(monkeypatch
             assert result == ['type "Sent again" (denied: risk 0.90 >= 0.6 (full access) (the user cancelled it in the review pause: do not try it again))']
 
     asyncio.run(run())
+
+
+def test_the_app_sets_the_pause_through_the_environment(monkeypatch):
+    # Settings > Safety > Countdown (BrainLaunch.reviewPauseEnv in the app).
+    from freefall.config import load_config
+
+    monkeypatch.setenv("FREEFALL_REVIEW_PAUSE_S", "7")
+    assert load_config().review_pause_s == 7.0

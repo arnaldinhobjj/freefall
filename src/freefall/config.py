@@ -141,6 +141,7 @@ class Config:
     allowed_apps: list[str] = field(default_factory=list)
 
     # brain
+    # Room for a long task. Loops end much sooner (Brain._loop, _failed_turns).
     max_turns: int = 40
     max_seconds: float = 600.0
     max_actions: int = 150  # runaway cap: actions one task may send (0 = no cap)

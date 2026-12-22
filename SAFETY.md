@@ -86,8 +86,9 @@ checked just before it leaves the brain (`safety/speech.py`):
   question: the step runs unless you cancel it. Stop, Esc twice or moving the
   mouse stops the task (at any other moment in Drive mode, moving the mouse
   only pauses it until you are done: `resume_after_takeover`); saying "wait" or "no" hands free drops just that
-  step, and the model is told not to try it again. `review_pause_s` in your
-  config sets the length (0 turns it off; a config file inside a project
+  step, and the model is told not to try it again. Settings > Safety >
+  Countdown sets the length, or `review_pause_s` in your
+  config (0 turns it off; a config file inside a project
   folder cannot change it).
 - **Buying.** Freefall is told to say the total, shipping and "no returns"
   before the step that pays, and the approval card repeats that line when it

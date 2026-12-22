@@ -102,11 +102,15 @@ class EnergyVAD:
     def _end(self) -> VADEvent:
         ev = VADEvent("end", bytes(self._buf), self._t)
         self.last_voiced_s = self._utt_voiced / self.rate
+        self.drop()
+        return ev
+
+    def drop(self) -> None:
+        """Forget the open utterance and its lead-in; the noise floor stays."""
         self._active = False
         self._voiced_samples = 0
         self._buf = bytearray()
         self._pre = []
-        return ev
 
     def flush(self) -> list[VADEvent]:
         if self._active and self._buf:

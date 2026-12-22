@@ -213,6 +213,8 @@ public struct ConfirmPill: View {
         self.onCancel = onCancel
     }
 
+    static func wraps(_ summary: String) -> Bool { summary.count > 50 }
+
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
         HStack(spacing: 8) {
@@ -224,8 +226,12 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            // A long one (it can carry the price) wraps, so the buttons stay on screen.
+            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+                .lineLimit(Self.wraps(summary) ? 6 : 1)
+                .frame(width: Self.wraps(summary) ? 360 : nil, alignment: .leading)
+                .padding(.vertical, Self.wraps(summary) ? 8 : 0)
+            Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
@@ -234,11 +240,11 @@ public struct ConfirmPill: View {
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
-        .frame(height: 34)
-        .floatingSurface(Capsule(), material: .ultraThinMaterial)
+        .frame(minHeight: 34)
+        .floatingSurface(RoundedRectangle(cornerRadius: 17, style: .continuous), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")
+        .accessibilityLabel("Freefall asks: \(summary). \(secs) seconds to answer")
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Do it now", onApprove)
     }
@@ -261,11 +267,17 @@ struct PillTextButton: ButtonStyle {
 /// Rounded bubble with a tail toward the buddy.
 public struct BubbleShape: Shape {
     public var tailOnLeft: Bool
+    /// The bubble rises from the buddy (tail near its bottom) or hangs down
+    /// beside it (tail near its top). One line looks the same either way.
+    public var growsUp = true
+    /// The tail's distance from the near edge.
+    static let tailInset: CGFloat = 18
     public func path(in r: CGRect) -> Path {
         let tail: CGFloat = 8
         let rect = CGRect(x: tailOnLeft ? r.minX + tail : r.minX, y: r.minY, width: r.width - tail, height: r.height)
         var p = Path(roundedRect: rect, cornerRadius: min(Theme.Radius.bubble, rect.height / 2), style: .continuous)
-        let cy = r.midY
+        let inset = min(r.height / 2, Self.tailInset)
+        let cy = growsUp ? r.maxY - inset : r.minY + inset
         if tailOnLeft {
             p.move(to: CGPoint(x: rect.minX + 1, y: cy - 5))
             p.addQuadCurve(to: CGPoint(x: r.minX, y: cy), control: CGPoint(x: rect.minX - 2, y: cy - 1))
@@ -283,6 +295,11 @@ public struct SpeechBubble: View {
     public let bubble: BuddyModel.Bubble
     public let time: Double
     public let tailOnLeft: Bool
+    public var growsUp = true
+    /// Longer replies are cut here; the notch bar shows more of them.
+    static let maxLines = 10
+    /// Room `maxLines` need.
+    static let maxHeight: CGFloat = 200
 
     public var body: some View {
         let shown = String(bubble.text.prefix(bubble.visible(at: time)))
@@ -295,13 +312,13 @@ public struct SpeechBubble: View {
                     .opacity(time.truncatingRemainder(dividingBy: 1) < 0.5 ? 1 : 0)
             }
         }
-        .lineLimit(4)
+        .lineLimit(Self.maxLines)
         .frame(maxWidth: 240 - 24, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 9)
         .padding(.leading, 12 + (tailOnLeft ? 8 : 0))
         .padding(.trailing, 12 + (tailOnLeft ? 0 : 8))
-        .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft), material: .regularMaterial)
+        .floatingSurface(BubbleShape(tailOnLeft: tailOnLeft, growsUp: growsUp), material: .regularMaterial)
         .opacity(bubble.opacity(at: time))
         .offset(y: -4 * (1 - bubble.opacity(at: time)))
         .accessibilityHidden(true)

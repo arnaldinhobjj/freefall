@@ -89,7 +89,6 @@ public final class VoicePlayer {
     let engine = AVAudioEngine()
     let node = AVAudioPlayerNode()
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
-    var started = false
     public var onLevel: ((Double) -> Void)?
 
     public init() {}
@@ -103,27 +102,34 @@ public final class VoicePlayer {
         let dst = buf.floatChannelData![0]
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
-        if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
-            node.play()
-            started = true
-        }
+        guard ensureRunning() else { return }
         node.scheduleBuffer(buf)
+    }
+
+    /// macOS stops the engine when the output device changes (AirPods, a
+    /// monitor), and `node.play()` on a stopped engine raises an exception
+    /// Swift cannot catch. So ask the engine itself, and start it again.
+    private func ensureRunning() -> Bool {
+        if engine.isRunning { return true }
+        if node.engine == nil { engine.attach(node) }
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        do { try engine.start() } catch { return false }
+        guard engine.isRunning else { return false }
+        node.stop()  // whatever was queued before the change is old
+        node.play()
+        return true
     }
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
-        guard started else { return }
+        guard engine.isRunning else { return }  // stopped: ensureRunning drops the old queue
         node.stop()
         node.play()
     }
 
     public func stop() {
-        guard started else { return }
+        guard node.engine != nil else { return }
         node.stop()
         engine.stop()
-        started = false
     }
 }
