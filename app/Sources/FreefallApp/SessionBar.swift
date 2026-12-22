@@ -4,11 +4,14 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// Freefall on screen: just a cloud floating at the top centre, over every
-/// app. Clicking the cloud opens the bar under it: type or talk, see what it
-/// is doing right now in plain words, stop it. The bar folds back into the
-/// cloud when Freefall gets to work, on Esc or the × button, and when you
-/// click elsewhere. Settings and History are in the bar's ··· menu.
+/// Freefall on screen: it lives in the notch. The notch grows a little to
+/// each side, with the cloud on its left and a status dot on its right.
+/// Clicking it opens the bar downward out of the notch: type or talk, see
+/// what it is doing right now in plain words, stop it. The bar folds back
+/// into the notch when Freefall gets to work, on Esc or the × button, and
+/// when you click elsewhere. Settings and History are in the bar's ··· menu.
+/// On a screen without a notch it is a black tab of the same shape hanging
+/// from the top edge.
 struct SessionBar: View {
     @ObservedObject var state: AppState
     /// Shared with the app, so ⌃⌥Space can open the full bar.
@@ -36,47 +39,64 @@ struct SessionBar: View {
 
     var isActive: Bool { SessionBarModel.isActive(state) }
 
-    /// Freefall's only presence on screen: a cloud at the top centre, coloured
-    /// by what it is doing and breathing while it works. Click it for the bar;
-    /// while Freefall is active, hover shows Stop.
+    /// How far the notch grows to each side while folded.
+    static let wing: CGFloat = 38
+    /// Width of the open bar.
+    static let openWidth: CGFloat = 520
+
+    /// The black notch shape: square against the top edge, round below.
+    func notchShape(radius: CGFloat) -> UnevenRoundedRectangle {
+        UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: radius,
+                               bottomTrailingRadius: radius, topTrailingRadius: 0, style: .continuous)
+    }
+
+    /// Freefall's only presence on screen: the notch, a little wider, with the
+    /// cloud on its left (coloured by what it is doing, breathing while it
+    /// works) and a status dot on its right. Click it for the bar; while
+    /// Freefall is active, hover shows Stop in place of the dot.
     var logo: some View {
-        TimelineView(.periodic(from: .now, by: 1 / 30)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            let pulse = Theme.Motion.reduce || !isActive ? 1 : 1 + 0.06 * sin(t * 2 * .pi / Theme.Buddy.breathPeriod)
-            ZStack(alignment: .topTrailing) {
-                ZStack {
-                    Circle().fill(.regularMaterial)
-                    Circle().stroke(P.hairlineStrong, lineWidth: 0.5)
-                    Image(systemName: "cloud.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(Theme.Gradient.body(for: state.label))
-                        .shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
-                        .scaleEffect(pulse)
-                }
-                .frame(width: 56, height: 56)
-                .contentShape(Circle())
-                .onTapGesture { model.collapsed = false }
+        let notch = model.notch
+        return HStack(spacing: 0) {
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: !isActive || Theme.Motion.reduce)) { ctx in
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                let pulse = Theme.Motion.reduce || !isActive ? 1 : 1 + 0.08 * sin(t * 2 * .pi / Theme.Buddy.breathPeriod)
+                Image(systemName: "cloud.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.Gradient.body(for: state.label))
+                    .scaleEffect(pulse)
+            }
+            .frame(width: Self.wing)
+            Spacer(minLength: 0)
+            Group {
                 if hovering && isActive {
                     Button(action: endSession) {
-                        RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 7, height: 7)
-                            .frame(width: 20, height: 20).background(Circle().fill(P.cutaway))
+                        RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 6, height: 6)
+                            .frame(width: 18, height: 18).background(Circle().fill(P.cutaway))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stop Freefall")
                     .help("Stop and exit (or press Esc twice, or ⌃⌥Space)")
+                } else {
+                    Circle().fill(statusText.1).frame(width: 6, height: 6)
                 }
             }
-            .padding(6)
+            .frame(width: Self.wing)
         }
+        .frame(width: notch.real ? notch.width + 2 * Self.wing : notch.width, height: notch.height)
+        .background(notchShape(radius: 10).fill(.black))
+        .contentShape(Rectangle())
+        .onTapGesture { model.collapsed = false }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Freefall, \(statusText.0)")
         .help(nowLine?.text ?? "Freefall: \(statusText.0). Click to open.")
     }
 
+    /// The open bar: black like the notch and hanging from it. Its top row
+    /// sits at menu bar height, to the left and right of the notch.
     var bar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            topRow
+            topRow.frame(height: model.notch.height)
             askRow
             if let line = nowLine {
                 HStack(spacing: 8) {
@@ -95,15 +115,11 @@ struct SessionBar: View {
                     .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(14)
-        .frame(width: 520)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.regularMaterial)
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(P.materialTint.opacity(0.5)))
-        )
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(P.hairlineStrong, lineWidth: 0.5))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.bottom, 14)
+        .frame(width: Self.openWidth)
+        .background(notchShape(radius: 22).fill(.black))
+        .clipShape(notchShape(radius: 22))
         .animation(Theme.Motion.soft, value: nowLine?.text)
         .onExitCommand { model.collapsed = true }  // Esc twice anywhere still stops everything
         .onAppear { askFocused = true }
@@ -112,18 +128,31 @@ struct SessionBar: View {
     // MARK: - Rows
 
     var topRow: some View {
+        HStack(spacing: 0) {
+            topLeft.frame(maxWidth: .infinity, alignment: .leading)
+            // Nothing is drawn where the notch is.
+            Color.clear.frame(width: model.notch.real ? model.notch.width + 12 : 8, height: 1)
+            topRight.frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    var topLeft: some View {
         HStack(spacing: 8) {
             DropMark(size: 16)
             HStack(spacing: 5) {
                 Circle().fill(statusText.1).frame(width: 6, height: 6)
-                Text(statusText.0).font(T.label).foregroundStyle(P.ink)
+                Text(statusText.0).font(T.label).foregroundStyle(P.ink).lineLimit(1).fixedSize()
             }
             .accessibilityElement(children: .combine)
             if state.status == .connected {
                 Text(state.menuBarTitle).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
                     .help(state.sendingText)
             }
-            Spacer(minLength: 8)
+        }
+    }
+
+    var topRight: some View {
+        HStack(spacing: 8) {
             Text("Live").font(T.label).foregroundStyle(P.ink2)
             Toggle("", isOn: Binding(get: { state.live }, set: { state.setLive($0); state.liveByDefault = $0 }))
                 .toggleStyle(.switch).controlSize(.mini).labelsHidden()
@@ -144,7 +173,7 @@ struct SessionBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close")
-            .help("Back to the cloud (Esc). Hold \(Freefall.talkShortcut) to talk.")
+            .help("Back to the notch (Esc). Hold \(Freefall.talkShortcut) to talk.")
         }
     }
 
@@ -186,7 +215,7 @@ struct SessionBar: View {
         }
         .padding(.leading, 6).padding(.trailing, 8)
         .frame(height: 44)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(P.surfaceSunken.opacity(0.8)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.10)))
     }
 
     // MARK: - Words
@@ -214,55 +243,104 @@ struct SessionBar: View {
     }
 }
 
-/// Whether the bar shows just the logo.
+/// The notch Freefall lives in, in screen coordinates (y grows upward).
+struct Notch: Equatable {
+    var width: CGFloat
+    var height: CGFloat
+    /// The notch's centre line.
+    var midX: CGFloat
+    /// The top edge of its screen.
+    var top: CGFloat
+    /// False on a screen without a notch: Freefall then draws a tab of this size.
+    var real: Bool
+
+    /// The tab's width on a screen without a notch.
+    static let tabWidth: CGFloat = 190
+
+    /// The notch of a screen from its frame, its top safe area inset and the
+    /// two menu bar areas beside the notch. Without a notch: a tab as tall as
+    /// the menu bar (`menuBar`, 0 when the menu bar hides itself).
+    static func measure(frame: NSRect, safeTop: CGFloat, left: NSRect?, right: NSRect?, menuBar: CGFloat) -> Notch {
+        if safeTop > 0, let left, let right, right.minX > left.maxX {
+            return Notch(width: right.minX - left.maxX, height: safeTop, midX: (left.maxX + right.minX) / 2,
+                         top: frame.maxY, real: true)
+        }
+        return Notch(width: tabWidth, height: max(24, min(menuBar, 40)), midX: frame.midX, top: frame.maxY, real: false)
+    }
+
+    /// The notch of the built-in screen when it has one, else a tab on the screen with the menu bar.
+    static func current() -> Notch {
+        let screens = NSScreen.screens
+        guard let s = screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? screens.first ?? NSScreen.main else {
+            return Notch(width: tabWidth, height: 24, midX: 0, top: 0, real: false)
+        }
+        return measure(frame: s.frame, safeTop: s.safeAreaInsets.top, left: s.auxiliaryTopLeftArea,
+                       right: s.auxiliaryTopRightArea, menuBar: s.frame.maxY - s.visibleFrame.maxY)
+    }
+}
+
+/// Whether the bar is folded into the notch, and where the notch is.
 final class SessionBarModel: ObservableObject {
     @Published var collapsed: Bool
-    init(collapsed: Bool = false) { self.collapsed = collapsed }
+    @Published var notch: Notch
+    init(collapsed: Bool = false, notch: Notch = .current()) {
+        self.collapsed = collapsed
+        self.notch = notch
+    }
 
     /// Freefall is active while a task runs, the microphone is open or Live is on.
     static func isActive(_ s: AppState) -> Bool { s.current != nil || s.listening || s.live }
 }
 
-/// A floating panel that takes typing without making Freefall the front app,
-/// so the app you work in stays in front and keeps the keyboard for tasks.
+/// A panel over the notch that takes typing without making Freefall the front
+/// app, so the app you work in stays in front and keeps the keyboard for tasks.
 final class SessionPanel: NSPanel {
+    let model: SessionBarModel
+
     /// `content` resizes the panel to fit (preferredContentSize). The panel is
-    /// pinned to the top centre of the main screen, just under the menu bar: it
-    /// cannot be dragged, the bar opens downward from the cloud and folds back
-    /// into it, and it moves back when displays change.
-    init(content: NSHostingController<some View>) {
+    /// pinned to the top edge of the screen, centred on the notch and above the
+    /// menu bar: it cannot be dragged, the bar opens downward out of the notch
+    /// and folds back into it, and it finds the notch again when displays change.
+    init(content: NSHostingController<some View>, model: SessionBarModel) {
+        self.model = model
+        model.notch = .current()  // displays may have changed since the model was made
         content.sizingOptions = [.preferredContentSize]
         super.init(contentRect: NSRect(origin: .zero, size: content.view.fittingSize),
                    styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
                    backing: .buffered, defer: false)
         isFloatingPanel = true
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        // Above the menu bar, so the shape joins the notch.
+        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         isMovable = false
         hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
+        // The shape is black in both themes, so its text is always the dark theme's.
+        appearance = NSAppearance(named: .darkAqua)
         contentViewController = content
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
+            self.model.notch = .current()
             self.setFrame(self.frame, display: true)
         }
     }
 
-    /// The top centre of the screen with the menu bar, for a panel of `size`.
-    static func pinnedOrigin(size: NSSize, area: NSRect) -> NSPoint {
-        NSPoint(x: (area.midX - size.width / 2).rounded(), y: (area.maxY - size.height - 8).rounded())
+    /// Where a panel of `size` goes: flush with the top edge, centred on the notch.
+    static func pinnedOrigin(size: NSSize, notch: Notch) -> NSPoint {
+        NSPoint(x: (notch.midX - size.width / 2).rounded(), y: (notch.top - size.height).rounded())
     }
 
     override func setFrame(_ r: NSRect, display: Bool) {
         var r = r
-        if let area = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame {
-            r.origin = Self.pinnedOrigin(size: r.size, area: area)
-        }
+        r.origin = Self.pinnedOrigin(size: r.size, notch: model.notch)
         super.setFrame(r, display: display)
     }
+
+    /// AppKit would otherwise push the panel down, out of the menu bar.
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }

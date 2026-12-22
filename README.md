@@ -88,7 +88,7 @@ flowchart LR
   </picture>
 </p>
 
-- **Native macOS app.** Just a cloud floating at the top centre of your screen (no Dock icon, no menu bar item) with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
+- **Native macOS app.** It lives in the MacBook notch (no Dock icon, no menu bar item, no floating window) with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
 - **Spoken replies (off by default).** Replies show in Freefall's bubble. Turn on Settings > Voice > Speak replies to hear them too, on your Mac with no key and no network (an OpenAI voice is optional; ⌃Space or Esc stops it at once). Even then Freefall stays quiet while Live listens, so the microphone never takes its voice for a new request.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
@@ -170,7 +170,7 @@ While a task runs, "stop" or "cancel" stops it, and a sentence that says "Freefa
 - **Privacy.** Live streams your voice and the whole screen to the Live model while it is on. In Private mode only the app you pick is captured and read: accessibility lookups read that app only and anything outside its windows is masked out of the frames. Password field values are never read in either mode.
 - **Providers.** `live_provider` in `freefall.toml`: `local` (default), `gemini-live:<model>` or `openai-realtime:<model>`. `qwen:<model>` (Qwen Omni realtime) is experimental and untested: the CLI can use it, the app never offers it. `fake:fixture` runs offline for tests.
 
-Turn it on with **Live** in the Freefall bar (click the cloud), or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
+Turn it on with **Live** in the Freefall bar (click the notch), or headless with `app/build/freefall-client connect --target-app FixtureApp --mode background --live`. `freefall bench live` compares Live mode with the planner loop on `FixtureApp`.
 
 Live mode is a preview. Results with real models are still being measured, and the OpenAI Realtime backend has not been run against the live API yet.
 
@@ -185,7 +185,7 @@ Live mode is a preview. Results with real models are still being measured, and t
   <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
-Freefall for Mac lives in `app/` (Swift, macOS 14 or later). On screen it is just a cloud pinned to the top centre of the main screen, with no Dock icon and no menu bar item. Click the cloud to open the bar under it, where you type or talk, see what Freefall is doing now in plain words, turn Live on or off, and stop it. The bar folds back into the cloud when Freefall gets to work, on Esc, or when you click elsewhere. While Freefall works the cloud changes colour and breathes; hover it for Stop (Esc twice stops it from anywhere). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
+Freefall for Mac lives in `app/` (Swift, macOS 14 or later). On screen it lives in the notch, with no Dock icon and no menu bar item: the notch is a little wider, with a small cloud on its left and a status dot on its right. Click the notch to open the bar out of it, where you type or talk, see what Freefall is doing now in plain words, turn Live on or off, and stop it. The bar folds back into the notch when Freefall gets to work, on Esc, or when you click elsewhere. While Freefall works the cloud changes colour and breathes; hover the notch for Stop (Esc twice stops it from anywhere). On a screen without a notch, Freefall is a black tab of the same shape at the top centre. It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
 
 ```bash
 make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
@@ -202,9 +202,9 @@ To run the brain yourself (another port, a remote machine, your own keys from th
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
-**Start and stop like Skydive.** Pressing **⌃⌥Space** starts a session: Live comes on if you have used it before, otherwise the bar opens under the cloud. **Esc twice**, the Stop on the cloud, or ⌃⌥Space again stops and exits: the task stops, Live goes off and the bar folds back into the cloud.
+**Start and stop like Skydive.** Pressing **⌃⌥Space** starts a session: Live comes on if you have used it before, otherwise the bar opens out of the notch. **Esc twice**, the Stop on the notch, or ⌃⌥Space again stops and exits: the task stops, Live goes off and the bar folds back into the notch.
 
-**Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. Or type in the Freefall bar (click the cloud). The shortcut is shown on the last onboarding screen, in the bar's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
+**Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. Or type in the Freefall bar (click the notch). The shortcut is shown on the last onboarding screen, in the bar's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
