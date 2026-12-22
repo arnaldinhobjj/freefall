@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 use crate::Platform;
 use crate::commands::{MAX_TYPE_CHARS, element_name, quote};
 use crate::elements::{ACTIONABLE, ElementTable};
-use crate::keys::parse_combo;
+use crate::keys::parse_combo_for;
 use crate::py::{clen, is_printable, py_round, split_ws, strip};
 
 pub const REPEAT_WINDOW_S: f64 = 15.0;
@@ -284,7 +284,7 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
         if words.is_empty() || words.len() > 5 {
             return None;
         }
-        if let Some(k) = parse_combo(&words.join("+")) {
+        if let Some(k) = parse_combo_for(&words.join("+"), platform) {
             return Some(Intent { keys: keys(&k), ..Intent::new("press") });
         }
     }
