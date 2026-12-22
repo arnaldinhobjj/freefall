@@ -176,6 +176,10 @@ class Config:
     # long so Stop, Esc twice, moving the mouse or "stop"/"wait" can still
     # cancel it (as Skydive pauses before sends and deletes). 0 = no pause.
     review_pause_s: float = 3.0
+    # Drive mode: when you move the mouse or type during a task, Freefall
+    # pauses and carries on once you stop (as Skydive does). False: the task
+    # ends, as before. Esc twice always ends it.
+    resume_after_takeover: bool = True
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and

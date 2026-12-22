@@ -215,6 +215,10 @@ class Session:
         self.overlay_style = overlay_style.load(cfg)
         # How the user wants Freefall to work, kept between sessions (instructions.py).
         self.instructions = instructions.load(cfg)
+        # Drive mode: when the user took over (first input, last input); see pause_for_user.
+        self.takeover: tuple[float | None, float] = (None, 0.0)
+        self.takeover_told = None
+        self.job_brain = None
         # Set during a review pause (WireGate.pause_for_review): False cancels the step.
         self.review_cancel = None
         self.finals_heard = 0  # final transcripts heard hands free (hear_partial checks it)
@@ -850,6 +854,8 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True and not self.too_soon(d["confirm_id"]))
             case "computer.input.nack":
+                if await self.pause_for_user(d):
+                    return  # the task waits for the user to stop, then carries on
                 live_log.info("task %s: the app refused input (%s)", self.current, str(d.get("scope") or "")[:40])
                 await self.stop()
                 # Esc twice stops the task, not Live: hands free keeps
@@ -1098,6 +1104,45 @@ class Session:
         self.job = asyncio.create_task(self.plan(b, t, ask=ask))
         self.job_brain = b
         return self.describe(t)
+
+    TAKEOVER_MAX_S = 120.0  # the user kept the mouse this long: the task ends
+    TAKEOVER_GAP_S = 10.0  # input after a gap this long is a new takeover
+
+    async def pause_for_user(self, d):
+        """The user moved the mouse or typed while a planned task was acting
+        (Drive mode). Skydive pauses and resumes when you stop: the brain
+        drops the rest of its turn, waits until the input has been quiet for
+        1.5 s, looks at the screen again and carries on. Each command sent
+        while the user is still busy is refused by the app and lands here
+        again. Esc twice, a permission refusal, an instant command and a
+        takeover longer than TAKEOVER_MAX_S end the task as before.
+        True when the task was paused."""
+        b = getattr(self, "job_brain", None)
+        if d.get("scope") != "user-input" or not getattr(self.cfg, "resume_after_takeover", True):
+            return False
+        if b is None or not (self.job and not self.job.done()) or not hasattr(b, "interrupt") or self.stopping:
+            return False
+        if self.review_cancel is not None or self.readback is not None:
+            return False  # in the pause before a send or a delete, taking over cancels it for good
+        now = self.clock.now()
+        since, last = self.takeover
+        if since is None or now - last > self.TAKEOVER_GAP_S:
+            since = now
+        if now - since > self.TAKEOVER_MAX_S:
+            self.takeover = (None, 0.0)
+            return False
+        self.takeover = (since, now)
+        b.user_idle = lambda: self.clock.now() - self.takeover[1]
+        b.interrupt("user input")
+        ids = d.get("cmd_ids")
+        for cmd_id in ids if isinstance(ids, list) else []:
+            self.resolve(cmd_id, {"ok": False, "error": "interrupted: the user took over"})
+        live_log.info("task %s: paused, the user took over", self.current)
+        if self.takeover_told != self.current:
+            self.takeover_told = self.current  # once a task, not on every mouse move
+            await self.emit("say", text="Paused while you use the mouse. I'll carry on when you're done.")
+        await self.label("Paused")
+        return True
 
     async def steer_job(self, text, *, always=False):
         """A request while the planner works. One that reads as a change to
