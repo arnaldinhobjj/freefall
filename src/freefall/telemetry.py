@@ -14,6 +14,7 @@ one starts (`runs_keep_days`, `runs_keep_files`).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -27,10 +28,11 @@ from .redact import redact
 
 # Typing lines anywhere in a logged string (raw lines, confirmed-command
 # lists, feedback), in every form the parser accepts (commands.py): `type`
-# or `write`, an optional `#N`, then double-quoted, single-quoted or bare
+# or `write` (also `type: "..."` and `type("...")`), an optional `#N`, then double-quoted, single-quoted or bare
 # text up to the end of the line.
 _TYPED = re.compile(
-    r"""(\b(?:type|write)\s+(?:\#\d+\s+)?+)
+    r"""((?:^[\W\d]*(?:type|write)\s*[:(]|\b(?:type|write)\s*[:(](?=\s*["'\#])|\b(?:type|write)\s)
+         \s*+(?:\#\d+[\s:]++)?+)
         (?!"\[typed\ \d+\ chars\]")          # already scrubbed
         (?:"((?:[^"\\\n]|\\.)*)(?:"|$)      # "text"
           |'((?:[^'\\\n]|\\.)*)(?:'|$)      # 'text'
@@ -46,6 +48,7 @@ SAFE_KEYS = frozenset({
     "coordinate_space", "action", "result", "state", "stt", "live",
 })
 _OMITTED = "[omitted]"
+log = logging.getLogger("freefall.telemetry")
 
 
 def _typed(m: re.Match) -> str:
@@ -57,6 +60,10 @@ def scrub(value: Any, *, zero_retention: bool = False, key: str = "") -> Any:
     """`value` safe to write to a run log. Typed text and keys are always
     scrubbed; with `zero_retention` every free-text string is dropped."""
     if isinstance(value, dict):
+        if key == "probabilities":
+            # A choice's options are the keys: often on-screen names ("button Pay Bob").
+            return {(f"option {i}" if zero_retention else scrub(str(k))): scrub(v, zero_retention=zero_retention)
+                    for i, (k, v) in enumerate(value.items(), 1)}
         return {k: scrub(v, zero_retention=zero_retention, key=str(k)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [scrub(v, zero_retention=zero_retention, key=key) for v in value]
@@ -164,13 +171,21 @@ class Telemetry:
             return
         rec = {"t": round(self.clock.now(), 4), "type": type_,
                **scrub(fields, zero_retention=self.zero_retention)}
-        self._fh.write(json.dumps(rec, default=str) + "\n")
-        self._fh.flush()
+        try:
+            self._fh.write(json.dumps(rec, default=str) + "\n")
+            self._fh.flush()
+        except OSError as exc:
+            # Disk full, volume gone: the log stops, the user's task goes on.
+            log.warning("run log stopped: %s", exc.strerror or type(exc).__name__)
+            self.close()
 
     def close(self) -> None:
-        if self._fh:
-            self._fh.close()
-            self._fh = None
+        fh, self._fh = self._fh, None
+        if fh:
+            try:
+                fh.close()
+            except OSError:
+                pass  # what could not be written above cannot be written now either
 
 
 class RunRecordError(ValueError):
