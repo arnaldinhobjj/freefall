@@ -391,6 +391,16 @@ def _apply(cfg: Config, data: dict[str, Any], explicit: set[str] | None = None, 
         if key == "keys" and isinstance(value, dict):
             for vendor, env_name in value.items():
                 cfg.set_key_env(vendor, str(env_name))
+        elif key == "key_envs" and isinstance(value, dict):
+            from .redact import remember_env
+
+            for vendor, env_names in value.items():
+                listed = [env_names] if isinstance(env_names, str) else env_names
+                if not isinstance(listed, list) or not all(isinstance(n, str) for n in listed):
+                    raise ValueError(f"key_envs.{vendor} must be an env var name or a list of names, got {env_names!r}")
+                for n in listed:
+                    remember_env(n)  # its value is scrubbed from provider errors
+                cfg.key_envs[vendor] = list(listed)
         elif key == "base_urls" and isinstance(value, dict):
             cfg.base_urls.update({k: str(v) for k, v in value.items()})
         elif key == "prices":
