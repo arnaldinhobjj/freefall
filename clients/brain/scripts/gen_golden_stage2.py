@@ -108,6 +108,8 @@ STREAMS = {
         (200, 'data: {"choices":[{"delta":{"role":"assistant"}}]}\r\n\r\ndata: {"choices":[{"delta":{"content":"crlf"}}]}\r\n\r\n'),
         (401, '{"error":{"message":"bad key","code":"invalid_api_key"}}'),
         (200, 'data: not json\n\ndata: {"choices":[{"delta":{"content":"after"}}]}\n\n'),
+        (200, 'data: {"choices":[{"delta":{"content":"click 412 2"},"finish_reason":"content_filter"}]}\n\n'),
+        (200, 'data: {"choices":[{"delta":{"content":"yes"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n'),
     ],
     "anthropic": [
         (200, 'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":25}}}\n\n'
@@ -116,12 +118,17 @@ STREAMS = {
               'data: {"type":"message_delta","usage":{"output_tokens":4}}\n\ndata: {"type":"message_stop"}\n\n'),
         (200, 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"cut"}}\n\n'),
         (200, 'data: {"type":"error","error":{"type":"overloaded_error"}}\n\n'),
+        (200, 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"click 412 2"}}\n\n'
+              'data: {"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":3}}\n\n'
+              'data: {"type":"message_stop"}\n\n'),
         (529, '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'),
     ],
     "gemini": [
         (200, 'data: {"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"move 5 5"}]}}]}\n\n'
               'data: {"candidates":[{"content":{"parts":[{"text":"\\n"}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":2}}\n\n'),
         (200, 'data: {"error":{"status":"RESOURCE_EXHAUSTED"}}\n\n'),
+        (200, 'data: {"promptFeedback":{"blockReason":"SAFETY"}}\n\n'),
+        (200, 'data: {"candidates":[{"content":{"parts":[{"text":"click 412 2"}]},"finishReason":"PROHIBITED_CONTENT"}]}\n\n'),
         (400, '{"error":{"code":400,"message":"thinking not supported","status":"INVALID_ARGUMENT"}}'),
     ],
     "responses": [

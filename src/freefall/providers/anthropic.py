@@ -72,6 +72,9 @@ class AnthropicProvider:
                 usage = ev.get("message", {}).get("usage", {})
                 self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
+                if (ev.get("delta") or {}).get("stop_reason") == "refusal":
+                    # The text so far must not be used: never let its cut-off last line run.
+                    raise ProviderError("Anthropic: the model refused this request")
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")

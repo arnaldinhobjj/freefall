@@ -69,3 +69,22 @@ def test_line_breaks_split_between_chunks():
         return [x async for x in _http.sse_lines(httpx.Response(200, content=chunks()))]
 
     assert asyncio.run(go()) == ["data: 1", "", "data: 2", "", "tail"]
+
+
+@pytest.mark.parametrize(("vendor", "events"), [
+    ("anthropic", [{"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 412 2"}},
+                   {"type": "message_delta", "delta": {"stop_reason": "refusal"}, "usage": {"output_tokens": 3}},
+                   {"type": "message_stop"}]),
+    ("gemini", [{"promptFeedback": {"blockReason": "SAFETY"}}]),
+    ("gemini", [{"candidates": [{"content": {"parts": [{"text": "click 412 2"}]}, "finishReason": "PROHIBITED_CONTENT"}]}]),
+    ("gemini-cu", [{"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}]),
+    ("openrouter", [{"choices": [{"delta": {"content": "click 412 2"}, "finish_reason": "content_filter"}]}]),
+])
+def test_a_refused_reply_is_an_error_not_an_empty_or_partial_success(run, vendor, events):
+    with pytest.raises(ProviderError, match="refus|block"):
+        run(vendor, sse(*events))
+
+
+def test_a_length_limited_reply_still_ends_normally(run):
+    assert run("openrouter", sse({"choices": [{"delta": {"content": "yes"}, "finish_reason": "length"}]}, done=True)) == "yes"
+    assert run("gemini", sse({"candidates": [{"content": {"parts": [{"text": "yes"}]}, "finishReason": "MAX_TOKENS"}]})) == "yes"

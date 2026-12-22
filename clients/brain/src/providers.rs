@@ -650,6 +650,9 @@ pub fn chat_event(vendor: &str, ev: &Map<String, Value>) -> Result<Vec<Step>, Pr
     }
     let mut out = Vec::new();
     for choice in ev.get("choices").and_then(Value::as_array).into_iter().flatten() {
+        if choice.get("finish_reason").and_then(Value::as_str) == Some("content_filter") {
+            return Err(ProviderError::new(format!("{vendor}: the reply was blocked (content_filter)")));
+        }
         let text = obj(choice.get("delta")).and_then(|d| d.get("content")).and_then(Value::as_str);
         if let Some(t) = text.filter(|t| !t.is_empty()) {
             out.push(Step::Text(t.to_string()));
@@ -677,6 +680,12 @@ pub fn anthropic_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderErr
             let usage = obj(obj(ev.get("message")).and_then(|m| m.get("usage")));
             vec![Step::InputTokens(int(usage.and_then(|u| u.get("input_tokens"))))]
         }
+        // The text so far must not be used: never let its cut-off last line run.
+        Some("message_delta")
+            if obj(ev.get("delta")).and_then(|d| d.get("stop_reason")).and_then(Value::as_str) == Some("refusal") =>
+        {
+            return Err(ProviderError::new("Anthropic: the model refused this request"));
+        }
         Some("message_delta") => vec![Step::OutputTokens(int(obj(ev.get("usage")).and_then(|u| u.get("output_tokens"))))],
         Some("error") => {
             let kind = obj(ev.get("error")).and_then(|e| e.get("type")).map(py_str).unwrap_or_else(|| "unknown".into());
@@ -687,11 +696,27 @@ pub fn anthropic_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderErr
     })
 }
 
+/// Finish reasons that mean the reply was withheld, not that it ended.
+const GEMINI_BLOCKED: &[&str] = &["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"];
+
+/// Why Gemini blocked the prompt or the reply, if it did. It says so in a
+/// normal HTTP 200 stream, which otherwise reads as an empty answer.
+fn gemini_blocked(ev: &Map<String, Value>) -> Option<&str> {
+    let prompt = obj(ev.get("promptFeedback")).and_then(|f| f.get("blockReason")).and_then(Value::as_str);
+    prompt.filter(|r| !r.is_empty()).or_else(|| {
+        let candidates = ev.get("candidates").and_then(Value::as_array).into_iter().flatten();
+        candidates.filter_map(|c| c.get("finishReason").and_then(Value::as_str)).find(|r| GEMINI_BLOCKED.contains(r))
+    })
+}
+
 /// Gemini `streamGenerateContent` chunk. Thought parts are skipped.
 pub fn gemini_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderError> {
     if let Some(err) = ev.get("error") {
         let status = obj(Some(err)).and_then(|e| e.get("status")).map(py_str).unwrap_or_else(|| "unknown".into());
         return Err(ProviderError::new(format!("Gemini error: {status}")));
+    }
+    if let Some(reason) = gemini_blocked(ev) {
+        return Err(ProviderError::new(format!("Gemini blocked this request: {reason}")));
     }
     let mut out = Vec::new();
     for cand in ev.get("candidates").and_then(Value::as_array).into_iter().flatten() {
