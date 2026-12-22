@@ -328,6 +328,77 @@ import Testing
     }
 }
 
+@Suite struct OpenedAppKeysTests {
+    func executor(_ p: RecordingPoster) -> Executor {
+        let e = Executor(mode: .background, poster: p)
+        e.preferAX = false
+        e.openFrontWait = 0.05
+        e.typesIntoOneLine = { false }
+        e.focusedNode = { _ in nil }
+        e.strokeFor = { "abcdefghijklmnopqrstuvwxyz1234567890 =".contains($0) ? KeyStroke(code: 0) : $0 == "*" ? KeyStroke(code: 28, flags: 0x20000) : nil }
+        e.performOpen = { _, _ in nil }
+        e.isInFront = { _ in true }
+        e.resolveOpen = { .app(path: "/Applications/\($0).app") }
+        return e
+    }
+
+    @Test func anAppIsKnownByItsBundleIDWhereverItRunsFrom() {
+        // Live run: Safari opens from /Applications and runs from a cryptex.
+        let cryptex = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
+        #expect(Executor.isSameApp(path: cryptex, id: "com.apple.Safari", asPath: "/Applications/Safari.app") { "com.apple.Safari" })
+        #expect(!Executor.isSameApp(path: cryptex, id: "com.apple.Safari", asPath: "/Applications/TextEdit.app") { "com.apple.TextEdit" })
+        #expect(!Executor.isSameApp(path: nil, id: nil, asPath: "/Applications/Safari.app") { nil })
+        #expect(Executor.isSameApp(path: "/Applications/Old.app", id: nil, asPath: "/Applications/Old.app") { nil })
+    }
+
+    @Test func keysAfterAnOpenNeverReachTheAppBeforeIt() {
+        // Live run: Cmd+N meant for Safari made a document in TextEdit.
+        let p = RecordingPoster(), e = executor(p)
+        e.pidOfOpenedApp = { $0.contains("TextEdit") ? 41 : nil }
+        #expect(e.execute(.open(target: "TextEdit"), mapping: nil).ok)
+        #expect(e.execute(.press(keys: ["cmd", "n"]), mapping: nil).ok)
+        #expect(!p.log.isEmpty && p.log.allSatisfy { $0.1 == .process(41) })
+        p.clear()
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).observed["running"] == "no")
+        for c in [Command.press(keys: ["cmd", "n"]), .type(text: "hello")] {
+            let out = e.execute(c, mapping: nil)
+            #expect(!out.ok && out.error == Executor.openedNothingError)
+        }
+        #expect(p.log.isEmpty)
+        // An app that is still starting is waited for.
+        var asked = 0
+        e.pidOfOpenedApp = { _ in asked += 1; return asked > 2 ? 42 : nil }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(e.execute(.press(keys: ["cmd", "n"]), mapping: nil).ok)
+        #expect(!p.log.isEmpty && p.log.allSatisfy { $0.1 == .process(42) })
+        // An open that fails leaves no app to type into either.
+        p.clear()
+        e.performOpen = { _, _ in "open_failed" }
+        #expect(!e.execute(.open(target: "Mail"), mapping: nil).ok)
+        #expect(!e.execute(.type(text: "hello"), mapping: nil).ok && p.log.isEmpty)
+    }
+
+    @Test func textWithoutATextFieldIsTypedKeyByKey() {
+        // Live run: `type "12 * 34 ="` left only the 1 in Calculator.
+        let p = RecordingPoster(), e = executor(p)
+        e.pidOfOpenedApp = { _ in 42 }
+        #expect(e.execute(.open(target: "Calculator"), mapping: nil).ok)
+        #expect(e.execute(.type(text: "12 * 34 ="), mapping: nil).ok)
+        #expect(p.log.filter { $0.0.kind == .keyDown }.compactMap(\.0.text).joined() == "12 * 34 =")
+        #expect(p.log.filter { $0.0.kind == .keyUp }.count == 9 && e.held.isEmpty)
+        #expect(p.log.filter { $0.0.kind == .sleep && $0.0.ms > 0 }.count == 8)  // one between two keys
+        // Capitals take Shift; a character without a key stays text.
+        p.clear()
+        #expect(e.execute(.type(text: "Aé"), mapping: nil).ok)
+        #expect(p.log.map(\.0.kind) == [.keyDown, .keyUp, .sleep, .unicode])
+        #expect(p.log.first?.0.key == "a" && p.log.first?.0.flags == Keys.flags(for: ["shift"]) && p.log.last?.0.text == "é")
+        // Long text stays fast.
+        p.clear()
+        #expect(e.execute(.type(text: String(repeating: "a", count: 400)), mapping: nil).ok)
+        #expect(p.log.allSatisfy { $0.0.kind == .unicode })
+    }
+}
+
 @Suite struct BrainAddressTests {
     @Test func stopCancelsNothingWhenNothingRuns() {
         let b = BrainProcess()

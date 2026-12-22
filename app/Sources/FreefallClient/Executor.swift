@@ -78,6 +78,10 @@ public final class Executor {
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
+    /// The last `open` left no running app to send keys to (Background). Keys
+    /// are refused until a click or another `open`: the app before it is not
+    /// the one meant (Mac test: Cmd+N meant for Safari reached TextEdit).
+    var openedNothing = false
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
@@ -203,8 +207,10 @@ public final class Executor {
 
     /// The pid of an app just opened from `path` (Background: keys go there next).
     public var pidOfOpenedApp: (String) -> pid_t? = { path in
-        let want = URL(fileURLWithPath: path).standardizedFileURL.path
-        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL.path == want }?.processIdentifier
+        let isIt: (NSRunningApplication) -> Bool = { Executor.isRunning($0, .app(path: path)) }
+        // Two copies can run: the one in front is the one that was opened.
+        if let front = Apps.frontmost, isIt(front) { return front.processIdentifier }
+        return NSWorkspace.shared.runningApplications.first(where: isIt)?.processIdentifier
     }
 
     // MARK: - Execute
@@ -322,12 +328,15 @@ public final class Executor {
             break
         }
 
-        guard let pid = targetPID(at: cursor) else { return fail("no_target_app") }
+        guard let pid = targetPID(at: cursor) else {
+            return fail(openedNothing ? Self.openedNothingError : "no_target_app")
+        }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
         }
         lastPID = pid
+        openedNothing = false
         let app = AXNode.application(pid: pid)
 
         // Clicks, Tab, Return and Escape can move the focus: a field clicked
@@ -350,16 +359,54 @@ public final class Executor {
         }
 
         // Fallback: events to the process; the real pointer stays put.
-        if case .type(let text) = cmd, !text.isEmpty { selectOldText() }
+        var events = planned
+        if case .type(let text) = cmd, !text.isEmpty {
+            selectOldText()
+            // No text field: the app reads the keys themselves (Calculator).
+            if held.isEmpty, text.count <= Self.maxTypedKeys, focusedNode(pid).map({ !$0.isText }) ?? true {
+                events = Self.keyEvents(text, stroke: strokeFor)
+            }
+        }
         let t = clock.now()
         do {
-            try postAll(planned, to: .process(pid))
+            try postAll(events, to: .process(pid))
         } catch {
             return fail("\(error)")
         }
         var observed: [String: String] = ["pid": String(pid)]
         if let f = app.focused { observed.merge(f.summary.mapValues { $0 }, uniquingKeysWith: { a, _ in a }) }
-        return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: planned, cursor: cursor)
+        return ExecOutcome(ok: true, via: events.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: events, cursor: cursor)
+    }
+
+    static let openedNothingError = "no_target_app: the app that open named was not found running, "
+        + "so keys would reach another app; open it again or click in its window first"
+
+    /// Longer text goes in as unicode chunks: key by key would take seconds.
+    static let maxTypedKeys = 200
+    /// Between two typed keys, so an app that handles one at a time keeps up.
+    static let typedKeyPauseMs = 10
+
+    /// The key that types a character on the user's layout. Replaceable in tests.
+    var strokeFor: (String) -> KeyStroke? = { KeyboardLayout.shared.stroke(for: $0) }
+
+    /// Text as single key presses, for apps that read key codes: posted as
+    /// one unicode event, "12 * 34 =" left only the 1 in Calculator. Each
+    /// press carries its character too. Characters without a key, and line
+    /// breaks and tabs, stay unicode events.
+    static func keyEvents(_ text: String, stroke: (String) -> KeyStroke?) -> [OSEvent] {
+        var evs: [OSEvent] = []
+        for ch in text {
+            let s = String(ch), key = s.lowercased()
+            if !evs.isEmpty { evs.append(OSEvent(.sleep, ms: typedKeyPauseMs)) }
+            if key.count == 1, !ch.isNewline, ch != "\t", stroke(key) != nil {
+                let flags = s == key ? 0 : Keys.flags(for: ["shift"])
+                evs.append(OSEvent(.keyDown, key: key, flags: flags, text: s))
+                evs.append(OSEvent(.keyUp, key: key, flags: flags, text: s))
+            } else {
+                evs.append(OSEvent(.unicode, text: s))
+            }
+        }
+        return evs
     }
 
     /// The next `type` replaces what `node` holds, when it is a one-line field.
@@ -667,11 +714,16 @@ public final class Executor {
         switch target {
         case .folder: return app.bundleIdentifier == "com.apple.finder"
         case .app(let path):
-            let url = URL(fileURLWithPath: path).standardizedFileURL
-            if app.bundleURL?.standardizedFileURL.path == url.path { return true }
-            guard let id = app.bundleIdentifier else { return false }
-            return Bundle(url: url)?.bundleIdentifier == id
+            let url = URL(fileURLWithPath: path)
+            return isSameApp(path: app.bundleURL?.path, id: app.bundleIdentifier, asPath: path) { Bundle(url: url)?.bundleIdentifier }
         }
+    }
+
+    static func isSameApp(path running: String?, id: String?, asPath path: String, wantedID: () -> String?) -> Bool {
+        func real(_ p: String) -> String { URL(fileURLWithPath: p).resolvingSymlinksInPath().standardizedFileURL.path }
+        if let running, real(running) == real(path) { return true }
+        guard let id else { return false }
+        return wantedID()?.lowercased() == id.lowercased()
     }
 
     static func frontIs(_ target: OpenTarget) -> Bool { Apps.frontmost.map { isRunning($0, target) } ?? false }
@@ -694,7 +746,7 @@ public final class Executor {
     func isTargetApp(_ path: String) -> Bool {
         guard let t = targetApp?.lowercased() else { return true }
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        if let running = Apps.find(t)?.bundleURL?.standardizedFileURL, running == url { return true }
+        if let running = Apps.find(t), Self.isRunning(running, .app(path: path)) { return true }
         if url.deletingPathExtension().lastPathComponent.lowercased() == t { return true }
         return Bundle(url: url)?.bundleIdentifier?.lowercased() == t
     }
@@ -712,6 +764,13 @@ public final class Executor {
     /// brain gets back is the kind (app or folder), never another app's name.
     func open(_ name: String) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
+        // Until the app is found, the next keys belong to no app, least of all the one before.
+        if mode == .background, targetApp == nil {
+            releaseAll()
+            lastPID = nil
+            lastFocused = nil
+            openedNothing = true
+        }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
         guard let target = resolveOpen(name) else { return fail("open_not_found") }
@@ -739,14 +798,24 @@ public final class Executor {
         }
         if mode == .background {
             // The app opened behind the user's: the next keys belong to it.
-            let pid: pid_t?
-            switch target {
-            case .app(let path): pid = pidOfOpenedApp(path)
-            case .folder: pid = Apps.find("com.apple.finder")?.processIdentifier
+            func find() -> pid_t? {
+                switch target {
+                case .app(let path): return pidOfOpenedApp(path)
+                case .folder: return Apps.find("com.apple.finder")?.processIdentifier
+                }
+            }
+            var pid = find()
+            let deadline = Date().addingTimeInterval(openFrontWait)
+            while pid == nil, Date() < deadline, !stopped {  // still starting
+                usleep(20_000)
+                pid = find()
             }
             if let pid, pid != ownPID {
                 if !held.isEmpty && lastPID != pid { releaseAll() }
                 lastPID = pid
+                openedNothing = false
+            } else {
+                observed["running"] = "no"  // openedNothing: the next keys are refused
             }
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
