@@ -148,7 +148,7 @@ freefall replay                                                        # timing 
 
 ## Live mode (preview)
 
-Live mode is hands free: you turn it on once and then just talk. It is separate from the `--live` flag, which only turns off dry-run. There are two kinds.
+Live mode is hands free: you turn it on once and then just talk. It is separate from the `--live` flag, which only turns off dry-run. There are two kinds. After an hour, and every hour after that, it reminds you that it is still listening (`live_reminder_min`, 0 turns that off).
 
 **Local Live (default, no key).** `live_provider = "local"`. The microphone stays open and nothing leaves the Mac for listening:
 
@@ -226,7 +226,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 | Dry-run | Plans the input and shows the companion at the target. Posts nothing. | untouched | the current command stops |
 | Background (app default) | Acts in the app it is working on through Accessibility (press, focus, insert text), else sends input to that app only. Another app can stay in front. | never moves | nothing: keep working in other apps |
 | Drive | Uses the real mouse and keyboard, like a person. Needs "Allow Drive mode" in Settings. | moves | you take over: the command stops and held keys and buttons are released |
-| Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight, draw an arrow or float a text callout that explains the step. For a task with several steps it coaches: it shows one step, waits for you to do it, then shows the next (`guide_coach`, on by default). Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
+| Guide | Answers "how do I...?" out loud, then flies the companion to the right spot with a label and can circle, highlight, draw an arrow, sketch freehand, float a text callout that explains the step, or keep a list in a panel at the side of the screen. For a task with several steps it coaches: it shows one step, waits for you to do it, then shows the next (`guide_coach`, on by default). Never clicks or types: the app refuses every acting command in this mode. | never moves | nothing: you are meant to follow along |
 
 In every mode, **Esc twice** within one second stops everything. Actions that need your confirmation show a countdown pill with Cancel and Now:
 
@@ -443,6 +443,8 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 circle #N           highlight #N                             (ink around element N)
 callout X Y "text" [small|medium|large] [above|below|left|right] [blue|green|orange|red|purple|yellow|#rrggbb]
 callout #N "text" [...]                                      (a floating text box)
+draw X1 Y1 X2 Y2 [X3 Y3 ...] [colour]                        (a freehand line, up to 60 points)
+panel "Title" "text" [left|right] [colour]                   (a card at the side of the screen; \n starts a new line)
 ```
 
 **Instant commands.** These requests skip the model: the brain matches them first and sends the lines above through the same safety gate and mode.
@@ -453,6 +455,7 @@ callout #N "text" [...]                                      (a floating text bo
 | next tab, previous tab | `press control+tab`, `press control+shift+tab` |
 | zoom in, zoom out | `press cmd+=`, `press cmd+-` |
 | make your notes bigger, use green for your notes, your labels are too small, reset your notes | changes how callouts look from now on (size and colour, kept in `~/.freefall/overlay.json`); a callout line that names its own size or colour keeps it |
+| clear your notes, hide your drawings | `clear`: wipes every note and mark Freefall drew. They stay until you do: ask, press Esc once, or move the pointer onto one and click the X at its top-left corner (set `notes_stay = false` to have them fade after a few seconds instead). A new Guide question clears the last answer's marks |
 | press cmd+t, press return | `press ...` |
 | click, double click, right click | at the pointer when you release ⌃Space |
 | click Send, press the Save button | `press #N` when exactly one element of the target app has that name; otherwise the model plans it |

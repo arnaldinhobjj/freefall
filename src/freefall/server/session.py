@@ -252,6 +252,7 @@ class Session:
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.conversation = []  # other modes: (when, request, outcome), oldest first
+        self.last_turn: tuple[float, bool, str] | None = None  # (when, ended on a question, what it was about)
         self.guard_refresh = None
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
@@ -330,11 +331,21 @@ class Session:
             if c.changed:
                 live_log.info("speech check: changed a spoken line (%s)", ", ".join(sorted(set(c.reasons))))
                 data = {**data, "text": c.text}
-        elif kind == "ink.draw" and isinstance(data.get("params"), dict) and isinstance(data["params"].get("text"), str):
-            c = speech.check(data["params"]["text"])
-            if c.changed:
-                live_log.info("speech check: changed a callout (%s)", ", ".join(sorted(set(c.reasons))))
-                data = {**data, "params": {**data["params"], "text": c.text}}
+        elif kind == "ink.draw" and isinstance(data.get("params"), dict):
+            for key in ("text", "title"):  # a callout's or panel's words
+                if not isinstance(data["params"].get(key), str):
+                    continue
+                c = speech.check(data["params"][key])
+                if c.changed:
+                    live_log.info("speech check: changed a callout (%s)", ", ".join(sorted(set(c.reasons))))
+                    data = {**data, "params": {**data["params"], key: c.text}}
+            p = data["params"]
+            if isinstance(p.get("title"), str) and isinstance(p.get("text"), str) \
+                    and speech.check(f"{p['title']}: {p['text']}").text != f"{p['title']}: {p['text']}" \
+                    and speech.check(p["title"]).text == p["title"] and speech.check(p["text"]).text == p["text"]:
+                # A panel titled "Password" with the password under it.
+                live_log.info("speech check: hid a panel's text")
+                data = {**data, "params": {**p, "text": speech.HIDDEN}}
         elif kind == "task.updated" and isinstance(data.get("notes"), list):
             notes = [speech.check(n).text if isinstance(n, str) else n for n in data["notes"]]
             if notes != data["notes"]:
@@ -439,6 +450,7 @@ class Session:
             brain="freefall/0.2",
             provider=self.cfg.provider,
             decider=self.cfg.decider,
+            notes_stay=bool(getattr(self.cfg, "notes_stay", True)),
         )
         await self.emit("computer.label.updated", label=self.status)
 
@@ -996,10 +1008,7 @@ class Session:
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
         if planning:
-            # Read again for each task: Settings or an editor may have changed the file.
-            saved = instructions.path(cfg)
-            if saved is not None and saved.exists():
-                self.instructions = instructions.load(cfg)
+            self.reload_instructions()
             if rules := instructions.hint(self.instructions):
                 b.hints.append(rules)
         recent = self.recent_conversation() if planning and not guide else []
@@ -1013,6 +1022,25 @@ class Session:
     def recent_conversation(self):
         now = self.clock.now()
         return [(q, a) for t, q, a in self.conversation[-CONVERSATION:] if now - t <= CONVERSATION_S]
+
+    # "yes", "go ahead", "do it": says nothing itself about what will happen.
+    AGREES = re.compile(r"^(?:yes|yeah|yep|sure|ok|okay|go ahead|do it|please do|go on|that one|confirm)\b", re.I)
+
+    def gate_extra(self, text):
+        """What the safety gate must know besides the request itself. An
+        answer to Freefall's question ("yes") belongs to the task that asked:
+        without it the click that places the order would look harmless."""
+        parts = []
+        if self.last_turn and self.clock.now() - self.last_turn[0] <= CONVERSATION_S \
+                and (self.last_turn[1] or self.AGREES.match(text.strip()) or steer.is_steer(text)):
+            parts.append(self.last_turn[2])
+        parts += instructions.risky(self.instructions)
+        return "; ".join(parts)
+
+    def knows_rule(self, rule):
+        """Is there a rule that "forget that ..." means? If not it is a task."""
+        self.reload_instructions()
+        return bool(instructions.matching(self.instructions, rule.text))
 
     def remember_turn(self, request, outcome):
         self.conversation.append((self.clock.now(), request[:300], (outcome or "(nothing)")[:400]))
@@ -1045,6 +1073,10 @@ class Session:
             # Quick commands ("scroll down", "next tab", "click Send") skip
             # the read-back; the safety gate still asks before a send,
             # delete, payment or password.
+            return True
+        if self.last_turn and self.last_turn[1] and is_yes(text) and self.clock.now() - self.last_turn[0] <= CONVERSATION_S:
+            # A plain "yes" to Freefall's own question: that task was read
+            # back already, and the gate still asks before it sends or pays.
             return True
         request = text.strip()[:200]
         key = "rb_" + uuid.uuid4().hex
@@ -1085,7 +1117,8 @@ class Session:
         # always planned by the model.
         if key is None and provider is None and (change := overlay_style.parse(text)) is not None:
             return self.start_restyle(text, change)
-        if key is None and provider is None and (rule := instructions.parse(text)) is not None:
+        if key is None and provider is None and ask and (rule := instructions.parse(text)) is not None \
+                and not (rule.kind == "remove" and not self.knows_rule(rule)):
             return self.start_instruction(text, rule)
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
@@ -1118,6 +1151,7 @@ class Session:
         self.current = t.id
         live_log.info("task %s started: mode=%s provider=%s%s", t.id, self.mode, provider or self.cfg.provider,
                       " (from a partial transcript)" if partial else "")
+        b.gate_extra = self.gate_extra(text)
         self.job = asyncio.create_task(self.plan(b, t, ask=ask))
         self.job_brain = b
         return self.describe(t)
@@ -1209,6 +1243,10 @@ class Session:
                 live_log.info("task %s: not confirmed", t.id)
                 return await self.not_confirmed(t)
             await self.label("Thinking")
+            if self.mode == "guide" and getattr(self.cfg, "notes_stay", True):
+                # Marks stay until cleared, so a new question starts clean:
+                # the last answer's marks would point at the wrong things.
+                await self.emit("ink.draw", shape="clear", params={})
             # Coaching waits for the user between steps; the brain keeps that
             # time off its own budget, so the deadline here allows for it too.
             limit = self.cfg.max_seconds
@@ -1227,6 +1265,9 @@ class Session:
                 if result.status == "asked":
                     outcome = f"you asked the user: {outcome}"
                 self.remember_turn(t.title, outcome)
+                asks = result.status == "asked" or outcome.rstrip().endswith("?")
+                self.last_turn = (self.clock.now(), asks, "; ".join(
+                    x for x in (getattr(b, "gate_extra", ""), getattr(b, "task", "") or t.title, outcome) if x)[-1200:])
             self.tasks.note(result.summary or result.status, t.id)
             live_log.info("task %s ended: %s", t.id, result.status)
             # "asked": the model put a question to the user (spoken as a say
@@ -1341,7 +1382,15 @@ class Session:
         self.job_brain = None
         return self.describe(t)
 
+    def reload_instructions(self):
+        """Read the file again: Settings or an editor may have changed or
+        deleted it. Under zero retention nothing is written, so what this
+        session was told since it started is only in memory."""
+        if instructions.path(self.cfg) is not None and not getattr(self.cfg, "zero_retention", False):
+            self.instructions = instructions.load(self.cfg)
+
     async def run_instruction(self, t, change):
+        self.reload_instructions()  # else a rule saved in Settings would be overwritten
         self.instructions, line = instructions.apply(self.instructions, change)
         if change.kind != "show":
             try:
@@ -1467,6 +1516,7 @@ class Session:
             loop = asyncio.get_running_loop()
             self.live_watch = [loop.create_task(self.watch_first_frame()),
                                loop.create_task(self.judge().warm())]
+        self.live_watch.append(asyncio.get_running_loop().create_task(self.remind_live()))
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
@@ -1568,6 +1618,25 @@ class Session:
         if await self.ring.wait_first(timeout=wait_s) is None and self.live is not None:
             live_log.warning("live: no screen frame %.0f s after start: Screen Recording is off?", wait_s)
             await self.no_screen()
+
+    async def remind_live(self):
+        """Every `live_reminder_min` minutes: the microphone is still on. A
+        running task is not interrupted; the line waits for it."""
+        every = float(getattr(self.cfg, "live_reminder_min", 0) or 0) * 60
+        if not (math.isfinite(every) and every > 0):
+            return
+        began = self.clock.now()
+        while True:
+            await asyncio.sleep(every)
+            while self.job is not None and not self.job.done():
+                await asyncio.sleep(min(5.0, every))
+            if self.live is None:
+                return
+            mins = max(1, round((self.clock.now() - began) / 60))
+            span = f"{mins} minute{'s' if mins != 1 else ''}" if mins < 120 else f"{mins // 60} hours"
+            live_log.info("live: reminder after %d min", mins)
+            # Never the word "stop": hands free it would hear itself.
+            await self.emit("say", text=f"Still listening after {span}. Turn Live off if you're done.")
 
     async def hear(self, text):
         """Local Live mode: one utterance the microphone heard, transcribed.

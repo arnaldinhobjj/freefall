@@ -242,6 +242,10 @@ class Brain:
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
         self.task = ""  # set by run()
+        # What else the task means, for the safety gate only: the request this
+        # one answers ("yes" to "use the saved address for this order?") and
+        # standing instructions that send, delete or pay.
+        self.gate_extra = ""
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
@@ -276,6 +280,11 @@ class Brain:
         """Called from the input monitor (any thread) when the user takes over."""
         self.interrupted.set()
         self._log("interrupt", reason=reason)
+
+    def gate_context(self) -> str:
+        """What the safety gate reads next to each command."""
+        extra = f"\nFollows up on: {self.gate_extra}" if self.gate_extra else ""
+        return f"Task: {self.task}{extra}\nRecent: {'; '.join(self.confirmed[-4:])}"
 
     def steer(self, text: str) -> None:
         """The user changed or added to the task while it runs ("no, the
@@ -492,7 +501,7 @@ class Brain:
             self._done_summary = cmd.args["text"] or "done"
 
         if assessment is None:
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = self.gate_context()
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
         verdict: Verdict
         if repeat := self._repeat_check(cmd):
@@ -944,7 +953,7 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                context = self.gate_context()
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment))

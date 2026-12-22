@@ -103,6 +103,7 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
+            InstructionsSection(zeroRetention: state.zeroRetention)
             safetySection
             brainSection
         }
@@ -390,6 +391,62 @@ struct SettingsView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Custom instructions: the same list as "remember that..." by voice.
+struct InstructionsSection: View {
+    let zeroRetention: Bool
+    @State private var draft = ""
+    @State private var opened: [String] = []
+    @State private var note = ""
+
+    private var edited: [String] { InstructionsFile.lines(in: draft) }
+
+    var body: some View {
+        Section(header: FormHeader("Custom instructions")) {
+            VStack(alignment: .leading, spacing: 6) {
+                TextEditor(text: $draft)
+                    .font(T.body)
+                    .frame(height: 90)
+                    .accessibilityLabel("Custom instructions")
+                Text("One per line, for example: Prefer Apple Mail over Gmail. Freefall follows them in every task. You can also say \u{201C}remember that\u{2026}\u{201D}.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+                HStack {
+                    Text(zeroRetention ? "Zero retention is on, so nothing is saved." : note)
+                        .font(T.callout).foregroundStyle(P.ink2)
+                    Spacer()
+                    Button("Save") { save() }.disabled(zeroRetention || edited == opened)
+                }
+            }
+        }
+        .onAppear { if edited == opened { reload() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if edited == opened { reload() }  // never over unsaved edits
+        }
+    }
+
+    private func reload() {
+        do { opened = try InstructionsFile.load() } catch {
+            note = "Could not read ~/.freefall/instructions.md."
+            return
+        }
+        draft = opened.joined(separator: "\n")
+    }
+
+    private func save() {
+        do {
+            let next = InstructionsFile.merged(edited: edited, opened: opened, onDisk: try InstructionsFile.load())
+            guard InstructionsFile.fits(next) else {
+                note = "Not saved: at most \(InstructionsFile.maxLines) lines of \(InstructionsFile.maxChars) characters."
+                return
+            }
+            try InstructionsFile.save(next)
+            reload()
+            note = "Saved."
+        } catch {
+            note = "Could not save. Try again."
         }
     }
 }

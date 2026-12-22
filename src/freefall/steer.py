@@ -13,15 +13,22 @@ import re
 
 # How a correction or an addition begins.
 LEAD = re.compile(
-    r"^(?:no|nope|nah|not|don't|do not|wait|hold on|actually|instead|also|and|then|but|rather|sorry|oops|"
-    r"i meant|i mean|i said|make (?:it|that|them)|change (?:it|that|them)|use|try|pick|choose|"
-    r"the (?:other|first|second|third|fourth|last|next|previous|top|bottom|left|right|one)\b|"
-    r"that one|this one|go back|undo that|skip (?:it|that|this)|keep going|continue|carry on|"
-    r"slower|faster|bigger|smaller|more|less)\b",
+    r"^(?:no|nope|nah|not|(?:don't|do not)(?!\s+(?:disturb|let my))|wait|hold on|actually|instead|also|and|then|but|rather|sorry|oops|"
+    r"i meant|i mean|i said|make (?:it|that|them)|change (?:it|that|them)|"
+    r"(?:send|put|move|give|call|name|save) (?:it|that|them)|change the .{2,30} to|the (?:\w+ ){1,2}one$|"
+    r"that one|this one|go back|undo that|skip (?:it|that|this)|keep going|carry on|"
+    r"slower|faster|bigger|smaller)\b",
     re.I,
 )
+# These also begin new requests ("use Safari to find flights to Lisbon"), so
+# they count only in a short sentence ("use the blue one").
+WEAK = re.compile(
+    r"^(?:use|try|pick|choose|continue|more|less|"
+    r"the (?:other|first|second|third|fourth|last|next|previous|top|bottom|left|right|one))\b", re.I)
+WEAK_WORDS = 4
 # Anywhere in the sentence.
-ANY = re.compile(r"\b(?:instead|rather than|i meant|not that(?: one)?|wrong (?:one|tab|window|file|app|field))\b", re.I)
+ANY = re.compile(r"\b(?:instead|rather than|i meant|not that(?: one)?|wrong (?:one|tab|window|file|app|field))\b"
+                 r"|\b(?:too|as well)[.!]?$", re.I)
 
 
 def is_steer(text: str) -> bool:
@@ -30,6 +37,8 @@ def is_steer(text: str) -> bool:
     t = re.sub(r"^[\s,.;:!?…—-]+", "", (text or "").strip())
     if not t:
         return False
+    if WEAK.search(t) and len(t.split()) <= WEAK_WORDS:
+        return True
     return bool(LEAD.search(t) or ANY.search(t))
 
 
