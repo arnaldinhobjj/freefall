@@ -1080,6 +1080,10 @@ class Session:
             # the read-back; the safety gate still asks before a send,
             # delete, payment or password.
             return True
+        if self.last_turn and self.last_turn[1] and is_yes(text) and self.clock.now() - self.last_turn[0] <= CONVERSATION_S:
+            # A plain "yes" to Freefall's own question: that task was read
+            # back already, and the gate still asks before it sends or pays.
+            return True
         request = text.strip()[:200]
         key = "rb_" + uuid.uuid4().hex
         self.readback = key

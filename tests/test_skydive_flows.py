@@ -106,7 +106,7 @@ async def to_the_card(ws):
     await until(ws, "say", text=COST)
     await run_line(ws, f'say "{COST}"')
     card = await until(ws, "confirm.request")  # fails if the press is sent first
-    assert card["summary"].endswith(f"in Shop (pays or buys). Read on screen: {COST}")
+    assert card["summary"].endswith(f'in Shop (pays or buys). Freefall read (check the page): "{COST}"')
     assert 'button "Place order"' in card["summary"] and card["kinds"] == ["pays or buys"]
     return card["confirm_id"]
 
@@ -183,5 +183,23 @@ def test_typed_stop_at_the_approval_card_ends_the_checkout(planner):
             await send(ws, "input.text.append", text="")  # answered with an error, after the reply was read
             await until(ws, "error")  # fails on any computer.commands first
             assert s.acted == []
+
+    asyncio.run(run())
+
+
+def test_yes_to_freefalls_question_is_not_read_back(planner):
+    planner(f'say "{ASK}"\n', 'done "ok"\n')
+
+    async def run():
+        async with client(target="Shop") as (ws, s):
+            await ask(ws, "buy the blue mug")
+            await run_line(ws, f'say "{ASK}"')
+            await s.job
+            s.permissions = "default"
+            await ask(ws, "yes")
+            await run_line(ws, 'done "ok"')  # `sent` fails on any other command; a read-back would hold this one
+            await s.job
+            await ask(ws, "write a poem in Notes")  # a new request still is
+            assert (await until(ws, "say"))["text"].startswith("You asked me to write a poem in Notes")
 
     asyncio.run(run())
