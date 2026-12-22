@@ -52,6 +52,9 @@ REPEAT_VERBS = {"click", "double", "el_press"}
 # (arrows, tab, delete, plain letters, undo, zoom, back) after MAX_STEP_REPEATS.
 MAX_KEY_REPEATS = 2
 KEY_WORDS = {"cmd", "command", "ctrl", "control", "shift", "option", "alt", "enter", "return", "esc", "escape", "tab", "backspace"}
+# The same spot, clicked again within one turn: the planner has not seen what
+# the first click did (Mac: three clicks on a heading in Finder).
+MAX_BLIND_CLICKS = 2
 MAX_REFUSED = 3  # refused repeats in a row before the rest of the turn is dropped
 # The same click, select all, delete (up to MAX_GROUP lines) this often ends the task.
 GROUP_TIMES = 4
@@ -346,6 +349,7 @@ class Brain:
         self._step_failed = False  # any line failed this turn, acting or not
         self._failed_turns = 0  # turns in a row with a failed line
         self._last_key, self._key_repeats = "", 0  # the same key press in a row, this turn
+        self._turn_clicks = 0  # the same click in a row, this turn
         self._before: Frame | None = None  # the screen when the task started
         self._turn_ran = False  # a line of this turn was handed on to run
         self._closing: asyncio.Future | None = None  # the text of `done` when an overlapped turn begins with it
@@ -652,7 +656,7 @@ class Brain:
                    if cmd.verb == "press" else
                    "was refused: it already ran {n} times in a row without the task moving on. "
                    "Try another way, or say what is blocking you.")
-            n = key_limit(cmd.args["keys"]) if cmd.verb == "press" else self.cfg.max_repeats
+            n = key_limit(cmd.args["keys"]) if cmd.verb == "press" else min(self._repeats - 1, self.cfg.max_repeats)
             skipped = f"{cmd.as_written} {why.format(n=n)}"
             if skipped not in self.feedback:
                 self.feedback.append(skipped)
@@ -891,7 +895,10 @@ class Brain:
             return ""
         key = self._act_key(cmd)
         self._repeats = self._repeats + 1 if key == self._last_act else 1
+        self._turn_clicks = self._turn_clicks + 1 if key == self._last_act else 1
         self._last_act = key
+        if cmd.verb != "el_press" and self._turn_clicks > MAX_BLIND_CLICKS:
+            return f"same spot {self._turn_clicks} times on one screenshot"
         if self._repeats > self.cfg.max_repeats:
             return f"same click {self._repeats} times in a row"
         return ""
@@ -1569,6 +1576,8 @@ class Brain:
         """Nothing but opening apps, waiting and scrolling so far. A small judge
         called "find a free slot and book it" done once Calendar was open, so
         the planner, which is already looking at the frame, says when it is."""
+        if self.confirmed and self.confirmed[-1].startswith(("press cmd+a ", "press ctrl+a ")):
+            return True  # the old text is selected and the new text not yet typed: "Done." in mid edit
         return all(c.startswith(("open ", "wait ", "scroll ", "say ", "note ", "task ")) for c in self.confirmed)
 
     async def _early_done(self) -> float | None:
@@ -1654,6 +1663,7 @@ class Brain:
         self._lessons(task)
         result = RunResult("max_turns")
         turn = 0
+        pointed = False  # the turn before only showed something, and nothing has been done yet
         last_talk: tuple[str, ...] = ()  # what the turn before said, when it did nothing else
         rejected = 0  # done claims the verifier turned down
         coaching = self.cfg.guide and self.cfg.coach
@@ -1711,6 +1721,7 @@ class Brain:
             self._step_failed = self._turn_commits = self._replayed = False
             self._last_turn = [] if previous_failed else previous_acts
             self._last_key, self._key_repeats = "", 0
+            self._turn_clicks = 0
             self._refused_in_a_row = 0
             closing: asyncio.Future = asyncio.get_running_loop().create_future()
             self._closing = closing if early is not None else None
@@ -1816,6 +1827,12 @@ class Brain:
                     break
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
+                break
+            again, pointed = pointed, (not stopped and self._actions == 0 and bool(self._turn_verbs & SHOW_VERBS)
+                                       and self._turn_verbs <= SHOW_VERBS | TALK_VERBS)
+            if again and pointed and self._done_summary is None:
+                # "Show me where it is": shown, and shown again. The mark stays on screen.
+                result.status, result.summary = "done", " ".join(self.said[-1:]) or "It's marked on the screen."
                 break
             # Only said something: a malformed line next to it gets one more
             # try. The same words again mean another turn would not help.
