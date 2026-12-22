@@ -54,7 +54,7 @@ from .chatgpt import find_cli, ownership_issue
 DEFAULT_MODEL = "opus"
 EFFORT = "low"
 SPARE_IDLE_S = 300.0  # an idle CLI holds about 130 MB
-MAX_SPARES = 2  # the planner's prompt with and without an element table
+MAX_SPARES = 3  # the planner's prompt with and without an element table, and a decider's
 MAX_RETRIES = 3  # of the CLI's own retries, before the user hears about it
 CLI_MAX_EDGE = 2000  # pixels; the CLI scales longer images down itself (measured)
 SCALED_EDGE = 1568
