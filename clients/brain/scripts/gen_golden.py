@@ -217,6 +217,8 @@ HAND_REDACT = [
     "gh" + "p_" + "a1" * 18, "github" + "_pat_11AB" + "c" * 30, "gl" + "pat-" + "x" * 22, "h" + "f_" + "q" * 34,
     "xo" + "xb-123456789012-abcdefghij", "AK" + "IA" + "Q" * 16 + " and AKIAshort", "sk" + "_live_" + "z" * 24,
     "-----BEGIN OPENSSH " + "PRIVATE KEY-----",
+    "key:\n-----BEGIN RSA " + "PRIVATE KEY-----\nTUlJRXZRSUJBREFOQmdrcWhraUc5\nd0JBUUVGQUFTQ0JLY3dnZ1Nq\n-----END RSA " + "PRIVATE KEY-----\nafter",
+    "-----BEGIN EC " + "PRIVATE KEY-----\nTUlJRXZRSUJBREFOQmdrcWhraUc5 cut off",
 ]
 
 HAND_INSTANT = [

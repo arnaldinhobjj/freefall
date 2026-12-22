@@ -55,8 +55,8 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), MARK),
     # Stripe secret and restricted keys (sk_live_..., rk_test_...)
     (re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"), MARK),
-    # A private key block's header line
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), MARK),
+    # A private key block, header to footer (or to the end when it is cut off)
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), MARK),
 ]
 
 

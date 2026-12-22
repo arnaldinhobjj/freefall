@@ -448,6 +448,8 @@ class SafetyGate:
         self._observed: tuple[Command, tuple[str, bool, bool, int]] | None = None
         # Text typed into a terminal or editor since the last Return.
         self.shell_line: list[str] = []
+        # That line as it stood when the user confirmed a removal typed into it.
+        self.shell_ok: str | None = None
 
     def in_terminal(self) -> bool:
         try:
@@ -466,15 +468,18 @@ class SafetyGate:
         return self.full_access and sys.platform != "win32" and own_delete(text, self.created)
 
     def line_removes(self, cmd: Command) -> bool:
-        """Return pressed in a terminal or editor, and the line typed there
-        since the last Return removes files although no single typed piece
-        did (the planner split `rm -r ` and `~/Documents` into two steps)."""
+        """Return pressed in a terminal or editor, and the whole line typed
+        there since the last Return removes files, was not the AI's own
+        delete, and is not exactly what the user already confirmed."""
         if cmd.verb != "press" or not set(cmd.args["keys"]) & RETURN_KEYS or not self.shell_line:
             return False
         if not (self.in_terminal() or self.in_shell_host()):
             return False
         line = "".join(self.shell_line)
-        return shell_removes(line) and not any(shell_removes(p) for p in self.shell_line) and not self.own(line)
+        # The whole line decides, not its pieces: `rm /tmp/mine` (the AI's own
+        # file, no question) followed by ` ~/Documents/x` deletes more than
+        # any piece said. Only the exact line the user said yes to is exempt.
+        return shell_removes(line) and line != self.shell_ok and not self.own(line)
 
     def front_app(self) -> str:
         try:
@@ -726,6 +731,7 @@ class SafetyGate:
 
     async def settle(self, cmd: Command, v: Verdict) -> Verdict:
         """Ask about a `planned_verdict` that says confirm, then record what runs."""
+        confirmed_removal = False
         if v.action == "confirm" and self.live:
             ok = False
             if self.confirm is not None:
@@ -734,6 +740,7 @@ class SafetyGate:
                 except Exception:
                     ok = False
             if ok:
+                confirmed_removal = cmd.verb in TEXT_VERBS and v.reason.startswith("deletes")
                 v.action, v.reason = "allow", v.reason + " (confirmed by user)"
             else:
                 v.action, v.reason = "deny", v.reason + " (not confirmed)"
@@ -751,16 +758,25 @@ class SafetyGate:
             self._observed = (cmd, self.plan.snapshot())
             self.plan.observe(cmd)
             if cmd.verb in TEXT_VERBS:
+                # Before record_created forgets the paths this line deletes:
+                # a line that removes only the AI's own files needs no question
+                # at Return either.
+                if self.own("".join([*self.shell_line, cmd.args["text"]])):
+                    confirmed_removal = True
                 self.record_created(cmd.args["text"])
                 if self.in_terminal() or self.in_shell_host():
                     text = cmd.args["text"]
                     if "\n" in text or "\r" in text:
                         # Its newlines pressed Return: only the last line is still open.
-                        self.shell_line = [re.split(r"[\r\n]", text)[-1]]
+                        self.shell_line, self.shell_ok = [re.split(r"[\r\n]", text)[-1]], None
                     else:
-                        self.shell_line = [*self.shell_line[-19:], text]
+                        # Never drop the start of the line: that is where `rm` stands.
+                        self.shell_line = [*self.shell_line, text] if len(self.shell_line) < 50 else [
+                            "".join(self.shell_line), text]
+                        if confirmed_removal:
+                            self.shell_ok = "".join(self.shell_line)
             elif cmd.verb == "press" and set(cmd.args["keys"]) & RETURN_KEYS:
-                self.shell_line = []
+                self.shell_line, self.shell_ok = [], None
             if cmd.verb == "hold":
                 self.held.add(cmd.args["key"])
             elif cmd.verb == "release":

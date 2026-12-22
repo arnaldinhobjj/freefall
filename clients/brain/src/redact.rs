@@ -73,8 +73,8 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         (p(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), m.to_string()),
         // Stripe secret and restricted keys
         (p(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"), m.to_string()),
-        // A private key block's header line
-        (p(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), m.to_string()),
+        // A private key block, header to footer (or to the end when it is cut off)
+        (p(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"), m.to_string()),
     ]
 });
 

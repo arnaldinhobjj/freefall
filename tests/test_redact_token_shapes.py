@@ -39,3 +39,14 @@ def test_a_plain_code_with_digits_is_hidden(line):
 @pytest.mark.parametrize("line", ["the code is broken", "error code 404", "I fixed the code: it builds now"])
 def test_talk_about_code_stays(line):
     assert not check(line).changed
+
+
+def test_a_whole_private_key_block_is_hidden_not_only_its_header():
+    body = "TUlJRXZRSUJBREFOQmdrcWhraUc5\nd0JBUUVGQUFTQ0JLY3dnZ1Nq"
+    block = "-----BEGIN RSA " + "PRIVATE KEY-----\n" + body + "\n-----END RSA " + "PRIVATE KEY-----"
+    out = redact(f"here:\n{block}\nthanks")
+    assert "TUlJ" not in out and "d0JB" not in out and "END RSA" not in out and out.endswith("thanks")
+    cut = redact("-----BEGIN EC " + "PRIVATE KEY-----\n" + body)
+    assert "TUlJ" not in cut
+    said = check(f"Your key is\n{block}")
+    assert said.changed and "TUlJ" not in said.text
