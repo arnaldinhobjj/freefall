@@ -1,5 +1,6 @@
 """Work that no longer waits its turn between a request and its first action."""
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -157,6 +158,7 @@ def test_hands_free_speech_opens_the_model_connections(monkeypatch):
         s = Session(Config(provider="openrouter:x", decider="openai:gpt-6-luna", stt="openai:x", grounder=""))
         s.judge().provider = None  # its own warm-up is not what this is about
         await s.live_start("local")
+        s.live.backend.stt.transcribe = AsyncMock(return_value="")  # no network
         await asyncio.sleep(0)
         assert warmed == []  # silence contacts nobody
         for _ in range(2):  # two sentences within a minute: once
