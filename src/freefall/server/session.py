@@ -70,6 +70,7 @@ YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct", "righ
              "confirmed", "go", "do", "proceed", "affirmative", "sim", "si", "sí", "oui", "ouais", "d'accord", "ja", "jawohl"}
 NO_WORDS = {"no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao",
              "non", "attends", "nein", "nicht", "warte"}
+HOLD_ON = re.compile(r"\b(?:hold|hang) on\b|\bhold it\b", re.I)  # "wait", in two words
 
 
 def is_yes(text):
@@ -1335,6 +1336,7 @@ class Session:
         self.current = t.id
         live_log.info("task %s started: overlay style", t.id)
         self.job = asyncio.create_task(self.run_restyle(t, change))
+        self.job_brain = None
         return self.describe(t)
 
     async def run_restyle(self, t, change):
@@ -1398,6 +1400,7 @@ class Session:
         self.current = t.id
         live_log.info("task %s started: instant %s, mode=%s", t.id, intent.kind, self.mode)
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, ask=ask))
+        self.job_brain = None  # no planner to steer: the last task's must not take the words
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1644,8 +1647,8 @@ class Session:
             live_log.info("live heard a sentence: addressed=yes why=readback-answer")
             return {"ok": True, "heard": "answer"}
         cancel = self.review_cancel
-        if cancel is not None and not cancel.done() and short and NO_WORDS & words:
-            # "wait", "no", "don't": the step about to send or delete is
+        if cancel is not None and not cancel.done() and short and (NO_WORDS & words or HOLD_ON.search(text)):
+            # "wait", "hold on", "no", "don't": the step about to send or delete is
             # dropped and the task goes on (the planner hears it was refused).
             cancel.set_result(False)
             live_log.info("live heard a sentence: addressed=yes why=review-cancel")
@@ -1672,10 +1675,9 @@ class Session:
 
         named = bool(WAKE.search(text))
         if busy and self.readback is None and not named:
-            # A task is running: only "stop" or a sentence that names
-            # Freefall reaches it, so talk around the Mac cannot restart it.
-            live_log.info("live heard a sentence: addressed=no why=busy")
-            return {"ok": True, "heard": "busy"}
+            # A task is running: "stop", a sentence that names Freefall or a
+            # clear correction reaches it; talk around the Mac cannot.
+            return await self.hear_correction(text, recent)
         if self.repeat_of_last_request(words):
             live_log.info("live heard a sentence: addressed=no why=repeat")
             return {"ok": True, "heard": "repeat"}
@@ -1704,7 +1706,7 @@ class Session:
             # the request (the reply window). A running task keeps going.
             await self.emit("say", text="Yes?")
             return {"ok": True, "heard": "name"}
-        if await self.steer_job(request):
+        if await self.steer_heard(request):
             return {"ok": True, "heard": "steer"}
         if self.job and not self.job.done():
             await self.stop(False)  # the user moved on: the new request wins
@@ -1723,6 +1725,43 @@ class Session:
             self.last_error = f"hear: {type(exc).__name__}: {exc}"[:300]
             return {"ok": False, "error": str(exc)[:200]}
         return {"ok": True, "heard": "request", "task_id": t.get("task_id") if isinstance(t, dict) else None}
+
+    async def steer_heard(self, request):
+        """steer_job for a sentence heard hands free. A send or a delete still
+        in its review pause belongs to the plan the user is changing: it is
+        dropped, or it would go out while the planner reads the correction."""
+        if not await self.steer_job(request):
+            return False
+        cancel = self.review_cancel
+        if cancel is not None and not cancel.done():
+            cancel.set_result(False)
+        return True
+
+    async def hear_correction(self, text, recent):
+        """Hands free, a sentence without the name while a task runs. Only one
+        that reads as a change to a planned task ("no, the second one") is
+        judged, and only a clear yes from the model steers that task: no
+        judge, no answer or a doubt drops it, as room talk. It never starts
+        or ends a task."""
+        job = self.job
+        b = self.job_brain
+        verdict = Verdict(False, "busy")
+        if b is not None and hasattr(b, "steer") and b is not self.early_brain and steer.is_steer(text):
+            task = self.tasks.get(self.current) if self.current else None
+            last_said = self.said[-1][1] if self.said and self.clock.now() - self.said[-1][0] < 60 else ""
+            verdict = await self.judge().judge(text, last_said=last_said, busy=True, recent=recent,
+                                               task=getattr(task, "title", "") or "")
+            if self.telemetry:
+                self.telemetry.event("live_heard", addressed=verdict.addressed, why=verdict.why, ms=round(verdict.ms, 1))
+        # The task may have ended, or another begun, while the judge thought.
+        meant = verdict.addressed and verdict.why == "model" and self.job is job and self.job_brain is b
+        if not (meant and await self.steer_heard(text)):
+            live_log.info("live heard a sentence: addressed=no why=busy judge=%s", verdict.why)
+            return {"ok": True, "heard": "busy"}
+        live_log.info("live heard a sentence: addressed=yes why=correction judge_ms=%.0f", verdict.ms)
+        await self.hush()
+        await self.emit("live.activity", who="user", active=False, addressed=True)
+        return {"ok": True, "heard": "steer"}
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when

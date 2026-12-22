@@ -1,0 +1,146 @@
+"""Hands free, a correction reaches the running task without the name
+"Freefall"; talk in the room does not."""
+import asyncio
+import json
+
+import pytest
+
+from freefall.live.addressee import Addressee, prompt, rule
+from freefall.providers.fake import FakeProvider
+from freefall.safety.gate import SafetyGate
+from freefall.steer import is_steer
+
+from test_live_local import SaysProvider
+from test_server import ack, client
+from test_steer import busy_session
+
+CORRECTIONS = ["no, the second one", "actually use Safari", "also cc Maria", "not that one", "wait", "hold on"]
+ROOM = ["no, I told her Tuesday", "and then she just left", "wait, is that the doorbell", "actually I think he is right",
+        "the last time we went it rained", "sorry, can you pass the salt", "don't worry about it", "no way",
+        "more coffee?", "did you see the game last night", "I'll call you back", "open the window please"]
+
+
+def hear(text, reply=None, setup=lambda s: None):
+    """One sentence heard while a planned task runs. reply None: no judge."""
+    async def run():
+        s = busy_session()
+        judge = SaysProvider(reply) if reply is not None else None
+        s.addressee = Addressee(judge)
+        setup(s)
+        r = await s.hear(text)
+        s.start.assert_not_awaited()
+        s.stop.assert_not_awaited()
+        s.job.cancel()
+        return r["heard"], s.job_brain.steered if s.job_brain else [], judge.prompts if judge else []
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("said", CORRECTIONS)
+def test_a_correction_without_the_name_steers_when_the_judge_says_yes(said):
+    heard, steered, asked = hear(said, "yes")
+    assert (heard, steered) == ("steer", [said])
+    assert "open the invoice from March" in asked[0]  # judged against the running task
+
+
+@pytest.mark.parametrize("said", ROOM)
+def test_room_talk_is_dropped(said):
+    assert rule(said) is None or not rule(said).addressed
+    assert hear(said) == ("busy", [], [])  # the offline rules alone: never a clear yes
+    heard, steered, asked = hear(said, "no")
+    assert (heard, steered) == ("busy", [])
+    assert len(asked) == (1 if is_steer(said) else 0)  # most of it costs no model call
+
+
+@pytest.mark.parametrize("reply", ["maybe", "", "I am not sure"])
+def test_no_clear_verdict_drops_it(reply):
+    assert hear("no, the second one", reply)[:2] == ("busy", [])
+
+
+def test_a_plain_command_without_the_name_is_still_dropped():
+    # judge() lets "scroll down" through when its model is unclear; not here.
+    assert hear("scroll down", "yes") == ("busy", [], [])
+
+
+def test_no_planner_running_means_nothing_to_judge():
+    heard, _, asked = hear("no, the second one", "yes", lambda s: setattr(s, "job_brain", None))
+    assert heard == "busy" and asked == []  # an instant command is running
+
+
+def test_a_task_that_ended_while_the_judge_thought_is_not_restarted():
+    async def run():
+        s = busy_session()
+        s.addressee = Addressee(SaysProvider("yes", delay=0.05))
+        heard = asyncio.create_task(s.hear("no, the second one"))
+        await asyncio.sleep(0.01)
+        s.job.cancel()
+        assert (await heard)["heard"] == "busy" and s.job_brain.steered == []
+        s.start.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_the_judge_is_told_the_task_only_when_there_is_one():
+    assert "That task: 'open Mail'" in prompt("no, the other one", busy=True, task="open Mail")
+    assert "That task" not in prompt("open Mail")
+
+
+@pytest.mark.parametrize("said,heard", [("hold on", "cancel"), ("Freefall, hang on", "cancel"), ("wait", "cancel"),
+                                        ("Freefall, no, send it to Paulo instead", "steer")])
+def test_a_pending_send_is_dropped_by_hold_on_or_a_correction(said, heard):
+    async def run():
+        s = busy_session()
+        s.review_cancel = asyncio.get_running_loop().create_future()
+        assert (await s.hear(said))["heard"] == heard
+        assert s.review_cancel.result() is False
+        s.job.cancel()
+
+    asyncio.run(run())
+
+
+def test_room_talk_does_not_touch_a_pending_send():
+    def pending(s):
+        s.review_cancel = asyncio.get_running_loop().create_future()
+        s.check = s.review_cancel
+
+    async def run():
+        s = busy_session()
+        pending(s)
+        assert (await s.hear("and then she just left"))["heard"] == "busy"
+        assert not s.check.done()
+        s.job.cancel()
+
+    asyncio.run(run())
+
+
+def test_end_to_end_a_correction_in_the_review_pause_replans_instead_of_ending(monkeypatch):
+    turns = ['type "Dear Ana"\n', 'click 5 5\ndone "ok"\n']
+    planner = FakeProvider(script=turns)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def risky(self, cmd, frame, context):
+        return (0.9 if cmd.verb == "type" else 0.0), 1.0, "test"
+
+    monkeypatch.setattr(SafetyGate, "risk", risky)
+
+    async def run():
+        async with client("background", permissions="full_access") as (ws, s):
+            s.cfg.review_pause_s = 5.0
+            await s.start("send Ana the contract", provider="openai:x", ask=True)
+            while s.review_cancel is None:
+                await asyncio.sleep(0.01)
+            r = await s.hear("Freefall, no, send it to Paulo instead")
+            assert r["heard"] == "steer"
+            async with asyncio.timeout(8):
+                while True:
+                    ev = json.loads(await ws.recv())
+                    if ev["type"] == "computer.commands":
+                        line = ev["data"]["cmds"][0]["line"]
+                        assert not line.startswith("type")  # the first message never went out
+                        if line.startswith("click"):
+                            break
+                        await ack(ws, ev["data"]["cmds"][0])
+            assert "send it to Paulo instead" in planner.calls[1]["messages"][1].content
+            await s.stop()
+
+    asyncio.run(run())
