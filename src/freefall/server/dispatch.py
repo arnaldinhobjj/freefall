@@ -217,7 +217,9 @@ class WireGate(SafetyGate):
 
 # How long a callout stays up (the client fades it at the end). With
 # `notes_stay` (the default) it stays until it is cleared: by asking, by Esc,
-# or by the X on the note. The hour is only a backstop for a forgotten note.
+# or by the X on the note, or until the app sees that the window under it
+# scrolled, moved or went behind another (MarkWatch). The hour is only a
+# backstop for a forgotten note.
 # Otherwise: long enough to read a sentence while doing the step.
 CALLOUT_STAY_MS = 3_600_000
 CALLOUT_TTL_MS = 12_000

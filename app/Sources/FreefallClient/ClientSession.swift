@@ -142,6 +142,10 @@ public final class ClientSession {
     var runningTask: String?
     var brainState: BuddyState = .idle
     var stateTimer: Timer?
+    /// Fades marks whose window scrolled, moved or went behind another.
+    var markWatch = MarkWatch()
+    /// When the last command that acted on an app ended (session clock).
+    var lastCommandAt = -Double.infinity
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
     public var speaker: SpeechEngine?
@@ -204,6 +208,10 @@ public final class ClientSession {
         t.onEscape = { [weak self] in
             DispatchQueue.main.async { self?.escapePressed() }
         }
+        t.onScroll = { [weak self] e in  // the tap runs on the main run loop
+            guard let self, let x = e.x, let y = e.y else { return }
+            self.marksScrolled(at: CGPoint(x: x, y: y), dx: e.dx, dy: e.dy, ours: false)
+        }
         if !t.start() {
             if config.mode == .drive {
                 events.disconnected("Drive requires Input Monitoring")
@@ -255,6 +263,7 @@ public final class ClientSession {
         if config.captureEnabled { startCapture() }
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.followDisplay()
+            self?.checkMarks()
             self?.publishState()
         }
     }
@@ -685,7 +694,51 @@ public final class ClientSession {
         }
     }
 
+    /// Note where each new mark points, and forget the ones that are gone.
+    /// Reads the windows only when there is a new one.
+    func anchorMarks() {
+        guard let o = overlay else { return }
+        let now = BuddyModel.now
+        // Marks already fading are not taken up again.
+        let live = o.model.ink.filter { $0.place != nil && $0.until > now + $0.fade }
+        markWatch.keep(Set(live.map(\.id)))
+        let new = live.filter { !markWatch.watches($0.id) }
+        guard !new.isEmpty else { return }
+        let windows = MarkWindows.current()
+        for i in new {
+            guard let p = i.place else { continue }
+            markWatch.drawn(i.id, x: Double(p.x), y: Double(p.y), windows: windows, now: clock.now())
+        }
+    }
+
+    /// Every 0.5 s with the state timer; does nothing without marks.
+    func checkMarks() {
+        guard !markWatch.isEmpty else { return }
+        anchorMarks()
+        guard !markWatch.isEmpty else { return }
+        let now = clock.now()
+        overlay?.model.fadeInk(markWatch.windowsNow(MarkWindows.current(), ours: now - lastCommandAt <= MarkWatch.grace, now: now))
+    }
+
+    func marksScrolled(at p: CGPoint, dx: Double, dy: Double, ours: Bool) {
+        guard !markWatch.isEmpty else { return }
+        let gone = markWatch.scrolled(x: Double(p.x), y: Double(p.y), dx: dx, dy: dy, ours: ours, now: clock.now())
+        if !gone.isEmpty { overlay?.model.fadeInk(gone) }
+    }
+
+    /// A command ran: it may have moved windows, and a scroll moved what marks
+    /// sit on. (The tap skips Freefall's own events, and never sees the ones
+    /// Background mode posts to a process.)
+    func marksAfter(_ c: Command, _ out: ExecOutcome) {
+        guard out.ok, !["noop", "overlay", "dry-run", "ax-read"].contains(out.via) else { return }
+        lastCommandAt = clock.now()
+        if case .scroll(_, _, let dx, let dy) = c, let p = out.cursor {
+            marksScrolled(at: p, dx: Double(dx), dy: Double(dy), ours: true)
+        }
+    }
+
     func ink(_ i: InkDraw) {
+        defer { anchorMarks() }
         if i.shape == "clear" {
             overlay?.model.clearInk()
             return
@@ -799,6 +852,7 @@ public final class ClientSession {
         guard let mark = Self.mark(for: c, mapping: mapping, area: out.area, at: out.cursor) else { return }
         events.guide(mark)
         guard let o = overlay else { return }
+        defer { anchorMarks() }
         let until = BuddyModel.now + (notesStay ? BuddyModel.stayInkSeconds : BuddyModel.guideInkSeconds)
         let stay = notesStay, group = UUID()
         let color = Theme.Palette.canopy
@@ -888,6 +942,7 @@ public final class ClientSession {
             self.work.async {
                 let out = backend.run(eventsOnly: cmd.events_only == true) { backend.execute(command, mapping: mapping) }
                 DispatchQueue.main.async {
+                    self.marksAfter(command, out)
                     if self.generation == ticket { self.finish(cmd, out) }
                 }
             }
@@ -917,6 +972,7 @@ public final class ClientSession {
                     backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping)
                 }
                 DispatchQueue.main.async {
+                    self.marksAfter(command, out)
                     guard self.generation == ticket else { return }
                     if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
                     self.finish(cmd, out)
