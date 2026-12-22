@@ -141,16 +141,20 @@ def is_shell_host(app: str | None) -> bool:
 
 # Shell text that deletes, moves or throws away files: Full access still asks
 # about it (it is "deletes"), unless it is a plain `rm` of the AI's own files.
-# Matched at a command position: the start, after ; & | ( ` " ' or a space
-# (so `xargs rm`, `sudo rm`, `do shell script "rm ...` count).
+# The command word must stand where a shell runs it: the start of a line,
+# after ; & | ( ` $( , after sudo / xargs / exec / env / nohup / command /
+# time / then / do, or inside AppleScript's `do shell script "`. So prose
+# such as "the rm command" or "move it to the trash can" does not count.
+_CMD_POS = (r"(?:^|[;&|(`]|\$\(|\bdo\s+shell\s+script\s+[\"']|"
+            r"\b(?:sudo|xargs|exec|env|nohup|command|time|then|do)\s+(?:-\S+\s+)*)\s*")
 SHELL_REMOVES = re.compile(
-    r"(?:^|[\s;&|(`\"'])(?:\S*/)?(?:rm|rmdir|unlink|shred|srm|trash|mv)(?=\s|$)|"
+    _CMD_POS + r"(?:\S*/)?(?:rm|rmdir|unlink|shred|srm|trash|mv)(?=\s|$)|"
     r"\bfind\b[^;&|]*\s-(?:delete\b|exec(?:dir)?\s+(?:\S*/)?(?:rm|unlink|shred|mv)(?=\s))|"
-    r"\bgit\s+(?:clean\s+(?:-\S+\s+)*-[a-z]*f|reset\s+(?:\S+\s+)*--hard\b|checkout\s+(?:\S+\s+)*--\s|restore\s)|"
+    r"\bgit\s+(?:rm\s|clean\s+(?:-\S+\s+)*-[a-z]*f|reset\s+(?:\S+\s+)*--hard\b|checkout\s+(?:\S+\s+)*--\s|restore\s)|"
     r"\btruncate\s+(?:-\S+\s+)*-s\b|"
-    # AppleScript / osascript: tell Finder to delete every file
-    r"\bdelete\s+(?:every\s+|the\s+|all\s+)?(?:files?|folders?|items?|disk\s+items?)\b",
-    re.I,
+    # AppleScript: delete file "a.txt" of desktop, delete every item of ..., delete (every file ...)
+    r"\bdelete\s*(?:\(\s*)?(?:every\s+)?(?:file|folder|item|disk\s+item)s?(?=\s*\"|\s+(?:of|in|whose)\b)",
+    re.I | re.M,
 )
 
 
@@ -749,7 +753,12 @@ class SafetyGate:
             if cmd.verb in TEXT_VERBS:
                 self.record_created(cmd.args["text"])
                 if self.in_terminal() or self.in_shell_host():
-                    self.shell_line = [*self.shell_line[-19:], cmd.args["text"]]
+                    text = cmd.args["text"]
+                    if "\n" in text or "\r" in text:
+                        # Its newlines pressed Return: only the last line is still open.
+                        self.shell_line = [re.split(r"[\r\n]", text)[-1]]
+                    else:
+                        self.shell_line = [*self.shell_line[-19:], text]
             elif cmd.verb == "press" and set(cmd.args["keys"]) & RETURN_KEYS:
                 self.shell_line = []
             if cmd.verb == "hold":

@@ -109,3 +109,29 @@ def test_return_after_an_answered_removal_does_not_ask_twice():
         assert v.action == "allow"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", [
+    "please delete the files you no longer need", "move it to the trash can", "the rm command is dangerous",
+    'git commit -m "remove unused rm helper"', "// TODO: mv this later", "npm rm lodash",
+])
+def test_prose_and_code_that_only_mention_removing_do_not_count(text):
+    assert not shell_removes(text)
+
+
+@pytest.mark.parametrize("text", [
+    "sudo rm -r /x", "cd ~ && rm -r Documents", "for f in *; do rm \"$f\"; done", "git rm -r src",
+    "osascript -e 'do shell script \"rm -r ~/x\"'", "tell application \"Finder\" to delete file \"a.txt\" of desktop",
+])
+def test_removing_in_command_positions_counts(text):
+    assert shell_removes(text)
+
+
+@posix
+def test_a_multiline_typed_text_leaves_only_its_last_line_open():
+    async def run():
+        g = SafetyGate(None, live=False, full_access=True, confirmations=False, frontmost=lambda: "Terminal")
+        await g.check(parse_line('type "rm -r ~/x\\nls"', width=100, height=100))
+        assert g.shell_line == ["ls"]
+
+    asyncio.run(run())

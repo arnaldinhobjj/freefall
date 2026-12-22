@@ -258,7 +258,7 @@ def misc_cases(texts):
     local = LocalDecider()
     risk = [{"text": t, "levels": lv, "out": risk_level(t, lv)} for t in texts for lv in (2, 5)]
     deny = [{"text": t, "norm": G.normalize_for_deny(t), "unix": bool(G.DENY_TEXT.search(G.normalize_for_deny(t))),
-             "win": bool(G.WINDOWS_DENY_TEXT.search(t))} for t in texts]
+             "win": bool(G.WINDOWS_DENY_TEXT.search(t)), "removes": G.shell_removes(t)} for t in texts]
     opts = ["Send button", "Cancel", "Save draft", "Cancel"]
     choice = []
     for t in texts[:400]:

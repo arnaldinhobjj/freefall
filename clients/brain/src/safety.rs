@@ -185,14 +185,17 @@ pub fn is_shell_host(app: Option<&str>) -> bool {
     SHELL_HOSTS.iter().any(|p| name == *p || name.starts_with(&format!("{p} ")))
 }
 
-/// Shell text that deletes, moves or throws away files (Python SHELL_REMOVES).
+/// Shell text that deletes, moves or throws away files (Python SHELL_REMOVES):
+/// the command word only where a shell runs it.
 pub static SHELL_REMOVES: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r#"(?i)(?:^|[\s;&|(`"'])(?:\S*/)?(?:rm|rmdir|unlink|shred|srm|trash|mv)(?=\s|$)|"#,
+        r#"(?im)(?:^|[;&|(`]|\$\(|\bdo\s+shell\s+script\s+["']|"#,
+        r"\b(?:sudo|xargs|exec|env|nohup|command|time|then|do)\s+(?:-\S+\s+)*)\s*",
+        r"(?:\S*/)?(?:rm|rmdir|unlink|shred|srm|trash|mv)(?=\s|$)|",
         r"\bfind\b[^;&|]*\s-(?:delete\b|exec(?:dir)?\s+(?:\S*/)?(?:rm|unlink|shred|mv)(?=\s))|",
-        r"\bgit\s+(?:clean\s+(?:-\S+\s+)*-[a-z]*f|reset\s+(?:\S+\s+)*--hard\b|checkout\s+(?:\S+\s+)*--\s|restore\s)|",
+        r"\bgit\s+(?:rm\s|clean\s+(?:-\S+\s+)*-[a-z]*f|reset\s+(?:\S+\s+)*--hard\b|checkout\s+(?:\S+\s+)*--\s|restore\s)|",
         r"\btruncate\s+(?:-\S+\s+)*-s\b|",
-        r"\bdelete\s+(?:every\s+|the\s+|all\s+)?(?:files?|folders?|items?|disk\s+items?)\b",
+        r#"\bdelete\s*(?:\(\s*)?(?:every\s+)?(?:file|folder|item|disk\s+item)s?(?=\s*"|\s+(?:of|in|whose)\b)"#,
     ))
 });
 
