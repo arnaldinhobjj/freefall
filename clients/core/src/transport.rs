@@ -28,7 +28,8 @@ pub trait Transport {
 }
 
 /// Parse `ws://HOST:PORT/v1/session` and refuse anything that is not loopback.
-pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
+/// `localhost` may have several addresses.
+pub fn loopback_addrs(url: &str) -> Result<Vec<SocketAddr>, String> {
     let rest = url.strip_prefix("ws://").ok_or("only ws:// to a local brain is supported")?;
     let (authority, path) = rest.split_once('/').map(|(a, p)| (a, format!("/{p}"))).unwrap_or((rest, String::new()));
     if path != SESSION_PATH {
@@ -38,11 +39,25 @@ pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
         return Err("no credentials in the brain URL".into());
     }
     let addrs: Vec<SocketAddr> = authority.to_socket_addrs().map_err(|e| format!("bad brain address: {e}"))?.collect();
-    let addr = addrs.first().copied().ok_or("bad brain address")?;
+    if addrs.is_empty() {
+        return Err("bad brain address".into());
+    }
     if !addrs.iter().all(|a| a.ip().is_loopback()) {
         return Err("the brain must be on this machine (loopback)".into());
     }
-    Ok(addr)
+    Ok(addrs)
+}
+
+/// `localhost` is often ::1 first, while the brain listens on 127.0.0.1 only.
+fn connect_any(addrs: &[SocketAddr], timeout: Duration) -> Result<TcpStream, String> {
+    let mut why = String::new();
+    for addr in addrs {
+        match TcpStream::connect_timeout(addr, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => why = format!("cannot reach the brain: {e}"),
+        }
+    }
+    Err(why)
 }
 
 pub struct WsTransport {
@@ -51,10 +66,11 @@ pub struct WsTransport {
 
 impl WsTransport {
     pub fn connect(url: &str, timeout: Duration) -> Result<Self, String> {
-        let addr = loopback_addr(url)?;
-        let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("cannot reach the brain: {e}"))?;
+        let stream = connect_any(&loopback_addrs(url)?, timeout)?;
         stream.set_nodelay(true).ok();
         stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+        // A brain that stopped reading must not block the client (and its stop keys) for good.
+        stream.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
         let (ws, _resp) = tungstenite::client::client(url, stream).map_err(|e| format!("handshake failed: {e}"))?;
         Ok(WsTransport { ws })
     }
@@ -118,13 +134,37 @@ mod tests {
 
     #[test]
     fn only_loopback_brains() {
-        assert!(loopback_addr("ws://127.0.0.1:8765/v1/session").is_ok());
-        assert!(loopback_addr("ws://[::1]:8765/v1/session").is_ok());
-        assert!(loopback_addr("ws://10.0.0.2:8765/v1/session").is_err());
-        assert!(loopback_addr("ws://8.8.8.8:80/v1/session").is_err());
-        assert!(loopback_addr("wss://127.0.0.1:8765/v1/session").is_err());
-        assert!(loopback_addr("ws://127.0.0.1:8765/other").is_err());
+        assert!(loopback_addrs("ws://127.0.0.1:8765/v1/session").is_ok());
+        assert!(loopback_addrs("ws://[::1]:8765/v1/session").is_ok());
+        assert!(loopback_addrs("ws://10.0.0.2:8765/v1/session").is_err());
+        assert!(loopback_addrs("ws://8.8.8.8:80/v1/session").is_err());
+        assert!(loopback_addrs("wss://127.0.0.1:8765/v1/session").is_err());
+        assert!(loopback_addrs("ws://127.0.0.1:8765/other").is_err());
         let with_credentials = format!("ws://user{}127.0.0.1:8765/v1/session", '@');
-        assert!(loopback_addr(&with_credentials).is_err());
+        assert!(loopback_addrs(&with_credentials).is_err());
+    }
+
+    #[test]
+    fn tries_every_address_of_localhost() {
+        let live = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = live.local_addr().unwrap().port();
+        let addrs = [SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)), live.local_addr().unwrap()];
+        assert!(connect_any(&addrs, Duration::from_secs(1)).is_ok());
+        assert!(connect_any(&addrs[..1], Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn a_brain_that_stops_reading_does_not_hang_the_client() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}{SESSION_PATH}", listener.local_addr().unwrap());
+        let brain = std::thread::spawn(move || tungstenite::accept(listener.accept().unwrap().0).unwrap());
+        let mut t = WsTransport::connect(&url, Duration::from_millis(300)).unwrap();
+        let _never_reads = brain.join().unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let failed = (0..200).any(|_| t.send_binary(vec![0; 1 << 20]).is_err());
+            tx.send(failed).ok();
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
     }
 }
