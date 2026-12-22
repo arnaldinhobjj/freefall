@@ -99,7 +99,8 @@ class GeminiTranscription:
                     ],
                 }
             ],
-            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
+            # Push to talk takes 120 s (about 400 words): a lower limit cuts the end off.
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 2048},
         }
         t0 = time.perf_counter()
         resp = await client(self.base_url).post(

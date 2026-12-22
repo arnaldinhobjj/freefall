@@ -174,7 +174,7 @@ pub fn gemini_stt_payload(pcm: &[u8], rate: u32) -> Value {
                 {"text": GEMINI_STT_PROMPT},
             ],
         }],
-        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 2048},
     })
 }
 
