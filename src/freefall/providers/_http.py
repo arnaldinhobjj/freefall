@@ -69,6 +69,10 @@ async def aclose_all() -> None:
     """Close this loop's pooled clients. Clients from another loop cannot be
     closed safely from here; they are dropped and reclaimed by the GC."""
     loop = asyncio.get_running_loop()
+    draining = [t for t in _draining if t.get_loop() is loop]
+    for t in draining:
+        t.cancel()
+    await asyncio.gather(*draining, return_exceptions=True)
     for key in [k for k, (owner, _) in _clients.items() if owner is loop]:
         await _clients.pop(key)[1].aclose()
 
@@ -114,10 +118,36 @@ async def sse_lines(resp: httpx.Response) -> AsyncIterator[str]:
         yield buf.removesuffix("\r")
 
 
-async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
+DRAIN_S = 0.5  # how long the end of a finished reply may take to arrive
+_draining: set[asyncio.Task[None]] = set()
+
+
+async def _drain(resp: httpx.Response, lines: AsyncIterator[str]) -> None:
+    """Read a reply to its end after the vendor's last event. httpx can only
+    use the connection again when the whole body was read; otherwise the next
+    request pays a new TCP and TLS handshake. Too slow: just close it."""
+    try:
+        async with asyncio.timeout(DRAIN_S):
+            async for _ in lines:
+                pass
+    except Exception:
+        pass
+    finally:
+        await resp.aclose()
+
+
+async def _drain_later(resp: httpx.Response, lines: AsyncIterator[str]) -> None:
+    """Drain in the background, so the turn never waits for the server."""
+    task = asyncio.create_task(_drain(resp, lines))
+    _draining.add(task)
+    task.add_done_callback(_draining.discard)
+    await asyncio.sleep(0)  # done at once when the end came with the last event
+
+
+async def _sse_data(resp: httpx.Response, lines: AsyncIterator[str]) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
     stream = False
-    async for line in sse_lines(resp):
+    async for line in lines:
         if not line:
             yield None
         elif line.startswith("data:"):
@@ -142,17 +172,22 @@ async def sse_json(
     payload: dict[str, Any],
     timing: StreamTiming | None = None,
     base_url: str = "",
+    last: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """POST `payload` and yield each SSE `data:` JSON object as it arrives."""
+    """POST `payload` and yield each SSE `data:` JSON object as it arrives.
+    `last`: the `type` of the vendor's final event, when it sends no `[DONE]`."""
     c = client(base_url or _origin(url))
-    async with c.stream("POST", url, headers=headers, json=payload) as resp:
+    resp = await c.send(c.build_request("POST", url, headers=headers, json=payload), stream=True)
+    lines = sse_lines(resp)
+    ended = False  # `_drain` closes the response
+    try:
         if timing:
             timing.mark_headers()
         if resp.status_code >= 400:
             body = await resp.aread()
             raise ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
         pending: list[str] = []
-        async for data in _sse_data(resp):
+        async for data in _sse_data(resp, lines):
             if data is None:
                 if not pending:
                     continue
@@ -172,7 +207,17 @@ async def sse_json(
                     pending.append(data)
                 continue
             if isinstance(event, dict):
+                if last is not None and event.get("type") == last:
+                    ended = True
+                    await _drain_later(resp, lines)
+                    yield event
+                    return
                 yield event
+        ended = True
+        await _drain_later(resp, lines)
+    finally:
+        if not ended:
+            await resp.aclose()
 
 
 async def post_json(

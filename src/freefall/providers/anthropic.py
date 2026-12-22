@@ -59,7 +59,8 @@ class AnthropicProvider:
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
         payload = build_payload(self.model, messages, images, max_tokens)
         async for ev in sse_json(
-            f"{self.base_url}/messages", headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
+            f"{self.base_url}/messages", headers=headers, payload=payload, timing=self.timing, base_url=self.base_url,
+            last="message_stop",
         ):
             kind = ev.get("type")
             if kind == "content_block_delta":
