@@ -69,6 +69,8 @@ HAND_LINES = [
     "# comment", "// comment", "", "   ", "finish \"x\"", "hover 3 3", "mouse_move 3 3", "move a b",
     "move 1e3 5", "“type” “smart”", "type “smart quotes”", "click 2147483647 1", "click 2147483648 1",
     "  * click 1 2  ", "> click 1 2", "``click 1 2``", "click 1 2;", "move ٣ 4",
+    # Python's \s and \b, which Rust's regexes read differently.
+    "click 1\x1c2", "1.\x1cclick 1 2", "click(1, 2)\x1c;", "type²\"hello\"", "wait\u0301 10", "press #1²", "press #1\ufe0f\u20e3",
 ]
 
 HAND_STREAMS = [
