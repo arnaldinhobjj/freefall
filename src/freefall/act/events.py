@@ -123,8 +123,16 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     if v == "type":
         text = a["text"]
         evs = []
-        for i in range(0, len(text), TYPE_CHUNK):
-            evs.append(OSEvent("unicode", text=text[i : i + TYPE_CHUNK], flags=f))
+        chunk, units = "", 0
+        for ch in text:
+            n = 2 if ord(ch) > 0xFFFF else 1  # an emoji is two UTF-16 units
+            if units + n > TYPE_CHUNK:
+                evs.append(OSEvent("unicode", text=chunk, flags=f))
+                chunk, units = "", 0
+            chunk += ch
+            units += n
+        if chunk:
+            evs.append(OSEvent("unicode", text=chunk, flags=f))
         return evs
 
     if v == "press":

@@ -90,3 +90,11 @@ def test_these_phrases_go_to_the_model(text):
 def test_ordinary_phrases_still_match(text, kind, body):
     intent = instant.match(text)
     assert intent is not None and (intent.kind, intent.text) == (kind, body)
+
+
+def test_typing_emoji_keeps_every_character():
+    """One keyboard event carries at most 20 UTF-16 units; an emoji is two."""
+    text = "a" + "\U0001f600" * 25
+    evs = plan_events(Command("type", {"text": text}, ""), None, HeldState())
+    assert "".join(e.text for e in evs) == text
+    assert max(len(e.text.encode("utf-16-le")) // 2 for e in evs) <= 20
