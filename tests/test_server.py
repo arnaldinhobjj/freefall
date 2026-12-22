@@ -113,6 +113,7 @@ def test_streaming_and_audio(monkeypatch):
 def test_nack_stops_pending_and_requires_fresh_frame():
     async def run():
         async with client() as (ws, s):
+            s.cfg.resume_after_takeover = False  # the task ends (test_takeover_resume.py covers the pause)
             await send(ws, "input.text.append", text="test")
             await until(ws, "computer.commands")
             await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])

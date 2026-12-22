@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .. import instant, learn, overlay_style
+from .. import instant, instructions, learn, overlay_style, steer
 from . import bgverify
 from ..audio.stt import make_stt, make_stt_stream
 from ..audio.voice import intent_ready
@@ -216,6 +216,12 @@ class Session:
         self.readback = None  # key of the read-back waiting for a yes or no
         # How the user asked the overlay's notes to look (overlay_style.py).
         self.overlay_style = overlay_style.load(cfg)
+        # How the user wants Freefall to work, kept between sessions (instructions.py).
+        self.instructions = instructions.load(cfg)
+        # Drive mode: when the user took over (first input, last input); see pause_for_user.
+        self.takeover: tuple[float | None, float] = (None, 0.0)
+        self.takeover_told = None
+        self.job_brain = None
         # Set during a review pause (WireGate.pause_for_review): False cancels the step.
         self.review_cancel = None
         self.finals_heard = 0  # final transcripts heard hands free (hear_partial checks it)
@@ -630,7 +636,7 @@ class Session:
         if name_only(text) or len(request.split()) < 3:
             return skip("short")
         if instant.match(request, last_scroll=self.last_scroll, now=self.clock.now()) is not None \
-                or overlay_style.parse(request) is not None:
+                or overlay_style.parse(request) is not None or instructions.parse(request) is not None:
             return skip("instant")  # runs in milliseconds once the sentence ends anyway
         if overlay_style.OVERLAY.search(request.lower()):
             # "Freefall, make your notes..." names the overlay: the end of the
@@ -785,6 +791,8 @@ class Session:
                 return
             if self.answer_readback(text):
                 return
+            if text.strip() and await self.steer_job(text, always=True):
+                return  # said with push to talk while it works: a follow-up
             if text.strip() and not self.guard_tripped():
                 await self.start(text, ask=True)
         except Exception as exc:
@@ -837,6 +845,8 @@ class Session:
             case "input.text.append":
                 if self.answer_readback(d["text"]):
                     return
+                if await self.steer_job(d["text"], always=True):
+                    return  # typed while it works: a follow-up for the running task
                 self.request_pointer = _point(d.get("pointer"))
                 self.mark_request("text")
                 await self.start(d["text"], ask=True)
@@ -861,6 +871,8 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True and not self.too_soon(d["confirm_id"]))
             case "computer.input.nack":
+                if await self.pause_for_user(d):
+                    return  # the task waits for the user to stop, then carries on
                 live_log.info("task %s: the app refused input (%s)", self.current, str(d.get("scope") or "")[:40])
                 await self.stop()
                 # Esc twice stops the task, not Live: hands free keeps
@@ -983,6 +995,13 @@ class Session:
             b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
+        if planning:
+            # Read again for each task: Settings or an editor may have changed the file.
+            saved = instructions.path(cfg)
+            if saved is not None and saved.exists():
+                self.instructions = instructions.load(cfg)
+            if rules := instructions.hint(self.instructions):
+                b.hints.append(rules)
         recent = self.recent_conversation() if planning and not guide else []
         if recent:
             # Follow-ups ("the second one", "do the same in Notes", the answer
@@ -1066,6 +1085,8 @@ class Session:
         # always planned by the model.
         if key is None and provider is None and (change := overlay_style.parse(text)) is not None:
             return self.start_restyle(text, change)
+        if key is None and provider is None and (rule := instructions.parse(text)) is not None:
+            return self.start_instruction(text, rule)
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None and intent.kind == "named":
@@ -1098,7 +1119,73 @@ class Session:
         live_log.info("task %s started: mode=%s provider=%s%s", t.id, self.mode, provider or self.cfg.provider,
                       " (from a partial transcript)" if partial else "")
         self.job = asyncio.create_task(self.plan(b, t, ask=ask))
+        self.job_brain = b
         return self.describe(t)
+
+    TAKEOVER_MAX_S = 120.0  # the user kept the mouse this long: the task ends
+    TAKEOVER_GAP_S = 10.0  # input after a gap this long is a new takeover
+
+    async def pause_for_user(self, d):
+        """The user moved the mouse or typed while a planned task was acting
+        (Drive mode). Skydive pauses and resumes when you stop: the brain
+        drops the rest of its turn, waits until the input has been quiet for
+        1.5 s, looks at the screen again and carries on. Each command sent
+        while the user is still busy is refused by the app and lands here
+        again. Esc twice, a permission refusal, an instant command and a
+        takeover longer than TAKEOVER_MAX_S end the task as before.
+        True when the task was paused."""
+        b = getattr(self, "job_brain", None)
+        if d.get("scope") != "user-input" or not getattr(self.cfg, "resume_after_takeover", True):
+            return False
+        if b is None or not (self.job and not self.job.done()) or not hasattr(b, "interrupt") or self.stopping:
+            return False
+        if self.review_cancel is not None or self.readback is not None:
+            return False  # in the pause before a send or a delete, taking over cancels it for good
+        now = self.clock.now()
+        since, last = self.takeover
+        if since is None or now - last > self.TAKEOVER_GAP_S:
+            since = now
+        if now - since > self.TAKEOVER_MAX_S:
+            self.takeover = (None, 0.0)
+            return False
+        self.takeover = (since, now)
+        b.user_idle = lambda: self.clock.now() - self.takeover[1]
+        b.interrupt("user input")
+        ids = d.get("cmd_ids")
+        for cmd_id in ids if isinstance(ids, list) else []:
+            self.resolve(cmd_id, {"ok": False, "error": "interrupted: the user took over"})
+        live_log.info("task %s: paused, the user took over", self.current)
+        if self.takeover_told != self.current:
+            self.takeover_told = self.current  # once a task, not on every mouse move
+            await self.emit("say", text="Paused while you use the mouse. I'll carry on when you're done.")
+        await self.label("Paused")
+        return True
+
+    async def steer_job(self, text, *, always=False):
+        """A request while the planner works. One that reads as a change to
+        the task ("no, the second one", "also cc Maria") goes to the running
+        planner, which keeps its context, as Skydive does. `always`: typed or
+        push to talk, where anything said during a task is about that task.
+        True when the running task took it."""
+        b = getattr(self, "job_brain", None)
+        request = (strip_wake(text) or text).strip()
+        if b is None or not (self.job and not self.job.done()) or self.readback is not None or not request:
+            return False
+        if b is self.early_brain or not hasattr(b, "steer"):
+            return False  # still waiting for the end of its own sentence
+        words = set(addressee_words(request))
+        if always and len(words) <= 3 and self.STOP_WORDS & words:
+            await self.stop()  # typed "stop": the same as saying it
+            return True
+        if not (always or steer.is_steer(request)):
+            return False
+        b.steer(request)
+        live_log.info("task %s: steered by the user", self.current)
+        if self.telemetry:
+            self.telemetry.event("task_steer", task_id=self.current)
+        self.tasks.note("you added: " + request[:120], self.current)
+        await self.publish_tasks()
+        return True
 
     async def fresh(self):
         if self.fresh_after is not None:
@@ -1237,6 +1324,32 @@ class Session:
             f"Okay, my notes will be {style.words()}."
         await self.emit("say", text=line)
         self.tasks.note(line, t.id)
+        self.tasks.done(t.id)
+        live_log.info("task %s ended: done", t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    def start_instruction(self, text, change):
+        """"Remember that I prefer Apple Mail": a custom instruction, kept for
+        every later request. No model, and nothing is sent to an app."""
+        t = self.tasks.add(text, activate=True)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        live_log.info("task %s started: instructions (%s)", t.id, change.kind)
+        self.job = asyncio.create_task(self.run_instruction(t, change))
+        self.job_brain = None
+        return self.describe(t)
+
+    async def run_instruction(self, t, change):
+        self.instructions, line = instructions.apply(self.instructions, change)
+        if change.kind != "show":
+            try:
+                instructions.save(self.cfg, self.instructions)
+            except OSError as exc:
+                live_log.warning("could not save the instructions: %s", type(exc).__name__)
+        await self.emit("say", text=line[:300])
+        self.tasks.note(line[:200], t.id)
         self.tasks.done(t.id)
         live_log.info("task %s ended: done", t.id)
         self.current = None
@@ -1539,6 +1652,8 @@ class Session:
             # the request (the reply window). A running task keeps going.
             await self.emit("say", text="Yes?")
             return {"ok": True, "heard": "name"}
+        if await self.steer_job(request):
+            return {"ok": True, "heard": "steer"}
         if self.job and not self.job.done():
             await self.stop(False)  # the user moved on: the new request wins
         if self.ring.newest() is None:
