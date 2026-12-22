@@ -226,3 +226,12 @@ def test_a_key_name_is_not_typed_as_text(task_text, line, runs):
     assert result.status == "done"
     assert any(e.kind == "unicode" for e in backend.posted) is runs
     assert ("write press KEY" in provider.calls[1]["messages"][1].content) is not runs
+
+
+@pytest.mark.parametrize("first, turns", [('open "Calendar"\nwait 1\n', 2), ('open "Calendar"\nclick 5 5\n', 1)])
+def test_opening_an_app_is_not_yet_the_task(first, turns):
+    """correct-01: "Done." once Calendar was open; nothing was booked."""
+    brain, _, backend, _ = live(first, 'click 9 9\ndone "Booked."\n', max_turns=9, early_done_threshold=0.8)
+    result = asyncio.run(brain.run("find a free slot and book it"))
+    assert result.status == "done"
+    assert ("click 9 9" in [t.command for t in result.timings]) is (turns == 2)

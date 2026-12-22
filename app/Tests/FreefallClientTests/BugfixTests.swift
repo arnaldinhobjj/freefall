@@ -276,6 +276,58 @@ import Testing
     }
 }
 
+@Suite struct ReplaceOldTextTests {
+    /// Never acted on: the ids only stand for a field here.
+    let field = AXNode.application(pid: 1), other = AXNode.application(pid: 2)
+
+    func keys(_ p: RecordingPoster) -> [String] {
+        p.log.compactMap { e, _ in e.kind == .keyDown ? e.key : e.kind == .unicode ? "text" : nil }
+    }
+
+    @Test func typedKeysReplaceTheTextOfTheFieldJustFocused() {
+        // Bench: a date field read 2026-12-222026-12-23 after `press #N` and `type`.
+        let p = RecordingPoster(), e = Executor(mode: .drive, poster: p)
+        e.typesIntoOneLine = { false }
+        e.focusedNode = { _ in field }
+        e.replaceOnType = field
+        #expect(e.execute(.type(text: "2026-12-23"), mapping: nil).ok)
+        #expect(keys(p) == ["cmd", "a", "text"] && e.held.isEmpty)
+        // Only the very next text: more of it goes on from there.
+        #expect(e.execute(.type(text: "!"), mapping: nil).ok)
+        #expect(keys(p) == ["cmd", "a", "text", "text"])
+    }
+
+    @Test func nothingIsSelectedOutsideTheField() {
+        let p = RecordingPoster(), e = Executor(mode: .drive, poster: p)
+        e.typesIntoOneLine = { false }
+        e.focusedNode = { _ in other }  // the focus moved
+        e.replaceOnType = field
+        #expect(e.execute(.type(text: "x"), mapping: nil).ok)
+        #expect(keys(p) == ["text"])
+        // Another command in between: the text is added as before.
+        e.focusedNode = { _ in field }
+        e.replaceOnType = field
+        _ = e.execute(.press(keys: ["tab"]), mapping: nil)
+        #expect(e.execute(.type(text: "x"), mapping: nil).ok)
+        #expect(keys(p) == ["text", "tab", "text"])
+    }
+
+    @Test func aFieldThatRefusesANewValueIsSelectedFirst() {
+        let e = Executor(mode: .background, poster: RecordingPoster())
+        e.axTypeSettleTimeout = 0.02
+        e.axTypeSleep = { _ in }
+        var value = "old", all = false
+        func make(selectable: Bool) -> Executor.AXTextField {
+            Executor.AXTextField(readValue: { value }, isSettable: { $0 == kAXSelectedTextAttribute },
+                                 set: { _, v in value = all ? v : value + v; return true },
+                                 selectAll: { all = selectable; return selectable })
+        }
+        // Not selectable either: nothing is added, the typed keys do it.
+        #expect(e.axType("new", field: make(selectable: false), planned: [], replace: true) == nil && value == "old")
+        #expect(e.axType("new", field: make(selectable: true), planned: [], replace: true)?.ok == true && value == "new")
+    }
+}
+
 @Suite struct BrainAddressTests {
     @Test func stopCancelsNothingWhenNothingRuns() {
         let b = BrainProcess()
