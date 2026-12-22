@@ -73,6 +73,15 @@ async def changed_after_seq(ring, seq, timeout):
     return await ring.wait_for(lambda f: f.changed and f.seq > seq, timeout)
 
 
+# Client errors that end the task: a mode or permission it does not have, or a
+# stop. Everything else (no such app, an element that is gone or takes no
+# focus, another window in the way, no answer in time) goes back to the
+# planner, which looks again and picks another step; nothing is re-sent here.
+FATAL_ERRORS = re.compile(
+    r"dry_run_only|guide_mode|mode_unavailable|stopped by|no permission|not permitted"
+    r"|bad_command: (?:stopped|drive needs consent|mode )", re.I)
+
+
 ack_log = logging.getLogger("freefall.live")
 
 class WireGate(SafetyGate):
@@ -154,6 +163,8 @@ class WireGate(SafetyGate):
         s = self.s
         key = uuid.uuid4().hex
         await s.label("Waiting for you")
+        t0 = s.clock.now()
+        s.extend_deadline(60)  # reading the card is not the task's time
         s.card = key  # a typed or spoken answer finds it here (Session.answer_card)
         try:
             approved = await s.request(
@@ -169,6 +180,9 @@ class WireGate(SafetyGate):
             )
         finally:
             s.card = None
+            s.extend_deadline(-60)
+            if hasattr(s.job_brain, "pause_waited"):
+                s.job_brain.pause_waited(s.clock.now() - t0)
         await s.label("Working")
         return approved is True
 
@@ -231,7 +245,7 @@ class WireGate(SafetyGate):
             reason=v.reason,
         )
         v = await self.settle(cmd, v)
-        if v.action == "deny" and s.withdrawn == s.cmd_id and not self.refused:
+        if v.action == "deny" and getattr(s, "withdrawn", "") == s.cmd_id and not self.refused:
             v.reason = "not run: the user changed the task first"
         # The sink may repeat a press that changed nothing (bgverify): only
         # one this verdict allowed outright.
@@ -425,6 +439,10 @@ class WireSink(Executor):
 class SessionBrain(Brain):
     executor: WireSink  # always a WireSink here: it carries the session (.s)
 
+    def pause_waited(self, seconds):
+        super().pause_waited(seconds)
+        self.executor.s.extend_deadline(seconds)
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -476,6 +494,10 @@ class SessionBrain(Brain):
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
             self.interrupt("command rejected")
+            if error == "no acknowledgement":
+                self.feedback.append(f"{cmd.as_written} may have run anyway: look before doing it again.")
+            if error and error != "stale_target" and not FATAL_ERRORS.match(error):
+                return
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")

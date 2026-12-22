@@ -271,6 +271,7 @@ class Session:
         # Drive mode: when the user took over (first input, last input); see pause_for_user.
         self.takeover: tuple[float | None, float] = (None, 0.0)
         self.takeover_told = None
+        self.deadline: asyncio.Timeout | None = None  # the running task's time limit
         self.job_brain = None
         # Set during a review pause (WireGate.pause_for_review): False cancels
         # the step, None drops it for a correction, True lets it go now.
@@ -937,7 +938,10 @@ class Session:
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
                     raise ValueError("invalid held keys")
+                moved = any(k in d and d[k] != self.state.get(k) for k in ("pointer", "held"))
                 self.state.update(d)
+                if moved:
+                    await self.still_busy()
                 if "drive_consent" in d:
                     self.consent = d["drive_consent"] is True
                     if not self.consent and self.mode == "drive":
@@ -1140,7 +1144,7 @@ class Session:
         own voice. Any other sentence withdraws the step and goes to the
         planner, so the task is not lost; without a planner the card stays.
         Returns what was done, "" when no card waits."""
-        if not self.card_waiting() or not text.strip():
+        if self.card is None or not self.card_waiting() or not text.strip():
             return ""
         from ..live.addressee import WAKE
 
@@ -1160,7 +1164,7 @@ class Session:
             else:
                 self.resolve(key, True)
                 return "yes"
-        elif is_yes(request) and not steer.is_steer(request) or name_only(text):
+        elif (is_yes(request) and not steer.is_steer(request)) or name_only(text):
             hint = "I need a clear answer for that one. Use the card."
         elif await self.steer_job(request, always=True):
             return "steer"
@@ -1308,6 +1312,26 @@ class Session:
         await self.label("Paused")
         return True
 
+    async def still_busy(self):
+        """The pointer moved or a key changed. While a task is paused for the
+        user that is the user: the app refuses input only when a command is on
+        its way, so without this the task would carry on under their hand."""
+        b = self.job_brain
+        since, _ = self.takeover
+        if since is None or b is None or getattr(b, "user_idle", None) is None or not b.interrupted.is_set():
+            return
+        now = self.clock.now()
+        if now - since > self.TAKEOVER_MAX_S:
+            await self.stop()
+            return
+        self.takeover = (since, now)
+
+    def extend_deadline(self, seconds):
+        """Time spent waiting for the user is not the task's."""
+        d = self.deadline
+        if d is not None and (when := d.when()) is not None and not d.expired():
+            d.reschedule(when + seconds)
+
     async def steer_job(self, text, *, always=False):
         """A request while the planner works. One that reads as a change to
         the task ("no, the second one", "also cc Maria") goes to the running
@@ -1380,9 +1404,11 @@ class Session:
             bc = getattr(b, "cfg", None)
             if bc is not None and bc.guide and bc.coach:
                 limit += bc.coach_max_steps * bc.coach_wait_s
-            async with asyncio.timeout(limit):
+            async with asyncio.timeout(limit) as self.deadline:
                 await self.fresh()
                 result = await b.run(t.title)
+            if self.job_brain is b:
+                self.job_brain = None  # it takes no more words, and its costs are not the next task's
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1422,6 +1448,10 @@ class Session:
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
             await self.speak_outcome("error")
+        finally:
+            self.deadline = None
+            if self.job_brain is b:
+                self.job_brain = None
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -2079,6 +2109,7 @@ class Session:
                     return await self.brain().raw(args["lines"])
 
                 self.job = asyncio.create_task(act())
+                self.job_brain = None
                 try:
                     return await self.job
                 except asyncio.CancelledError:

@@ -41,6 +41,8 @@ from .prompt import build_context, system_prompt
 # Clicks the repeat breaker counts (BrainConfig.max_repeats). Scrolling and
 # key presses repeat on purpose (page down, next item) and are not counted.
 REPEAT_VERBS = {"click", "double", "el_press"}
+# This many turns in a row with a failed step end the task: it is stuck.
+MAX_FAILED_TURNS = 4
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
 
@@ -242,6 +244,7 @@ class Brain:
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
         self._interrupted_by = ""  # who set it: "steer", "user input", "needs_replan", ...
+        self._waited_s = 0.0  # time this task spent waiting for the user
         self._extra_turns = 0  # one more for each correction: they do not use up max_turns
         self.task = ""  # set by run()
         # What else the task means, for the safety gate only: the request this
@@ -271,6 +274,9 @@ class Brain:
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
         self._turn_failed = False  # one of them failed (refused as stale, an error...)
+        self._step_failed = False  # any line failed this turn, acting or not
+        self._failed_turns = 0  # turns in a row with a failed line
+        self._line_failures: dict[tuple[str, str], int] = {}  # (line, error) -> times this task
         self._runaway: str | None = None  # why the task must end now
 
     # ------------------------------------------------------------------ utils
@@ -295,6 +301,10 @@ class Brain:
         started yet. False for a re-plan the brain asked for itself."""
         return self.interrupted.is_set() and self._interrupted_by in ("steer", "user input")
 
+    def pause_waited(self, seconds: float) -> None:
+        """Time spent waiting for the user does not count against max_seconds."""
+        self._waited_s += seconds
+
     def _steered(self) -> bool:
         """A correction no turn has seen yet: the task must not end on it."""
         if not (self.interrupted.is_set() and self._interrupted_by == "steer") or self.killswitch.stopped:
@@ -313,6 +323,7 @@ class Brain:
         self.feedback.append(steer.note(text))
         self._turn_acts = []  # the next batch answers the user, it is not a repeat
         self._extra_turns += 1
+        self._failed_turns = 0
         self._interrupted_by = "steer"
         self.interrupted.set()
         self._log("steer")
@@ -528,6 +539,7 @@ class Brain:
             verdict = Verdict("deny", repeat)
             # Not a safety denial: the planner gets the feedback and another try.
             timing.extra["recoverable"] = True
+            self._step_failed = True  # a planner that only writes refused lines is stuck
             self.feedback.append(f"{cmd.as_written} was refused: it already ran {self.cfg.max_repeats} times in a row "
                                  "without the task moving on. Try another way, or say what is blocking you.")
             self._log("repeat_blocked", raw=cmd.raw, repeats=self._repeats)
@@ -579,7 +591,18 @@ class Brain:
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "open" and res.error is None:
             self._opened = cmd.args["text"]
-        if res.error:
+        if res.error and res.error.startswith("interrupted"):
+            # The user took over while it was on its way: nobody's failure,
+            # and doing it again afterwards is not a loop.
+            timing.extra["error"] = res.error
+            self._turn_acts = []
+            self.feedback.append(f"{cmd.as_written} did not run: {res.error}")
+        elif res.error:
+            self._step_failed = True
+            line = (cmd.as_written, res.error.split(":")[0][:60])
+            self._line_failures[line] = self._line_failures.get(line, 0) + 1
+            if self._line_failures[line] >= MAX_FAILED_TURNS and self._runaway is None:
+                self._runaway = f"the same step failed {self._line_failures[line]} times"
             if cmd.verb in MUTATING:
                 self._turn_failed = True
             timing.extra["error"] = res.error
@@ -1287,7 +1310,7 @@ class Brain:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
                 break
-            if self.clock.now() - start > self.cfg.max_seconds:
+            if self.clock.now() - start - self._waited_s > self.cfg.max_seconds:
                 result.status = "timeout"
                 break
             if self.interrupted.is_set():
@@ -1296,9 +1319,14 @@ class Brain:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
                 self.print("interrupted: waiting for the user to be idle for 1.5 s")
                 while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
+                    paused = self.clock.now()
                     await asyncio.sleep(0.1)
+                    self.pause_waited(self.clock.now() - paused)
                 self.interrupted.clear()
-                self.feedback.append("The user interrupted; re-check the screen before acting.")
+                self.feedback.append(
+                    "The rest of that turn was skipped; re-check the screen before acting."
+                    if self._interrupted_by == "command rejected" else
+                    "The user interrupted; re-check the screen before acting.")
             turn += 1
             early = None
             hold = None
@@ -1319,6 +1347,7 @@ class Brain:
             self._turn_verbs = set()
             previous_acts, self._turn_acts = self._turn_acts, []
             previous_failed, self._turn_failed = self._turn_failed, False
+            self._step_failed = False
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None and hold is not None and threshold is not None:
                 try:
@@ -1344,6 +1373,10 @@ class Brain:
                 result.status, result.error = "error", f"{type(exc).__name__}: {str(exc)[:300]}"
                 break
             result.commands += n
+            self._failed_turns = self._failed_turns + 1 if self._step_failed else 0
+            if self._runaway is None and self._failed_turns >= MAX_FAILED_TURNS:
+                self._runaway = f"{self._failed_turns} turns in a row had a step that failed"
+                self._log("runaway", failed_turns=self._failed_turns)
             if (self._runaway is None and previous_acts and self._turn_acts == previous_acts
                     and not previous_failed  # a retry after a failed step (Mac: a stale click) is not a loop
                     and not all(a.startswith("open ") for a in previous_acts)):  # opening again is harmless

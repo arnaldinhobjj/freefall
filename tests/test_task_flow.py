@@ -88,6 +88,7 @@ async def wait_for(check, seconds=4.0):
 async def ended(s, seconds=8):
     done, _ = await asyncio.wait({s.job}, timeout=seconds)
     assert done, "the task is still running"
+    await asyncio.sleep(0.05)  # let the app read the last events
 
 
 async def typed(ws, text):
@@ -159,7 +160,6 @@ def test_stop_in_the_pause_ends_the_task_and_yes_lets_it_go(monkeypatch):
             await wait_for(lambda: s.review_cancel is not None)
             await (s.hear(text) if voice else typed(ws, text))
             await ended(s)
-            await asyncio.sleep(0.05)
             return app.lines, 1 in s.stopped, len(planner.calls)
 
     for voice in (False, True):
@@ -425,5 +425,123 @@ def test_stop_at_the_card_ends_the_task(monkeypatch, how):
             await (typed(ws, "stop") if how == "typed" else s.hear("stop"))
             await wait_for(lambda: 1 in s.stopped)
             assert app.lines == [] and s.job.done()
+
+    asyncio.run(run())
+
+
+# ------------------------------------------- the user takes over, with the real brain
+
+
+async def nack(ws, *ids):
+    await send(ws, "computer.input.nack", scope="user-input", cmd_ids=list(ids), released=[])
+
+
+def test_a_takeover_that_refuses_the_command_in_flight_pauses_and_resumes(monkeypatch):
+    async def run():
+        async with task(monkeypatch, ["click 10 10\n", 'click 10 10\ndone "x"\n'], silent=["click 10 10"],
+                        max_seconds=1.0) as (ws, s, app, planner):
+            await s.start("fill in the form")
+            await wait_for(lambda: app.lines)
+            app.silent.clear()
+            await nack(ws, app.ids[0])
+            # Only client.state tells that the pointer is still moving.
+            for i in range(8):
+                await asyncio.sleep(0.1)
+                await send(ws, "client.state", held=[], pointer={"x": 100 + i, "y": 5})
+            await asyncio.sleep(1.2)
+            assert len(planner.calls) == 1 and not s.job.done()
+            await ended(s)
+            # The pause (over 2 s) did not use up the 1 s the task has.
+            assert len(planner.calls) == 2 and app.codes == [] and app.lines[:2] == ["click 10 10"] * 2
+            assert 1 not in s.stopped and s.job_brain is None
+
+    asyncio.run(run())
+
+
+def test_a_takeover_that_never_ends_ends_the_task(monkeypatch):
+    async def run():
+        async with task(monkeypatch, ["click 10 10\n"], silent=["click 10 10"]) as (ws, s, app, planner):
+            s.TAKEOVER_MAX_S = 0.3
+            await s.start("fill in the form")
+            await wait_for(lambda: app.lines)
+            await nack(ws, app.ids[0])
+            for i in range(6):
+                await asyncio.sleep(0.1)
+                await send(ws, "client.state", held=[], pointer={"x": 100 + i, "y": 5})
+            await wait_for(lambda: 1 in s.stopped)
+            assert len(planner.calls) == 1
+
+    asyncio.run(run())
+
+
+# ------------------------------------------------------- a step that fails
+
+
+@pytest.mark.parametrize("error", [
+    "open_not_found", "element_disabled", "stale_target", "no_target_app", "no acknowledgement",
+    "bad_command: that element cannot take focus",
+    "off_target_window: Mail is not in front, so keys would reach another app"])
+def test_a_failed_step_is_planned_again(monkeypatch, error):
+    async def run():
+        async with task(monkeypatch, ['open "Notess"\npress return\n', 'open "Notes"\ndone "x"\n'],
+                        errors={'open "Notess"': error}) as (ws, s, app, planner):
+            await s.start("write a note about lunch")
+            await ended(s)
+            assert app.lines[:2] == ['open "Notess"', 'open "Notes"']  # nothing re-sent, the rest skipped
+            assert app.codes == [] and "failed: " + error in told(planner, 1)
+            assert ("may have run" in told(planner, 1)) is (error == "no acknowledgement")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", ["no permission to post events (Accessibility)", "mode_unavailable",
+                                   "guide_mode: Guide never acts", "bad_command: stopped by the user",
+                                   "bad_command: drive needs consent"])
+def test_a_lost_permission_or_mode_still_ends_the_task(monkeypatch, error):
+    async def run():
+        async with task(monkeypatch, ["click 1 1\n"], errors={"click 1 1": error}) as (ws, s, app, planner):
+            await s.start("tick every box on the page")
+            await ended(s)
+            assert len(planner.calls) == 1 and app.codes == ["stopped"]
+
+    asyncio.run(run())
+
+
+def test_a_safety_denial_still_ends_the_task(monkeypatch):
+    async def run():
+        async with task(monkeypatch, ['type "sudo rm -rf /"\n']) as (ws, s, app, planner):
+            await s.start("clean up")
+            await ended(s)
+            assert app.lines == [] and len(planner.calls) == 1 and app.codes == ["stopped"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("scripts", [
+    ["click 1 1\n"],  # the same step
+    ["click 1 1\n", "scroll 5 5 0 3\nclick 1 1\n"],  # with other steps between
+    [f"click {i} 1\n" for i in range(1, 9)],  # a new one each time
+])
+def test_a_step_that_keeps_failing_ends_the_task(monkeypatch, scripts):
+    async def run():
+        errors = {f"click {i} 1": "element_disabled" for i in range(1, 9)}
+        async with task(monkeypatch, (scripts * 12)[:12], errors=errors, max_turns=25) as (ws, s, app, planner):
+            await s.start("tick every box on the page")
+            await ended(s)
+            assert len(planner.calls) == 4 and app.codes == ["runaway"]
+
+    asyncio.run(run())
+
+
+def test_reading_a_card_does_not_use_up_the_time(monkeypatch):
+    async def run():
+        async with task(monkeypatch, [SEND + '\ndone "x"\n'], risk=0.9, permissions=None,
+                        max_seconds=0.6) as (ws, s, app, planner):
+            await s.start("message Tom")
+            await wait_for(lambda: app.cards)
+            await asyncio.sleep(0.9)
+            await send(ws, "confirm.reply", confirm_id=app.cards[0], approved=True)
+            await ended(s)
+            assert SEND in app.lines and app.codes == []
 
     asyncio.run(run())
