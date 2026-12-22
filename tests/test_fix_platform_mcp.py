@@ -45,3 +45,18 @@ def test_guide_profile_still_shows_things():
     result = asyncio.run(go())
     assert not result.isError, json.dumps([c.text for c in result.content])
     assert bridge.lines == lines
+
+
+@pytest.mark.parametrize("argv,env,match", [
+    (["mcp", "--http", "8766"], {}, "127.0.0.1:PORT"),
+    (["mcp", "--http", "127.0.0.1:x"], {}, "127.0.0.1:PORT"),
+    (["mcp", "--http", "0.0.0.0:8766"], {}, "127.0.0.1"),
+    (["mcp"], {"FREEFALL_MCP_PROFILE": "readonly"}, "read-only"),
+    (["mcp", "--http", "127.0.0.1:0"], {"FREEFALL_MCP_TOKEN": "short"}, "FREEFALL_MCP_TOKEN"),
+])
+def test_a_bad_mcp_setting_is_one_line_not_a_traceback(argv, env, match, monkeypatch, capsys):
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert main(argv) == 2
+    err = capsys.readouterr().err
+    assert match in err and err.startswith("error:")
