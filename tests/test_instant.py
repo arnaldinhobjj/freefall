@@ -443,7 +443,8 @@ def test_named_falls_back_to_the_model(text):
 
 def test_clear_your_notes_is_instant_and_a_bare_clear_is_not():
     for text in ["clear your notes", "Freefall, clear your drawings", "remove all of your marks",
-                 "erase all your arrows", "please hide your notes"]:
+                 "erase all your arrows", "please hide your notes", "clear your panel", "clear your labels",
+                 "close your panel", "dismiss your callout"]:
         i = instant.match(text)
         assert i is not None and i.kind == "clear", text
         assert instant.plan(i, 100, 100) == ["clear"]
@@ -451,3 +452,81 @@ def test_clear_your_notes_is_instant_and_a_bare_clear_is_not():
                  "clear your notes in Bear"]:
         i = instant.match(text)
         assert i is None or i.kind != "clear", text
+
+
+SHOWN = ["clear the arrows", "remove the notes", "clear the drawings", "hide the panel", "erase those circles",
+         "remove all the highlights", "clear all of these marks", "clear all arrows", "clear the screen",
+         "Freefall, clear the screen please", "close the panel"]
+
+
+@pytest.mark.parametrize("text", SHOWN)
+def test_the_arrows_are_freefalls_only_while_its_ink_is_up(text):
+    assert instant.match(text, inked=True).kind == "clear"
+    i = instant.match(text)
+    assert i is None or i.kind != "clear"
+
+
+def test_ink_up_does_not_widen_anything_else():
+    # "close the notes" is the Notes app; the rest name the user's own things.
+    assert instant.match("close the notes", inked=True).kind == "quit"
+    for text in ["clear", "clear my notes", "remove the highlights in the report", "clear the field", "clear the table",
+                 "remove the notes and save", "delete the notes"]:
+        i = instant.match(text, inked=True)
+        assert i is None or i.kind != "clear", text
+
+
+def test_the_session_knows_whether_its_ink_is_still_up():
+    from freefall.server.session import Session
+
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+        t = [10.0]
+        s.clock.now = lambda: t[0]
+        assert not s.inked
+        await s.emit("ink.draw", shape="rect", params={}, ttl_ms=1200)  # an inspect cue
+        assert not s.inked
+        await s.emit("ink.draw", shape="callout", params={"text": "x"}, ttl_ms=12_000)
+        t[0] += 5
+        await s.emit("ink.draw", shape="path", params={}, ttl_ms=3000)  # a shorter one does not cut it
+        t[0] += 6
+        assert s.inked
+        t[0] += 2
+        assert not s.inked  # faded
+        await s.emit("ink.draw", shape="panel", params={"text": "x", "title": "t"}, ttl_ms=3_600_000)
+        assert s.inked
+        await s.emit("ink.draw", shape="clear", params={})
+        assert not s.inked
+
+    asyncio.run(run())
+
+
+def test_clear_the_arrows_end_to_end():
+    from test_server import ack, client
+
+    async def commands(ws):
+        while True:
+            ev = json.loads(await asyncio.wait_for(ws.recv(), 3))
+            if ev["type"] == "computer.commands":
+                return ev["data"]["cmds"][0]
+
+    async def run():
+        async with client("background") as (ws, s):
+            kinds = []
+            s.start_instant = lambda text, intent, *a, **k: kinds.append(intent.kind)
+            for ok in (False, True):  # refused by the app: nothing is up
+                work = asyncio.create_task(s.call("act", lines=["arrow 1 1 30 30"]))
+                c = await commands(ws)
+                await ack(ws, c, ok=ok)
+                if not ok:
+                    await ws.send(frame(18))
+                await work
+                assert s.inked is ok
+            await s.start("clear the arrows")
+            assert kinds == ["clear"]
+            work = asyncio.create_task(s.call("act", lines=["clear"]))
+            await ack(ws, await commands(ws))
+            await work
+            assert not s.inked
+            assert instant.match("remove the highlights", inked=s.inked) is None  # a task for the planner
+
+    asyncio.run(run())

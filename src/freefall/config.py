@@ -67,6 +67,9 @@ CONFIG_PATHS = [
 CWD_CONFIG_UNTRUSTED = frozenset({
     "zero_retention", "openrouter_privacy", "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s", "risk_remote",
     "confirmations", "review_pause_s",
+    # data_dir holds your standing instructions; the others are how Freefall
+    # behaves around you, not a project's business.
+    "data_dir", "resume_after_takeover", "live_reminder_min", "notes_stay",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
 })
 

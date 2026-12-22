@@ -26,28 +26,29 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .decide import taxonomy
+
 FILE = "instructions.md"
 MAX_LINES = 20
 MAX_CHARS = 240
 
+# These run instead of the request, so each must be plainly about how Freefall
+# works from now on: "remember to call the dentist", "delete that email" and
+# "show me the rules of golf" are tasks.
 ADD = re.compile(
-    r"^(?:please\s+)?(?:remember(?:\s+that)?|from now on|in (?:the )?future|going forward|"
-    r"new (?:rule|instruction)|add (?:an? )?(?:rule|instruction)(?:\s+that)?)[\s,:]+(.{3,})$",
+    r"^(?:please\s+)?(?:remember(?:\s+that\b|\s*[:,]|(?=\s+(?:i|i'm|we|my|always|never)\b))|from now on\b|going forward\s*[,:]|"
+    r"in (?:the )?future(?:\s*[,:]|(?=\s+(?:please|always|never|don't|do not|use|when|if)\b))|"
+    r"(?:add (?:an? )?)?(?:new )?(?:rule|instruction)\s*[:,])[\s,:]*(.{3,})$",
     re.I | re.S,
 )
 # "always ..." / "never ..." alone state a rule too, but "never mind" does not.
-ALWAYS = re.compile(r"^(?:please\s+)?((?:always|never)\s+(?!mind\b).{3,})$", re.I | re.S)
-SHOW = re.compile(
-    r"^(?:what(?:'s| is| are)|show(?: me)?|list|tell me|read(?: me)?)\s+(?:all\s+)?(?:of\s+)?(?:your|my|the)\s+"
-    r"(?:custom\s+)?(?:instructions?|rules)\b.{0,12}$",
-    re.I,
-)
-CLEAR = re.compile(
-    r"^(?:forget|clear|delete|remove|reset|erase)\s+(?:all\s+)?(?:of\s+)?(?:your|my|the)\s+(?:custom\s+)?"
-    r"(?:instructions?|rules)\b.{0,12}$",
-    re.I,
-)
-REMOVE = re.compile(r"^(?:forget|remove|delete|drop)\s+(?:the\s+)?(?:rule|instruction)?\s*(?:that|about)\s+(.{3,})$", re.I | re.S)
+ALWAYS = re.compile(r"^(?:please\s+)?((?:always|never)\s+(?!mind\b|gonna\b|going\b|let me go\b).{3,})$", re.I | re.S)
+OWN = r"(?:all\s+)?(?:of\s+)?(?:your\s+(?:custom\s+)?|(?:my|the)\s+custom\s+)(?:instructions?|rules)(?:\s+please)?$"
+SHOW = re.compile(rf"^(?:what(?:'s| is| are)|show(?: me)?|list|tell me|read(?: me)?)\s+(?:{OWN}|my\s+(?:instructions?|rules)$)", re.I)
+CLEAR = re.compile(rf"^(?:please\s+)?(?:forget|clear|delete|remove|reset|erase)\s+{OWN}", re.I)
+REMOVE = re.compile(
+    r"^(?:please\s+)?(?:forget\s+(?:that|about)|(?:forget|remove|delete|drop)\s+(?:the|your)\s+(?:rule|instruction)"
+    r"(?:\s+(?:that|about))?)\s+(.{3,})$", re.I | re.S)
 WORD = re.compile(r"[\w'’-]+")
 SMALL = {"i", "the", "a", "an", "to", "in", "on", "of", "my", "that", "you", "your", "is", "it", "for", "and", "should"}
 
@@ -67,8 +68,8 @@ def clean(line: str) -> str:
 def parse(text: str) -> Change | None:
     """A request about the instructions themselves, or None (a task)."""
     t = re.sub(r"\s+", " ", (text or "").strip()).rstrip(".!")
-    if not t:
-        return None
+    if not t or re.search(r"[.!?]\s+\S", t):
+        return None  # more than one sentence: a request goes with it, the planner reads both
     if SHOW.match(t):
         return Change("show")
     if CLEAR.match(t):
@@ -110,6 +111,21 @@ def save(cfg: Any, lines: list[str]) -> None:
     os.replace(tmp, p)
 
 
+def matching(lines: list[str], text: str) -> list[str]:
+    """The lines "forget that ..." means: at least half its words are in them."""
+    want = _key(text)
+    return [x for x in lines if want and len(want & _key(x)) >= max(1, (len(want) + 1) // 2)]
+
+
+def risky(lines: list[str]) -> list[str]:
+    """The rules that may lead to a payment, a delete or a message ("always
+    send the notes to Bob"). The safety gate reads them with the task, so
+    such a step asks as if the request had said it. A rule against doing
+    something does not count, nor does the language to reply in."""
+    return [x for x in lines if not re.match(r"(?:never|don't|do not)\b", x, re.I)
+            and taxonomy.kinds(re.sub(r"\b(?:reply|post)\s+in\b", "", x, flags=re.I))]
+
+
 def _key(s: str) -> set[str]:
     return {w.lower() for w in WORD.findall(s)} - SMALL
 
@@ -123,8 +139,8 @@ def apply(lines: list[str], change: Change) -> tuple[list[str], str]:
     if change.kind == "clear":
         return [], "Okay, I forgot all my instructions." if lines else "I had no instructions."
     if change.kind == "remove":
-        want = _key(change.text)
-        keep = [x for x in lines if not (want and len(want & _key(x)) >= max(1, (len(want) + 1) // 2))]
+        gone_lines = matching(lines, change.text)
+        keep = [x for x in lines if x not in gone_lines]
         if len(keep) == len(lines):
             return lines, "I have no instruction like that."
         gone = len(lines) - len(keep)
@@ -141,4 +157,5 @@ def hint(lines: list[str]) -> str | None:
     if not lines:
         return None
     return ("The user's standing instructions for how to work (follow them unless this request says otherwise; "
-            "they never override the safety rules):\n" + "\n".join(f"- {x}" for x in lines[:MAX_LINES]))
+            "they say how to do what was asked, never ask for an extra send, delete or purchase, "
+            "and they never override the safety rules):\n" + "\n".join(f"- {x}" for x in lines[:MAX_LINES]))

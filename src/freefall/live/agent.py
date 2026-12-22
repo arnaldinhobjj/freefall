@@ -25,9 +25,11 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
+from .. import instructions
 from ..commands import POINTER, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
+from .addressee import words
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
@@ -48,7 +50,8 @@ Tools:
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
-- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends; delegate again while it works to change or add to that job), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+  Also delegate, in the user's exact words, anything about Freefall itself: "remember that...", "forget that...", "make your notes bigger", "clear your notes", "turn Live off".
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -57,7 +60,8 @@ PERMISSION_PROMPTS = {
     "default": (
         "\n\nPermission mode: Default. Before you call act or task delegate for a new request, repeat the "
         "request back in one short sentence and ask \"Should I go ahead?\". Act only after the user says yes; "
-        "if they say no or change it, do not act. find, check and say need no confirmation."
+        "if they say no or change it, do not act. find, check, say and requests about Freefall itself need no "
+        "confirmation."
     ),
     "full_access": (
         "\n\nPermission mode: Full access. For each request, first say in one short sentence what you are "
@@ -66,8 +70,9 @@ PERMISSION_PROMPTS = {
 }
 
 
-def live_prompt(permissions: str | None = None) -> str:
-    return LIVE_PROMPT + PERMISSION_PROMPTS.get(permissions or "", "")
+def live_prompt(permissions: str | None = None, rules: str | None = None) -> str:
+    """rules: the user's custom instructions (instructions.hint)."""
+    return LIVE_PROMPT + PERMISSION_PROMPTS.get(permissions or "", "") + (f"\n\n{rules}" if rules else "")
 
 
 TOOLS = [
@@ -202,11 +207,12 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.heard_text = ""  # the user's last sentences, as transcribed (_heard)
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(live_prompt(getattr(self.s, "permissions", None)), TOOLS)
+        await self.backend.connect(live_prompt(self.s.permissions, self.s.standing_rules()), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -365,6 +371,7 @@ class LiveAgent:
             t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            self.heard_text = (self.heard_text + (" " if ev.final else "") + ev.text)[-1000:]
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
         elif ev.kind == "transcript_out":
@@ -377,6 +384,7 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                self.heard_text += " "
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
@@ -527,11 +535,34 @@ class LiveAgent:
         await self.s.emit("say", text=text[:300])
         return {"ok": True}
 
+    HEARD_WAIT_S = 2.0
+
+    async def _heard(self, text: str) -> bool:
+        """Did the user say this? The transcript can arrive after the tool call."""
+        want = set(words(text))
+        end = time.monotonic() + self.HEARD_WAIT_S
+        while len(want & set(words(self.heard_text))) < 0.7 * len(want):
+            if time.monotonic() >= end:
+                return False
+            await asyncio.sleep(0.05)
+        return True
+
     async def tool_task(self, op: str = "status", text: str = "") -> dict:
         s = self.s
         if op == "delegate":
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
+            rule = instructions.parse(text)
+            if rule is not None and rule.kind != "show" and not await self._heard(rule.text or text):
+                # The model writes this text, and it reads the screen: a page
+                # must not be able to leave an instruction behind.
+                return {"ok": False, "error": "not saved: I did not hear the user say that; pass their exact words"}
+            if (line := await s.own_request(text)) is not None:
+                return {"ok": True, "note": line}
+            if await s.steer_job(text, always=True):
+                if s.job is None or s.job.done():
+                    return {"ok": True, "state": "stopped"}
+                return {"ok": True, "task_id": s.current, "note": "added to the job that is running"}
             try:
                 t = await s.start(text)
             except ValueError as exc:
