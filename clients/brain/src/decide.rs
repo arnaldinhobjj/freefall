@@ -5,11 +5,12 @@
 //! Remote backends (OpenAI Decisions, structured output, Jev) stay in Python
 //! for now; they plug in here through the [`Decider`] trait.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use fancy_regex::Regex;
+use fancy_regex::{Captures, Regex};
 
 use crate::mapping::Frame;
 
@@ -174,7 +175,43 @@ pub static IMPERATIVE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|can you|could you|please|help me|let'?s|freefall)\b",
     )
 });
-static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"\w+"));
+/// Python's `\w+`.
+static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{L}\p{N}_]+"));
+/// Characters the two regex engines class differently: combining marks and
+/// joiners (word characters here, not in Python), numerals such as "²" (the
+/// reverse), and the four separators that only Python counts as `\s`.
+static CLASSED_APART: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?P<mark>[\w&&[^\p{L}\p{N}_]])|(?P<num>[\p{N}&&[^\w]])|[\x1c-\x1f]"));
+
+/// `text` with those characters replaced by ones both engines class as
+/// Python does, so `\b`, `\w` and `\s` find the same places: in Thai or Hindi
+/// a word often ends in a combining mark, and `\bsudo` right after it
+/// matches in Python only. Byte offsets stay the same.
+pub(crate) fn word_view(text: &str) -> Cow<'_, str> {
+    if text.bytes().all(|b| b.is_ascii() && !(0x1c..=0x1f).contains(&b)) {
+        return Cow::Borrowed(text);
+    }
+    CLASSED_APART.replace_all(text, |c: &Captures<str>| {
+        let word = c.name("num").is_some();
+        match (c[0].len(), word) {
+            (1, _) => " ",
+            (2, true) => "\u{e9}",
+            (2, false) => "\u{d7}",
+            (3, true) => "\u{4e00}",
+            (3, false) => "\u{fffd}",
+            (_, true) => "\u{20000}",
+            (_, false) => "\u{1f600}",
+        }
+        .to_string()
+    })
+}
+
+/// [`word_view`] for a case-insensitive pattern: Python also lets the
+/// Turkish dotted and dotless i match "i". For finding only: offsets move.
+pub(crate) fn icase_view(text: &str) -> Cow<'_, str> {
+    let view = word_view(text);
+    if view.contains(['\u{130}', '\u{131}']) { Cow::Owned(view.replace(['\u{130}', '\u{131}'], "i")) } else { view }
+}
 
 fn found(r: &Regex, s: &str) -> bool {
     r.is_match(s).unwrap_or(false)
@@ -183,6 +220,7 @@ fn found(r: &Regex, s: &str) -> bool {
 /// Offline risk, `0 .. levels-1`.
 pub fn risk_level(text: &str, levels: u32) -> f64 {
     let top = levels as i64 - 1;
+    let text = &icase_view(text);
     if found(&RISKY, text) {
         return top as f64;
     }
@@ -212,7 +250,7 @@ impl LocalDecider {
                     Kind::Predicate => {
                         a.probability = Some(match q.name.as_str() {
                             "addressed_to_agent" => {
-                                if found(&IMPERATIVE, text) {
+                                if found(&IMPERATIVE, &icase_view(text)) {
                                     0.85
                                 } else {
                                     0.3

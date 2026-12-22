@@ -35,7 +35,7 @@ use serde_json::Value;
 
 use crate::Platform;
 use crate::commands::{Command, element_text};
-use crate::decide::{self, Answer, Decider, LocalDecider, risk_level};
+use crate::decide::{self, Answer, Decider, LocalDecider, icase_view, risk_level};
 use crate::mapping::Frame;
 
 fn re(p: &str) -> Regex {
@@ -43,7 +43,9 @@ fn re(p: &str) -> Regex {
 }
 
 fn found(r: &Regex, s: &str) -> bool {
-    r.is_match(s).unwrap_or(false)
+    // An error (the engine gave up on the text) counts as a match: every
+    // pattern here that can fail looks for something to refuse or ask about.
+    r.is_match(s).unwrap_or(true)
 }
 
 pub static DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
@@ -76,6 +78,10 @@ pub static DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Match command positions (including shell wrappers and pipelines) instead
 /// of blocking ordinary prose such as "please format the report".
+///
+/// Python looks ahead for the end of the command word. Nothing follows that
+/// part, so taking the character finds the same texts, and without a look
+/// ahead there is no backtracking limit that a long text could run into.
 pub static WINDOWS_DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     re(r#"(?ix)(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?\s+(?:[/-]\w+\s+)*)\s*
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
@@ -83,7 +89,7 @@ pub static WINDOWS_DENY_TEXT: LazyLock<Regex> = LazyLock::new(|| {
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
-               (?:\.exe)?(?=[\s/;"']|$)
+               (?:\.exe)?(?:[\s/;"']|$)
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
           | sc(?:\.exe)?\s+delete\b
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
@@ -220,6 +226,14 @@ pub fn normalize_for_deny(text: &str) -> String {
     let out = IFS.replace_all(text, " ");
     // The shell drops a backslash before a letter or digit: s\udo runs sudo.
     BACKSLASH_WORD.replace_all(&out, "").into_owned()
+}
+
+/// Does typed text match a deny rule of this platform, as Python's `re` reads it?
+fn denied(platform: Platform, text: &str) -> bool {
+    // The Windows check reads the raw text: normalize_for_deny drops
+    // backslashes, which are path separators on Windows.
+    (platform == Platform::Windows && found(&WINDOWS_DENY_TEXT, &icase_view(text)))
+        || found(&DENY_TEXT, &icase_view(&normalize_for_deny(text)))
 }
 
 // ------------------------------------------------- permission modes, own files
@@ -684,12 +698,7 @@ impl SafetyGate {
     fn text_and_key_rules(&self, cmd: &Command) -> Option<Verdict> {
         if TEXT_VERBS.contains(&cmd.verb.as_str()) {
             let text = cmd.str_arg("text");
-            // The Windows check reads the raw text: normalize_for_deny drops
-            // backslashes, which are path separators on Windows.
-            if self.platform == Platform::Windows && found(&WINDOWS_DENY_TEXT, text) {
-                return Some(Verdict::new(Action::Deny, "dangerous shell text"));
-            }
-            if found(&DENY_TEXT, &normalize_for_deny(text)) && !self.own(text) {
+            if denied(self.platform, text) && !self.own(text) {
                 return Some(Verdict::new(Action::Deny, "dangerous shell text"));
             }
             if text.contains('\n') || text.contains('\r') {
@@ -739,7 +748,7 @@ impl SafetyGate {
     /// Could this action send, delete, pay or enter credentials? Reads the
     /// whole question text (action, element, task and recent steps).
     pub fn flagged(&self, cmd: &Command, text: &str) -> bool {
-        if risk_level(text, self.levels) > 0.0 || found(&CREDENTIAL_HINTS, text) {
+        if risk_level(text, self.levels) > 0.0 || found(&CREDENTIAL_HINTS, &icase_view(text)) {
             return true;
         }
         let role = cmd.element().and_then(|e| e.get("role")).map(|r| match r {

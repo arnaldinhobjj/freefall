@@ -176,6 +176,35 @@ fn kill_switch_needs_two_escapes_within_the_window() {
     assert_eq!(k.reason.as_deref(), Some("Esc pressed twice"));
 }
 
+// ------------------------------------------------- words as Python's `re` sees them
+
+fn typing(text: &str) -> Command {
+    Command::new("type", json!({"text": text}), "type", 0)
+}
+
+#[test]
+fn text_rules_read_unicode_like_python() {
+    let mac = SafetyGate { platform: Platform::MacOs, ..Default::default() };
+    let windows = SafetyGate { platform: Platform::Windows, ..Default::default() };
+    let denied = |g: &SafetyGate, t: &str| g.rule_check(&typing(t)).is_some_and(|v| v.action == Action::Deny);
+    // A combining mark is no word character in Python: Thai, Hindi.
+    for t in ["ไฟล์sudo ls", "कीsudo ls", "\u{200d}sudo ls", "sudo\u{301} ls"] {
+        assert!(denied(&mac, t), "{t:?}");
+    }
+    // Dotless and dotted i match "i"; the ASCII separators are white space.
+    for t in ["fınd . -delete", "dİskutil erase x", "rm\u{1f}-rf x"] {
+        assert!(denied(&mac, t), "{t:?}");
+    }
+    assert!(denied(&windows, "del\u{1c}x"));
+    // "²" is a word character in Python.
+    assert!(!denied(&mac, "sudo² ls"));
+    // The offline risk score and the remote check's flag.
+    let click = cmd("click 5 5");
+    assert_eq!(mac.assess(&click, None, "Task: กรุณากดที่นี่delete").action, Action::Confirm);
+    assert_eq!(mac.assess(&click, None, "Task: ไฟล์delete").action, Action::Confirm);
+    assert!(mac.flagged(&click, "ไฟล์card"));
+}
+
 // ------------------------------------------------- permission modes, own files
 
 #[cfg(unix)]
