@@ -25,7 +25,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from ..commands import POINTER, Rejected, parse_line
+from ..commands import POINTER, STRING_VERBS, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
@@ -111,6 +111,14 @@ TOOLS = [
 
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 RAW_TOLERANCE_PX = 16
+FAILED = re.compile(r"denied|refused|error|skipped|busy")
+
+
+def failed(line: str, status: str) -> bool:
+    """Did `line` fail? `status` is "<line> (<outcome>)": only the outcome
+    counts, not the words of the line (type "no error found")."""
+    outcome = status[len(line):] if status.startswith(line) else re.sub(r'"(?:[^"\\]|\\.)*"', "", status)
+    return FAILED.search(outcome) is not None
 
 
 @dataclass
@@ -201,6 +209,7 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        self.user_done = False
         self.closed = False
 
     # ---------------------------------------------------------------- lifecycle
@@ -231,6 +240,12 @@ class LiveAgent:
         for t in list(self.tasks):
             if t is not me:  # a `hear` that stops the running task goes on to start the next
                 t.cancel()
+        if me not in self.tasks:
+            # The user's own Stop: what was said before it must not run after
+            # it. (A `hear` that stops keeps what was said after its sentence.)
+            drop = getattr(self.backend, "drop_pending", None)
+            if drop is not None:
+                drop()
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
@@ -250,7 +265,33 @@ class LiveAgent:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+            # A dropped socket (the backend reconnects by itself, or its event
+            # stream ends and closes Live) must not end this loop: the mic
+            # would stay deaf for the rest of the session. Try the same chunk
+            # again for a moment, so no word is lost.
+            for attempt in range(20):
+                try:
+                    await self.backend.send_audio(pcm, 24000)
+                    break
+                except Exception as exc:
+                    if attempt == 0:
+                        self._send_failed("audio", exc)
+                    await asyncio.sleep(0.1)
+
+    def _send_failed(self, what: str, exc: Exception) -> None:
+        self.metrics.errors.append(f"{what}: {type(exc).__name__}: {exc}"[:200])
+        del self.metrics.errors[:-50]
+        live_log.info("live could not send %s: %s", what, type(exc).__name__)
+
+    async def _send_frame(self, frame: Frame, note: str = "") -> bool:
+        """send_frame, except that a failure counts as "not sent": the next
+        frame tries again (see _audio)."""
+        try:
+            return await self.backend.send_frame(frame, note)
+        except Exception as exc:
+            self._send_failed("frame", exc)
+            await asyncio.sleep(0.1)
+            return False
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -283,7 +324,7 @@ class LiveAgent:
                 await asyncio.sleep(0.1)
                 continue
             last_sent = time.monotonic()
-            if await self.backend.send_frame(f):
+            if await self._send_frame(f):
                 self.metrics.frames_sent += 1
 
     async def _changes(self) -> None:
@@ -297,7 +338,7 @@ class LiveAgent:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)
                 if f is not None and prev is not None and idle > self.keepalive_s:
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+                    await self._send_frame(f)  # keeps the 120 s idle timer away
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
@@ -317,7 +358,7 @@ class LiveAgent:
             if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
                 send, note = self._crop(f, img, box)
                 self.metrics.crops_sent += 1
-            if await self.backend.send_frame(send, note):
+            if await self._send_frame(send, note):
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
@@ -333,6 +374,17 @@ class LiveAgent:
         return Frame(buf.getvalue(), x1 - x0, y1 - y0, f.t, seq=f.seq, meta=dict(f.meta, crop=[x0, y0, x1 - x0, y1 - y0])), note
 
     async def _events(self) -> None:
+        try:
+            await self._pump_events()
+        except Exception as exc:
+            # The stream broke without a "closed": nothing would be heard any
+            # more, so turn Live off instead of leaving it on and deaf.
+            self.metrics.errors.append(f"events: {type(exc).__name__}: {exc}"[:200])
+            live_log.warning("live event stream failed: %s", type(exc).__name__)
+            if self.s.live is self:
+                await self.s.live_stop(disconnected=True)
+
+    async def _pump_events(self) -> None:
         async for ev in self.backend.events():
             try:
                 await self._on_event(ev)
@@ -352,7 +404,8 @@ class LiveAgent:
             self.tasks.add(t)
             t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_in":
-            self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            self.user_text = ev.text if ev.final or self.user_done else self.user_text + ev.text
+            self.user_done = ev.final  # the next words belong to a new sentence
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
         elif ev.kind == "transcript_out":
@@ -421,7 +474,8 @@ class LiveAgent:
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
-        m = REF.search(line)
+        verb = line.split(None, 1)[0].lower() if line.split() else ""
+        m = None if verb in STRING_VERBS and verb != "point" else REF.search(line)  # type "ping @t1" is text, not a target
         if m:
             desc = m.group(1) or m.group(2)
             if desc:
@@ -470,7 +524,7 @@ class LiveAgent:
                 status = out[-1] if out else "no result"
                 done.append(status)
                 self.last_act_t = self.s.clock.now()
-                if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
+                if failed(resolved or "", status):
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
 
