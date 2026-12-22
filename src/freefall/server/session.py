@@ -1215,6 +1215,7 @@ class Session:
                 # which would end the task.
                 marks=not self.local and "voice.out" in self.capabilities,
                 redact_pii=getattr(cfg, "redact_pii", False),
+                memory_image=(cfg.provider or "").partition(":")[0] not in self.KEYLESS_DECIDERS,
             ),
         )
         b.live_hints = self.state_hint
