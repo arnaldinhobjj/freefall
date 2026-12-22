@@ -241,6 +241,8 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        self._interrupted_by = ""  # who set it: "steer", "user input", "needs_replan", ...
+        self._extra_turns = 0  # one more for each correction: they do not use up max_turns
         self.task = ""  # set by run()
         # What else the task means, for the safety gate only: the request this
         # one answers ("yes" to "use the saved address for this order?") and
@@ -278,6 +280,8 @@ class Brain:
 
     def interrupt(self, reason: str = "user input") -> None:
         """Called from the input monitor (any thread) when the user takes over."""
+        if not self._user_interrupted():  # the user's own word is not overwritten
+            self._interrupted_by = reason
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
@@ -285,6 +289,18 @@ class Brain:
         """What the safety gate reads next to each command."""
         extra = f"\nFollows up on: {self.gate_extra}" if self.gate_extra else ""
         return f"Task: {self.task}{extra}\nRecent: {'; '.join(self.confirmed[-4:])}"
+
+    def _user_interrupted(self) -> bool:
+        """The user corrected the task or took over, and the next turn has not
+        started yet. False for a re-plan the brain asked for itself."""
+        return self.interrupted.is_set() and self._interrupted_by in ("steer", "user input")
+
+    def _steered(self) -> bool:
+        """A correction no turn has seen yet: the task must not end on it."""
+        if not (self.interrupted.is_set() and self._interrupted_by == "steer") or self.killswitch.stopped:
+            return False
+        self._done_summary = None
+        return True
 
     def steer(self, text: str) -> None:
         """The user changed or added to the task while it runs ("no, the
@@ -296,6 +312,8 @@ class Brain:
         self.task = f"{self.task}\nWhile you were working the user added: {text.strip()}"
         self.feedback.append(steer.note(text))
         self._turn_acts = []  # the next batch answers the user, it is not a repeat
+        self._extra_turns += 1
+        self._interrupted_by = "steer"
         self.interrupted.set()
         self._log("steer")
 
@@ -514,11 +532,11 @@ class Brain:
                                  "without the task moving on. Try another way, or say what is blocking you.")
             self._log("repeat_blocked", raw=cmd.raw, repeats=self._repeats)
         else:
-            verdict = await self.gate.finalize(cmd, await assessment)
-            if verdict.action == "deny" and verdict.review and self.interrupted.is_set():
-                # The user changed the task during the review pause (steer):
-                # the step is dropped, and the next turn plans with their words.
-                timing.extra["recoverable"] = True
+            assessed = await assessment
+            if self.killswitch.stopped or self._user_interrupted():
+                self._skip(cmd, timing)  # before the gate asks about a step the user already changed
+                return
+            verdict = await self.gate.finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.reason:
             # Which rule fired ("types a command into a terminal", ...): no
@@ -534,6 +552,13 @@ class Brain:
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
+            return
+        if self.killswitch.stopped or self._user_interrupted():
+            # Changed or stopped while the gate decided (a risk check, an
+            # approval card, the pause before a send). Only the user's word
+            # counts here: a re-plan must not drop a step they just approved.
+            self.gate.not_run(cmd)
+            self._skip(cmd, timing)
             return
         if cmd.verb in MUTATING:
             self._actions += 1
@@ -564,6 +589,15 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} failed: {res.error}{self._dead_end(cmd, res.error)}")
         elif getattr(res, "note", None):
             self.feedback.append(f"{cmd.as_written}: {res.note}")
+        self._finish_timing(timing)
+
+    def _skip(self, cmd: Command, timing: ActionTiming) -> None:
+        """The user interrupted before `cmd` reached the executor."""
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "skip"
+        if cmd.verb == "done":
+            self._done_summary = None
+        self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
         self._finish_timing(timing)
 
     def _learning(self) -> bool:
@@ -828,7 +862,7 @@ class Brain:
             task=self.task,
             frame=frame,
             turn=turn,
-            max_turns=self.cfg.max_turns,
+            max_turns=self.cfg.max_turns + self._extra_turns,
             held=self.executor.held.describe(),
             confirmed=self.confirmed,
             feedback=self.feedback,
@@ -910,7 +944,7 @@ class Brain:
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
                 await self._dispatch(cmd, timing, frame, assessment)
-                if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
+                if cmd.verb in MUTATING and timing.extra.get("verdict") not in ("deny", "skip"):
                     self._turn_mutated = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
                     w = asyncio.create_task(self._watch_app_response(timing))
@@ -1100,14 +1134,21 @@ class Brain:
 
     async def _wait_for_user(self) -> float:
         """Coaching: wait until the screen changes (the user did the step),
-        then until it is still for a moment. Returns the seconds waited and
-        sets `_user_acted`."""
+        then until it is still for a moment, or until they ask something else.
+        Returns the seconds waited and sets `_user_acted`."""
         t0 = self.clock.now()
         self._user_acted = False
         # Watch from when the step was shown, not from the end of the stream:
         # the user may already have done it while the turn was finishing.
         since = self._shown_t if self._shown_t is not None else t0
-        frame = await self.ring.wait_change_after(since, self.cfg.coach_wait_s)
+        change = asyncio.ensure_future(self.ring.wait_change_after(since, self.cfg.coach_wait_s))
+        word = asyncio.ensure_future(self.interrupted.wait())
+        try:
+            await asyncio.wait({change, word}, return_when=asyncio.FIRST_COMPLETED)
+            frame = change.result() if change.done() and not self._user_interrupted() else None
+        finally:
+            change.cancel()
+            word.cancel()
         if frame is not None and not self.killswitch.stopped:
             self._user_acted = True
             # Let the app finish reacting (a menu opening, a page loading).
@@ -1241,7 +1282,7 @@ class Brain:
         rejected = 0  # done claims the verifier turned down
         coaching = self.cfg.guide and self.cfg.coach
         max_turns = max(self.cfg.max_turns, self.cfg.coach_max_steps) if coaching else self.cfg.max_turns
-        while turn < max_turns:
+        while turn < max_turns + self._extra_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
@@ -1286,7 +1327,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= threshold:
+                if p is not None and p >= threshold and not self._steered():
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -1317,14 +1358,18 @@ class Brain:
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self._steered():
+                continue  # the user changed the task during this turn: it does not end here
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
                 # A turn whose lines were all refused gets another turn, with
                 # the refusals as feedback.
-                if coaching and self._done_summary is None and turn < max_turns:
+                if coaching and self._done_summary is None and turn < max_turns + self._extra_turns:
                     waited = await self._wait_for_user()
                     start += waited  # waiting for the user is not the model's time
+                    if self._steered():
+                        continue  # they asked something else instead
                     if waited >= 0 and self._user_acted:
                         self.feedback.append(
                             "Coaching: the user did something; the screenshot shows the screen now. If the last "
@@ -1348,6 +1393,8 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
+                if self._steered():
+                    continue  # corrected while the result was checked
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
@@ -1356,7 +1403,7 @@ class Brain:
                     break
                 if p is not None and p < self.cfg.done_threshold:
                     rejected += 1
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns and rejected <= MAX_DONE_RETRIES:
+                    if not self.cfg.dry_run and turn < max_turns + self._extra_turns and rejected <= MAX_DONE_RETRIES:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
                             f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue. "

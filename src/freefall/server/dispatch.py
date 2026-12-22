@@ -105,6 +105,9 @@ class WireGate(SafetyGate):
         )
 
         self.held = session.held
+        # The user cancelled a step in the review pause: from then on this
+        # task asks (a card) instead of counting down.
+        self.refused = False
 
     def target_name(self) -> str:
         """The app the input goes to, as the client named it ("" if unknown)."""
@@ -165,14 +168,18 @@ class WireGate(SafetyGate):
         await s.label("Working")
         return approved is True
 
+    HOLD_S = 8.0  # a correction still being said holds the step this long at most
+
     async def pause_for_review(self, cmd, verdict):
         """Full access, a send or a delete of its own: say it, then wait a
         few seconds before it runs (Skydive's review pause). Not a question:
         it goes ahead unless the user cancels. Stop, Esc twice and moving the
-        mouse stop the task (the step never runs); "wait" or "no" heard hands
-        free cancels just this step. The line never says "stop": hands free,
-        Freefall would hear its own voice."""
+        mouse stop the task (the step never runs); "wait", "no" or a correction,
+        typed or spoken, cancels just this step and the task goes on. The line
+        never says "stop": hands free, Freefall would hear its own voice."""
         s = self.s
+        if self.refused:
+            return await self.ask(cmd, verdict)
         secs = float(getattr(s.cfg, "review_pause_s", 0) or 0)
         if secs <= 0:
             return True
@@ -183,16 +190,28 @@ class WireGate(SafetyGate):
         try:
             await s.label(f"{what} in {n} s")
             await s.emit("say", text=f"{what} in {n} second{'s' if n != 1 else ''}.")
-            try:
-                go = await asyncio.wait_for(asyncio.shield(cancel), secs)
-            except TimeoutError:
-                go = True
+            wait = secs
+            while True:
+                try:
+                    go = await asyncio.wait_for(asyncio.shield(cancel), wait)
+                    break
+                except TimeoutError:
+                    if cancel.done() or s.held_t is None:
+                        go = cancel.result() if cancel.done() else True
+                        break
+                    if s.clock.now() - s.held_t > self.HOLD_S:
+                        go = False  # the sentence never ended: when unsure, do not send
+                        break
+                    wait = 0.05
         finally:
-            s.review_cancel = None
+            s.review_cancel = s.held_t = None
             if not cancel.done():
                 cancel.cancel()
         if not go:
-            await s.emit("say", text="Okay, I won't.")
+            s.withdrawn = s.cmd_id
+            if go is False:  # None: corrected, and steer_job says so
+                self.refused = True
+                await s.emit("say", text="Okay, I won't.")
         await s.label("Working")
         return bool(go)
 
@@ -208,6 +227,8 @@ class WireGate(SafetyGate):
             reason=v.reason,
         )
         v = await self.settle(cmd, v)
+        if v.action == "deny" and s.withdrawn == s.cmd_id and not self.refused:
+            v.reason = "not run: the user changed the task first"
         # The sink may repeat a press that changed nothing (bgverify): only
         # one this verdict allowed outright.
         self.s.last_verdict = v
@@ -430,6 +451,18 @@ class SessionBrain(Brain):
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
         error = timing.extra.get("error")
+        verdict = timing.extra.get("verdict")
+        if verdict == "skip" or (verdict == "deny" and s.withdrawn == s.cmd_id):
+            # The user corrected the task or cancelled just this step: the
+            # rest of the turn was planned with it, so look again and go on.
+            await s.emit("computer.safety.finished", cmd_id=s.cmd_id, outcome="block", risk=None,
+                         reason=timing.extra.get("reason", "the user changed the task"))
+            self._done_summary = None
+            if not self.interrupted.is_set():
+                self.feedback.append(f"The user cancelled {cmd.as_written} before it ran. Do not do it another way; go "
+                                     "on with the rest of the task, or ask what they want.")
+            self.interrupt("step withdrawn")
+            return
         if timing.extra.get("recoverable") and not error:
             # The repeat breaker: refused without the gate, so close the
             # safety step the client saw start, and keep the run going.

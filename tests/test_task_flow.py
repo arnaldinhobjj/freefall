@@ -1,0 +1,329 @@
+"""How a running task reacts: a correction in the pause before a send, a step
+that fails, long tasks and loops, and yes or no while an approval card is up."""
+import asyncio
+import json
+from contextlib import asynccontextmanager
+
+import pytest
+
+from freefall.providers.fake import FakeProvider
+from freefall.safety.gate import SafetyGate, Verdict
+
+from test_brain import clicks, make
+from test_server import client, frame, send
+
+SEND = 'type "Sent to Tom"'
+
+
+class App:
+    """The Mac app, scripted: acknowledges every command, except the lines in
+    `errors` (line -> the error it answers with) and `silent` (no answer)."""
+
+    def __init__(self, ws, errors=None, silent=()):
+        self.ws, self.errors, self.silent = ws, dict(errors or {}), set(silent)
+        self.lines, self.ids, self.said, self.cards, self.codes = [], [], [], [], []
+        self.seq = 17
+
+    async def run(self):
+        while True:
+            try:
+                ev = json.loads(await asyncio.wait_for(self.ws.recv(), 0.2))
+            except TimeoutError:
+                await self.beat()
+                continue
+            kind, d = ev["type"], ev["data"]
+            if kind == "say":
+                self.said.append(d["text"])
+            elif kind == "error":
+                self.codes.append(d["code"])
+            elif kind == "confirm.request":
+                self.cards.append(d["confirm_id"])
+            elif kind == "computer.commands":
+                c = d["cmds"][0]
+                self.lines.append(c["line"])
+                self.ids.append(c["cmd_id"])
+                if c["line"] in self.silent:
+                    continue
+                error = self.errors.get(c["line"])
+                await self.beat()  # the app's heartbeat: frames keep coming
+                await send(self.ws, "computer.command.results",
+                           results=[dict(cmd_id=c["cmd_id"], at=1, ok=error is None, error=error or "")])
+
+    async def beat(self):
+        self.seq += 1
+        await self.ws.send(frame(self.seq))
+
+
+@asynccontextmanager
+async def task(monkeypatch, scripts, *, errors=None, silent=(), risk=0.0, permissions="full_access", **cfg):
+    """A background session whose planner writes `scripts`, one per turn."""
+    planner = FakeProvider(script=scripts)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def score(self, cmd, frame, context):
+        return (risk if cmd.verb == "type" else 0.0), 1.0, "test"
+
+    monkeypatch.setattr(SafetyGate, "risk", score)
+    async with client("background", permissions=permissions) as (ws, s):
+        s.cfg.provider = "openrouter:test/planner"
+        s.cfg.app_response_timeout_s = 0.05
+        s.cfg.bg_verify = False
+        for k, v in cfg.items():
+            setattr(s.cfg, k, v)
+        app = App(ws, errors, silent)
+        pump = asyncio.create_task(app.run())
+        try:
+            yield ws, s, app, planner
+        finally:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+
+
+async def wait_for(check, seconds=4.0):
+    async with asyncio.timeout(seconds):
+        while not check():
+            await asyncio.sleep(0.01)
+
+
+async def ended(s, seconds=8):
+    done, _ = await asyncio.wait({s.job}, timeout=seconds)
+    assert done, "the task is still running"
+
+
+async def typed(ws, text):
+    await send(ws, "input.text.append", text=text)
+
+
+def told(planner, call):
+    return "\n".join(str(m.content) for m in planner.calls[call]["messages"])
+
+
+def live(*scripts, **cfg):
+    return make(list(scripts), **{"dry_run": False, "app_response_timeout_s": 0.01, "early_done_threshold": None,
+                                  **cfg})
+
+
+# ------------------------------------------------- a correction in the pause
+
+
+@pytest.mark.parametrize("how, text", [
+    ("typed", "wait, change it to Tim"),
+    ("voice", "Freefall, change it to Tim"),
+    ("voice", "wait, change it to Tim"),
+    ("voice", "Freefall, no, don't send it to Tom, change it to Tim"),
+    ("voice", "Wait, don't send that, change it to Tim first"),
+    ("voice", "Hold on, that's the wrong Tom, change it to Tim"),
+    ("voice", "Actually wait, change it to Tim"),
+    ("voice", "No no no don\u2019t send the message yet, change it to Tim"),
+])
+def test_a_correction_in_the_pause_cancels_the_send(monkeypatch, how, text):
+    async def run():
+        async with task(monkeypatch, [SEND + "\n", 'type "Sent to Tim"\ndone "sent"\n'], risk=0.9,
+                        review_pause_s=0.6) as (ws, s, app, planner):
+            await s.start("message Tom that I am late")
+            await wait_for(lambda: s.review_cancel is not None)
+            if how == "typed":
+                await typed(ws, text)
+            else:
+                assert (await s.hear(text))["heard"] == "steer"
+            await ended(s)
+            assert SEND not in app.lines and 'type "Sent to Tim"' in app.lines
+            assert "change it to Tim" in told(planner, 1)
+            assert not any("stop" in line.lower() for line in app.said)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["no", "wait", "don't", "no, don't send it"])
+def test_a_typed_no_in_the_pause_cancels_the_send_and_a_retry_asks(monkeypatch, text):
+    async def run():
+        async with task(monkeypatch, [SEND + "\n", SEND + '\ndone "x"\n'], risk=0.9,
+                        review_pause_s=0.5) as (ws, s, app, planner):
+            await s.start("message Tom")
+            await wait_for(lambda: s.review_cancel is not None)
+            await typed(ws, text)
+            # The planner goes on; writing the same send again needs a yes now.
+            await wait_for(lambda: app.cards)
+            assert SEND not in app.lines and "Okay, I won't." in app.said and len(planner.calls) == 2
+            await send(ws, "confirm.reply", confirm_id=app.cards[0], approved=False)
+            await ended(s)
+            assert SEND not in app.lines
+
+    asyncio.run(run())
+
+
+def test_stop_in_the_pause_ends_the_task_and_yes_lets_it_go(monkeypatch):
+    async def run(text, voice):
+        async with task(monkeypatch, [SEND + '\ndone "x"\n'], risk=0.9, review_pause_s=0.4) as (ws, s, app, planner):
+            await s.start("message Tom")
+            await wait_for(lambda: s.review_cancel is not None)
+            await (s.hear(text) if voice else typed(ws, text))
+            await ended(s)
+            await asyncio.sleep(0.05)
+            return app.lines, 1 in s.stopped, len(planner.calls)
+
+    for voice in (False, True):
+        assert asyncio.run(run("stop", voice)) == ([], True, 1)
+    lines, _, calls = asyncio.run(run("yes", False))
+    assert SEND in lines and calls == 1
+
+
+@pytest.mark.parametrize("when", ["risk", "settle"])
+def test_a_correction_while_the_gate_decides_keeps_the_step_from_running(when):
+    brain, provider, backend, _ = live("click 10 10\n", 'done "x"\n')
+    assess = brain.gate.assess
+    finalized = []
+
+    async def slow(cmd, *a):
+        await asyncio.sleep(0.05)
+        if cmd.verb == "click" and when == "risk":
+            brain.steer("no, the other one")
+        return await assess(cmd, *a)
+
+    async def finalize(cmd, v):
+        finalized.append(cmd.verb)
+        if cmd.verb == "click" and when == "settle":
+            brain.steer("no, the other one")
+        return Verdict("allow")
+
+    brain.gate.assess, brain.gate.finalize = slow, finalize
+    result = asyncio.run(brain.run("click it"))
+    assert not clicks(backend) and result.status == "done"
+    assert ("click" in finalized) == (when == "settle")  # no card for a step the user already changed
+
+
+def test_a_step_the_user_approved_runs_even_if_the_screen_changed_meanwhile():
+    brain, _, backend, _ = live("click 10 10\n", 'done "x"\n')
+
+    async def finalize(cmd, v):
+        if cmd.verb == "click":
+            brain.interrupt("needs_replan")
+        return Verdict("allow", "deletes (confirmed by user)")
+
+    brain.gate.finalize = finalize
+    asyncio.run(brain.run("click it"))
+    assert len(clicks(backend)) == 1
+
+
+# --------------------------------------------- corrections that came late
+
+
+@pytest.mark.parametrize("last_turn", [False, True])
+def test_a_correction_while_done_is_verified_gets_another_turn(last_turn):
+    brain, provider, _, _ = live('done "x"\n', 'done "y"\n', max_turns=1 if last_turn else 3)
+    verify, steered = brain._verify_done, []
+
+    async def slow(summary):
+        if not steered:
+            steered.append(brain.steer("also cc Maria"))
+        return await verify(summary)
+
+    brain._verify_done = slow
+    result = asyncio.run(brain.run("write to Tom"))
+    assert result.summary == "y" and len(provider.calls) == 2
+
+
+def test_an_answer_while_the_question_is_still_streaming_is_heard():
+    brain, provider, _, _ = live('say "Red or blue?"\n' + "-" * 100, 'done "blue"\n', delay=0.02)
+
+    async def run():
+        job = asyncio.create_task(brain.run("find a mug"))
+        while not brain.said:
+            await asyncio.sleep(0.005)
+        brain.steer("the blue one")
+        return await job
+
+    result = asyncio.run(run())
+    assert result.status == "done" and "the blue one" in told(provider, 1)
+
+
+def test_corrections_do_not_use_up_the_turns():
+    brain, provider, _, _ = live("wait 100\n", "wait 100\n", "wait 100\n", 'done "x"\n', max_turns=2)
+
+    async def run():
+        job = asyncio.create_task(brain.run("fill the form"))
+        for i in range(3):
+            while len(provider.calls) <= i:
+                await asyncio.sleep(0.005)
+            await asyncio.sleep(0.02)
+            brain.steer(f"also {i}")
+        return await job
+
+    result = asyncio.run(run())
+    assert result.status == "done" and len(provider.calls) == 4
+
+
+def test_guide_coaching_answers_a_new_question_at_once():
+    brain, provider, _, _ = live('point 10 10 "File"\n', 'say "Format, Font"\ndone "x"\n', guide=True, coach=True,
+                                 coach_wait_s=20.0)
+
+    async def run():
+        job = asyncio.create_task(brain.run("how do I export"))
+        while not provider.calls:
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.1)
+        brain.steer("how do I change the font?")
+        return await asyncio.wait_for(job, 3)
+
+    asyncio.run(run())
+    assert len(provider.calls) == 2 and "change the font" in told(provider, 1)
+
+
+@pytest.mark.parametrize("text", ["Wait, don't send that, change the title first", "Hold on, that's the wrong Andrew",
+                                  "Actually wait, make it 45 minutes", "No no no don't send the invitation yet",
+                                  "please don\u2019t do that one, it is the wrong file"])
+@pytest.mark.parametrize("how", ["voice", "typed", "push to talk"])
+def test_any_objection_holds_the_send_and_reaches_the_planner(monkeypatch, how, text):
+    async def run():
+        async with task(monkeypatch, [SEND + "\n", 'done "x"\n'], risk=0.9, review_pause_s=0.5) as (ws, s, app, planner):
+            await s.start("message Tom")
+            await wait_for(lambda: s.review_cancel is not None)
+            if how == "typed":
+                await typed(ws, text)
+            elif how == "voice":
+                await s.hear(text)
+            else:
+                async def heard(pcm, stream=None):
+                    return text
+
+                s.transcribe = heard
+                await s.listen(b"")
+            await ended(s)
+            assert SEND not in app.lines and len(planner.calls) == 2
+            assert text[:9] in told(planner, 1)
+
+    asyncio.run(run())
+
+
+def test_freefalls_own_voice_does_not_cancel_the_send(monkeypatch):
+    async def run():
+        async with task(monkeypatch, [SEND + '\ndone "x"\n'], risk=0.9, review_pause_s=0.4) as (ws, s, app, planner):
+            await s.start("message Tom")
+            await wait_for(lambda: s.review_cancel is not None and app.said)
+            assert (await s.hear("sending in one second"))["heard"] in ("echo", "busy")
+            await s.hear("Sending in 1 second.")
+            await ended(s)
+            assert SEND in app.lines
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("finishes", [True, False])
+def test_a_correction_longer_than_the_countdown_holds_the_send_while_it_is_said(monkeypatch, finishes):
+    from freefall.server.dispatch import WireGate
+
+    monkeypatch.setattr(WireGate, "HOLD_S", 0.8)
+
+    async def run():
+        async with task(monkeypatch, [SEND + "\n", 'done "x"\n'], risk=0.9, review_pause_s=0.3) as (ws, s, app, planner):
+            await s.start("message Tom")
+            await wait_for(lambda: s.review_cancel is not None)
+            await s.hear_partial("wait don't", utt=1)
+            await asyncio.sleep(0.5)
+            assert SEND not in app.lines
+            if finishes:
+                assert (await s.hear("Wait, don't send that, change the title first"))["heard"] == "steer"
+            await ended(s)
+            assert SEND not in app.lines
+
+    asyncio.run(run())

@@ -80,6 +80,42 @@ def is_yes(text):
     return bool(words) and len(words) <= 6 and words[0] in YES_WORDS and not NO_WORDS.intersection(words)
 
 
+STOP_WORDS = {"stop", "cancel", "abort", "halt", "enough", "pare", "para", "arrête", "stopp"}
+# Words that may come with a plain stop, no or yes without changing what it means.
+SMALL_WORDS = {"it", "that", "this", "now", "please", "thanks", "thank", "you", "everything", "freefall", "free", "fall"}
+NO_EXTRA = SMALL_WORDS | {"do", "send", "delete", "buy", "pay", "go", "ahead", "yet", "ok", "okay"}
+
+
+def plain_words(text):
+    return re.findall(r"[\w']+", text.lower().replace("’", "'"))
+
+
+def is_stop(text):
+    """The whole text is a stop: "stop", "cancel it", "stop now". Not "don't
+    stop", "stop the music" or "cancel my meeting"."""
+    words = set(plain_words(text))
+    return bool(words & STOP_WORDS) and words <= STOP_WORDS | SMALL_WORDS | {"the", "task"}
+
+
+def objects(text):
+    """Any word against going on, wherever it stands: "wait", "hold on",
+    "please don't send that yet". While a step waits to run, one is enough to
+    hold it: a wrong hold costs a moment, a wrong send cannot be undone."""
+    return bool(NO_WORDS.intersection(plain_words(text)) or HOLD_ON.search(text))
+
+
+def is_no(text):
+    """A plain no with nothing else in it: "no", "wait", "no, don't send it".
+    "No, the second one" is a correction, not this."""
+    words = set(plain_words(HOLD_ON.sub("wait", text)))
+    return bool(words & NO_WORDS) and words <= NO_WORDS | NO_EXTRA
+
+
+def is_plain_yes(text):
+    """`is_yes` with nothing else in it: not "go back" or "do the other one"."""
+    return is_yes(text) and set(plain_words(text)) <= YES_WORDS | SMALL_WORDS | {"ahead", "send"}
+
+
 def _loopback(ws):
     """True when the client is on this machine (a loopback peer or a pipe)."""
     import ipaddress
@@ -220,8 +256,12 @@ class Session:
         self.takeover: tuple[float | None, float] = (None, 0.0)
         self.takeover_told = None
         self.job_brain = None
-        # Set during a review pause (WireGate.pause_for_review): False cancels the step.
+        # Set during a review pause (WireGate.pause_for_review): False cancels
+        # the step, None drops it for a correction, True lets it go now.
         self.review_cancel = None
+        self.held_t: float | None = None  # when a sentence that may cancel it began (hear_partial)
+        self.cmd_id: str | None = None  # the command being judged or run
+        self.withdrawn = ""  # cmd id of a step the user cancelled or corrected before it ran
         self.finals_heard = 0  # final transcripts heard hands free (hear_partial checks it)
         self.same_machine = ws is None or _loopback(ws)
         # Full access: paths the AI created (SafetyGate), kept across
@@ -621,6 +661,12 @@ class Session:
         read-back waits."""
         text = (text or "").strip()
         finals = self.finals_heard
+        cancel = self.review_cancel
+        if cancel is not None and not cancel.done() and (objects(text) or steer.is_steer(strip_wake(text))) \
+                and not self.echo_of_said(text):
+            # "Wait, don't send that, change the..." takes longer to say than
+            # the countdown: hold the step until the sentence is complete.
+            self.held_t = self.clock.now()
         from ..live.addressee import WAKE
 
         # Speech-to-text can drop the name from one partial and keep it in
@@ -688,7 +734,7 @@ class Session:
             return False
         self.early_brain = None
         if self.job and not self.job.done():
-            early.add_utterance(final)
+            self.finish_utterance(early, final)
             live_log.info("live heard a sentence: addressed=yes why=finishes-early-start")
         else:
             rest, aligned = added_words(self.early_text, final)
@@ -702,6 +748,22 @@ class Session:
             elif rest and not self.guard_tripped():
                 live_log.info("live heard a sentence: addressed=yes why=adds-to-early-start")
                 asyncio.get_running_loop().create_task(self.start(rest, ask=True))
+        return True
+
+    def finish_utterance(self, early, text):
+        """Hand the whole sentence to the task its first words started. A send
+        already counting down was planned without the rest: drop it."""
+        if plain_words(text) != plain_words(self.early_text):
+            self.withdraw()
+        early.add_utterance(text)
+
+    def withdraw(self):
+        """The task changed while a step waits in the review pause: that step
+        must not run. True when there was one."""
+        cancel = self.review_cancel
+        if cancel is None or cancel.done():
+            return False
+        cancel.set_result(None)
         return True
 
     def early_start_allowed(self):
@@ -777,7 +839,7 @@ class Session:
                 # Already started on the partial: hand the running task the
                 # whole request. A task that already ended is not run again.
                 if text.strip() and self.job and not self.job.done():
-                    early.add_utterance(text)
+                    self.finish_utterance(early, text)
                     return
                 # It already finished: run only what the user said after the
                 # partial ("open Mail" ... "and search for the invoice").
@@ -1187,17 +1249,31 @@ class Session:
         True when the running task took it."""
         b = getattr(self, "job_brain", None)
         request = (strip_wake(text) or text).strip()
-        if b is None or not (self.job and not self.job.done()) or self.readback is not None or not request:
+        if not (self.job and not self.job.done()) or self.readback is not None or not request:
             return False
-        if b is self.early_brain or not hasattr(b, "steer"):
-            return False  # still waiting for the end of its own sentence
-        words = set(addressee_words(request))
-        if always and len(words) <= 3 and self.STOP_WORDS & words:
+        if always and is_stop(request):
             await self.stop()  # typed "stop": the same as saying it
             return True
+        cancel = self.review_cancel
+        counting = cancel is not None and not cancel.done()
+        steers = hasattr(b, "steer") and (counting or b is not self.early_brain)
+        if cancel is not None and counting:  # "Sending in 3 seconds"
+            if is_plain_yes(request):
+                cancel.set_result(True)
+                return True
+            if is_no(request) or (always and not steers):
+                cancel.set_result(False)
+                return True
+        if b is None or not steers:
+            return False  # no planner, or it still waits for the end of its own sentence
         if not (always or steer.is_steer(request)):
             return False
+        withdrew = self.withdraw()
         b.steer(request)
+        if withdrew:
+            await self.emit("say", text="Okay, I'll change that.")
+        if self.mode == "guide" and getattr(self.cfg, "notes_stay", True):
+            await self.emit("ink.draw", shape="clear", params={})  # the marks answer the last question
         live_log.info("task %s: steered by the user", self.current)
         if self.telemetry:
             self.telemetry.event("task_steer", task_id=self.current)
@@ -1526,7 +1602,7 @@ class Session:
 
     # ------------------------------------------------ local Live (hands free)
     ECHO_S = 20.0  # Freefall's own voice, heard back by the mic, for this long
-    STOP_WORDS = {"stop", "cancel", "abort", "halt", "enough", "pare", "para", "arrête", "stopp"}
+    STOP_WORDS = STOP_WORDS
 
     def echo_of_said(self, text):
         """True when `text` is mostly words Freefall itself said lately (its
@@ -1633,13 +1709,15 @@ class Session:
         text = text.strip()
         # A final transcript arrived: a partial still being judged is stale.
         self.finals_heard += 1
+        self.held_t = None
         if not text or self.guard_tripped():
             live_log.info("live heard a sentence: addressed=no why=%s", "guard" if text else "empty")
             return {"ok": True, "heard": "nothing"}
         if self.live is not None and self.finish_early(text):
             return {"ok": True, "heard": "request", "early": True}
-        words = set(addressee_words(text))
+        words = set(addressee_words(text.replace("’", "'")))
         short = len(words) <= 4
+        busy = bool(self.job and not self.job.done())
         # Before the echo check: "yes, go ahead" shares words with "Should I
         # go ahead?" and must not be taken for Freefall's own voice.
         if self.readback is not None and (is_yes(text) or (short and NO_WORDS & words)):
@@ -1647,13 +1725,18 @@ class Session:
             live_log.info("live heard a sentence: addressed=yes why=readback-answer")
             return {"ok": True, "heard": "answer"}
         cancel = self.review_cancel
-        if cancel is not None and not cancel.done() and short and (NO_WORDS & words or HOLD_ON.search(text)):
-            # "wait", "hold on", "no", "don't": the step about to send or delete is
-            # dropped and the task goes on (the planner hears it was refused).
-            cancel.set_result(False)
-            live_log.info("live heard a sentence: addressed=yes why=review-cancel")
-            return {"ok": True, "heard": "cancel"}
-        busy = bool(self.job and not self.job.done())
+        said = strip_wake(text)
+        if cancel is not None and not cancel.done() and not (busy and short and self.STOP_WORDS & words) and (
+                (short and objects(text)) or ((objects(text) or steer.is_steer(said)) and not self.echo_of_said(text))):
+            # "wait", "hold on", "no", "don't": the step about to send or
+            # delete is dropped and the task goes on. "Wait, change it to Tim"
+            # (no name needed: Freefall just spoke) also reaches the planner.
+            await self.steer_job(said, always=True)
+            if not cancel.done():
+                cancel.set_result(False)
+            steered = cancel.result() is None
+            live_log.info("live heard a sentence: addressed=yes why=%s", "review-steer" if steered else "review-cancel")
+            return {"ok": True, "heard": "steer" if steered else "cancel"}
         # Before the echo check: a one-word "Stop." is all echo of any line
         # of Freefall's that said "stop".
         if busy and short and self.STOP_WORDS & words:
@@ -1706,7 +1789,7 @@ class Session:
             # the request (the reply window). A running task keeps going.
             await self.emit("say", text="Yes?")
             return {"ok": True, "heard": "name"}
-        if await self.steer_heard(request):
+        if await self.steer_job(request):
             return {"ok": True, "heard": "steer"}
         if self.job and not self.job.done():
             await self.stop(False)  # the user moved on: the new request wins
@@ -1726,17 +1809,6 @@ class Session:
             return {"ok": False, "error": str(exc)[:200]}
         return {"ok": True, "heard": "request", "task_id": t.get("task_id") if isinstance(t, dict) else None}
 
-    async def steer_heard(self, request):
-        """steer_job for a sentence heard hands free. A send or a delete still
-        in its review pause belongs to the plan the user is changing: it is
-        dropped, or it would go out while the planner reads the correction."""
-        if not await self.steer_job(request):
-            return False
-        cancel = self.review_cancel
-        if cancel is not None and not cancel.done():
-            cancel.set_result(False)
-        return True
-
     async def hear_correction(self, text, recent):
         """Hands free, a sentence without the name while a task runs. Only one
         that reads as a change to a planned task ("no, the second one") is
@@ -1755,7 +1827,7 @@ class Session:
                 self.telemetry.event("live_heard", addressed=verdict.addressed, why=verdict.why, ms=round(verdict.ms, 1))
         # The task may have ended, or another begun, while the judge thought.
         meant = verdict.addressed and verdict.why == "model" and self.job is job and self.job_brain is b
-        if not (meant and await self.steer_heard(text)):
+        if not (meant and await self.steer_job(text)):
             live_log.info("live heard a sentence: addressed=no why=busy judge=%s", verdict.why)
             return {"ok": True, "heard": "busy"}
         live_log.info("live heard a sentence: addressed=yes why=correction judge_ms=%.0f", verdict.ms)
