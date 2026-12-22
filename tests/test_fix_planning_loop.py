@@ -68,3 +68,10 @@ def test_an_app_whose_name_only_contains_the_other_is_not_already_in_front():
                               ("Chrome", "Google Chrome", True), ("Code", "Visual Studio Code", True)]:
         brain.frontmost_app = lambda front=front: front
         assert brain._already_in_front(name) is skip, (name, front)
+
+
+def test_a_version_number_after_the_name_is_the_same_app():
+    brain, *_ = make("")
+    for name, front, skip in [("iTerm", "iTerm2", True), ("Code", "Xcode", False), ("Word", "Wordle", False)]:
+        brain.frontmost_app = lambda front=front: front
+        assert brain._already_in_front(name) is skip, (name, front)

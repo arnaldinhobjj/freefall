@@ -39,10 +39,11 @@ ADD = re.compile(
 ALWAYS = re.compile(r"^(?:please\s+)?((?:always|never)\s+(?!mind\b).{3,})$", re.I | re.S)
 # What may follow "your instructions". Anything else is about other rules or a
 # file ("the rules of chess", "delete the rules file"): a task.
-TAIL = r"(?:[\s,]+(?:please|now|right now|again|for me|so far|today|you have|you follow))*[\s?]*$"
+TAIL = (r"(?:[\s,]+(?:please|now|right now|again|for me|so far|today|you have|you follow|"
+        r"thanks|thank you|okay|ok))*[\s?]*$")
 SHOW = re.compile(
     r"^(?:what(?:'s| is| are)|show(?: me)?|list|tell me|read(?: me)?)\s+(?:all\s+)?(?:of\s+)?(?:your|my|the)\s+"
-    r"(?:custom\s+)?(?:instructions?|rules)" + TAIL,
+    r"(?:custom\s+)?(?:instructions?|rules)(?:\s+list)?" + TAIL,
     re.I,
 )
 CLEAR = re.compile(
@@ -52,7 +53,7 @@ CLEAR = re.compile(
 )
 # "delete that email" is a task: only "forget" may leave out "the rule".
 REMOVE = re.compile(
-    r"^(?:forget(?:\s+(?:the\s+)?(?:rule|instruction))?|(?:remove|delete|drop)\s+(?:the\s+)?(?:rule|instruction))"
+    r"^(?:forget(?:\s+(?:(?:the|that|my|your)\s+)?(?:rule|instruction))?|(?:remove|delete|drop)\s+(?:(?:the|that|my|your)\s+)?(?:rule|instruction))"
     r"\s+(?:that|about)\s+(.{3,})$",
     re.I | re.S,
 )

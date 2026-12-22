@@ -90,3 +90,16 @@ def test_a_file_saved_in_another_encoding_keeps_its_instructions(tmp_path):
 def test_a_byte_order_mark_does_not_make_the_heading_an_instruction(tmp_path):
     (tmp_path / I.FILE).write_text("# How you want it\n- Dark mode\n", encoding="utf-8-sig")
     assert I.load(Config(data_dir=str(tmp_path))) == ["Dark mode"]
+
+
+@pytest.mark.parametrize("said, kind", [
+    ("Clear my rules, thanks", "clear"), ("Clear all your instructions, thank you.", "clear"),
+    ("Forget all your instructions okay", "clear"), ("Forget your rules, ok?", "clear"),
+    ("Show my instructions list", "show"), ("Remove that rule about slack", "remove"),
+    ("delete my rule about slack", "remove"), ("Forget that rule about slack", "remove"),
+])
+def test_polite_endings_and_that_rule_are_understood(said, kind):
+    change = I.parse(said)
+    assert change is not None and change.kind == kind
+    if kind == "remove":
+        assert I.apply(["Never open Slack before noon"], change)[0] == []
