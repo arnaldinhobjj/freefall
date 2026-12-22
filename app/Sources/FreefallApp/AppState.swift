@@ -259,6 +259,8 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// "Use my Claude plan": is the user's Claude Code there and signed in.
+    @Published var claudeSignIn: ClaudePlan.SignIn = .unchecked
     /// The first-run dry run: nil = not run, else what happened.
     @Published var demo: DemoState = .idle
 
