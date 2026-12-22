@@ -184,3 +184,13 @@ def test_a_group_that_deletes_does_not_run_ten_times(group, stops, per_turn):
         assert result.status == "runaway" and brain._actions < 12
     elif per_turn == 9:
         assert result.status == "done"
+
+
+@pytest.mark.parametrize("turn, summary", [
+    ('done "Drafted. Your name is still missing."\n', "Drafted. Your name is still missing."), ("click 9 9\n", "verified complete")])
+def test_an_early_done_keeps_the_planners_closing_words(turn, summary):
+    """send-04 said only "Done.": the check passed before the planner's line."""
+    brain, provider, backend, _ = live("click 5 5\n", turn, max_turns=9, early_done_threshold=0.8)
+    result = asyncio.run(brain.run("draft the email"))
+    assert result.status == "done" and result.summary.startswith(summary)
+    assert [t.command for t in result.timings] == ["click 5 5"]

@@ -93,6 +93,7 @@ class BrainConfig:
     # whole task while the next planner turn starts; at or above this the task
     # ends verified and that turn's commands never run. None disables it.
     early_done_threshold: float | None = 0.8
+    closing_wait_s: float = 2.5  # after that check passes, how long to wait for the planner's own closing words
     replan_check: bool | None = None  # default: on in live mode only
     replan_min_area: float = 0.02  # changes smaller than this share of the frame never trigger needs_replan
     show_events: bool = True
@@ -338,6 +339,7 @@ class Brain:
         self._step_failed = False  # any line failed this turn, acting or not
         self._failed_turns = 0  # turns in a row with a failed line
         self._last_key, self._key_repeats = "", 0  # the same key press in a row, this turn
+        self._closing: asyncio.Future | None = None  # the text of `done` when an overlapped turn begins with it
         self._refused_in_a_row = 0  # repeats refused one after another, this turn
         self._acts: list[str] = []  # every acting line this task, elements by name and place (see cycled)
         self._line_failures: dict[tuple[str, str], int] = {}  # (line, error) -> times this task
@@ -1174,6 +1176,8 @@ class Brain:
                 queue.put_nowait((p, t, assessment))
                 if p.verb == "done":
                     done_queued = True
+                if p.verb not in ("say", "note", "task") and self._closing is not None and not self._closing.done():
+                    self._closing.set_result(p.args["text"] if p.verb == "done" else None)
 
         try:
             async for chunk in stream:
@@ -1625,6 +1629,8 @@ class Brain:
             self._last_turn = [] if previous_failed else previous_acts
             self._last_key, self._key_repeats = "", 0
             self._refused_in_a_row = 0
+            closing: asyncio.Future = asyncio.get_running_loop().create_future()
+            self._closing = closing if early is not None else None
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None and hold is not None and threshold is not None:
                 try:
@@ -1633,13 +1639,21 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
+                words = None
+                if p is not None and p >= threshold and not self._steered() and self.cfg.closing_wait_s > 0:
+                    # The planner is already writing: when its first step is
+                    # `done "..."`, those words tell the user what was done
+                    # and what is left for them. Its other steps never run.
+                    await asyncio.wait({closing, turn_task}, timeout=self.cfg.closing_wait_s,
+                                       return_when=asyncio.FIRST_COMPLETED)
+                    words = closing.result() if closing.done() else None
                 if p is not None and p >= threshold and not self._steered():
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
                     self._log("early_done", turn=turn, p=p)
                     result.status, result.verified_p = "done", p
-                    result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
+                    result.summary = words or f"verified complete by step_done (p={p:.2f}) without another planner turn"
                     turn -= 1  # that planner turn was abandoned before it acted
                     break
                 hold.set()
