@@ -1169,14 +1169,16 @@ class Session:
         True when the running task took it."""
         b = getattr(self, "job_brain", None)
         request = (strip_wake(text) or text).strip()
-        if b is None or not (self.job and not self.job.done()) or self.readback is not None or not request:
+        if not (self.job and not self.job.done()) or self.readback is not None or not request:
             return False
-        if b is self.early_brain or not hasattr(b, "steer"):
+        if b is not None and (b is self.early_brain or not hasattr(b, "steer")):
             return False  # still waiting for the end of its own sentence
         words = set(addressee_words(request))
         if always and len(words) <= 3 and self.STOP_WORDS & words:
             await self.stop()  # typed "stop": the same as saying it
             return True
+        if b is None:
+            return False  # an instant command or MCP act: no planner to steer
         if not (always or steer.is_steer(request)):
             return False
         b.steer(request)
@@ -1311,6 +1313,7 @@ class Session:
         self.current = t.id
         live_log.info("task %s started: overlay style", t.id)
         self.job = asyncio.create_task(self.run_restyle(t, change))
+        self.job_brain = None
         return self.describe(t)
 
     async def run_restyle(self, t, change):
@@ -1366,6 +1369,7 @@ class Session:
         self.current = t.id
         live_log.info("task %s started: instant %s, mode=%s", t.id, intent.kind, self.mode)
         self.job = asyncio.create_task(self.run_instant(t, intent, decider, ask=ask))
+        self.job_brain = None  # no planner to steer or to pause: an earlier task's must not stand in
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -1841,6 +1845,7 @@ class Session:
                     return await self.brain().raw(args["lines"])
 
                 self.job = asyncio.create_task(act())
+                self.job_brain = None
                 try:
                     return await self.job
                 except asyncio.CancelledError:
