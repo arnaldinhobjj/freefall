@@ -73,6 +73,16 @@ class Decision(BaseModel):
     levels: int | None = Field(None, ge=2, le=10)
 
 
+class _AnyElement:
+    """Stands in for the app's element table, which only the brain has, so
+    `press #4` is read as the acting line it is instead of as unparsable."""
+
+    table = None
+
+    def get(self, n):
+        return dict(x=0, y=0, w=1, h=1)
+
+
 class Bridge:
     def __init__(self):
         self.local = None
@@ -198,7 +208,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, profile: str 
         """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
         if guide_only:
             for line in lines:
-                cmd = parse_line(line)
+                cmd = parse_line(line, elements=_AnyElement())
                 if isinstance(cmd, Command) and cmd.verb not in GUIDE_VERBS:
                     raise ValueError(f'this MCP server runs with profile "guide": {cmd.verb} acts, only showing '
                                      "lines are allowed (point, circle, arrow, highlight, callout, clear, say)")
