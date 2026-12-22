@@ -30,23 +30,23 @@ public final class BuddyModel: ObservableObject {
         public var text: String
         public var style: Style
         public var start: Double
+        /// How long the type-on takes.
+        var typeTime: Double { min(0.9, 0.022 * Double(text.count)) }
         /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
         public func visible(at time: Double) -> Int {
-            guard style == .say else { return text.count }
+            guard style == .say, time < start + typeTime else { return text.count }
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
             return min(text.count, max(0, Int((time - start) / per)))
         }
         public func expired(at time: Double) -> Bool {
             guard style == .say else { return false }
-            let typed = min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
-            return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
+            return time > start + typeTime + 3 + 0.04 * words + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
             guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
-            let fadeStart = start + typed + 3 + 0.04 * words
+            let fadeStart = start + typeTime + 3 + 0.04 * words
             return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
         }
     }
@@ -190,7 +190,13 @@ public final class BuddyModel: ObservableObject {
 
     public func showError(_ text: String) { set(state: .error, text: String(text.prefix(40))) }
 
-    public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
+    /// `typed` false: show all of it at once. Live's words arrive as a growing
+    /// text, and typing it on again at every update would never show the end.
+    public func say(_ text: String, typed: Bool = true) {
+        var b = Bubble(text: text, style: .say, start: Self.now)
+        if !typed { b.start -= b.typeTime }
+        bubble = b
+    }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {

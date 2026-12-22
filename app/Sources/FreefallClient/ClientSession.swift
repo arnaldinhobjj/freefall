@@ -38,7 +38,8 @@ public struct SessionConfig {
     /// Applies in Drive and Dry-run; Background keeps Standard.
     public var pointerTolerance: PointerTolerance = .standard
     public var takeoverTolerance: PointerTolerance { pointerTolerance.effective(for: mode) }
-    /// Live mode: play the agent's voice (brain -> client PCM). Off for freefall-client.
+    /// Live mode: play the agent's voice (brain -> client PCM). Off in the app:
+    /// Freefall never speaks while Live listens. Only `freefall-client --speak` turns it on.
     public var speakLive = false
     /// Spoken `say` lines (Settings > Voice). nil = silent (freefall-client default).
     public var speech: SpeechSettings?
@@ -549,7 +550,7 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text, typed: false) }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
@@ -651,7 +652,8 @@ public final class ClientSession {
     /// A `say` line: the bubble always; the voice only without Live. While
     /// Live listens, the microphone would hear Freefall's own voice and take
     /// it for a new request (the same action ran several times), so it shows
-    /// what it would say and stays quiet. A cloud Live model has its own voice.
+    /// what it would say and stays quiet. A cloud Live model's words arrive as
+    /// a transcript and show the same way.
     func say(_ text: String) {
         overlay?.model.say(text)
         if live == nil, !stopped { speaker?.speak(text) }
