@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
 </p>
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+<p align="center"><b>An open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
 
 <p align="center">
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
@@ -177,11 +177,6 @@ Live mode is a preview. Results with real models are still being measured, and t
 ## The macOS app
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-app-popover-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/freefall-app-popover-light.png">
-    <img src="assets/freefall-app-popover-light.png" alt="The Freefall menu-bar popover (older design): a field to ask Freefall to do something with a Control-Space hint, the Dry-run, Background and Drive mode switch, and a running task, Search for Jev, with its finished steps, a Press Search step waiting 3 seconds, and a Stop button." width="360">
-  </picture>
   <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
@@ -412,10 +407,6 @@ Every model gets the same planner prompt and the same drawn windows (toolbar, si
 
 ## Freefall compared
 
-<p align="center">
-  <img src="assets/freefall-feature-compare.png" alt="Freefall compared with the two products in the table below on open source, models, platforms and price. Freefall: MIT, any model, macOS, free apart from your model usage.">
-</p>
-
 | | Freefall | OpenAI Skydive | HeyClicky |
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
@@ -515,7 +506,7 @@ What is checked, what is blocked and the known limits: [SAFETY.md](SAFETY.md). W
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing. To report a bug, attach the zip from `freefall diagnostics` (doctor report, versions, settings and latency stats; never key values, screenshots or run contents).
 
-**How do I remove it?** `scripts/uninstall.sh` quits the app and removes it, its support files, caches, preferences, Keychain items, privacy permissions and CLI links, after one question (`--dry-run` lists them first, `--keep-data` keeps `~/.freefall`). `freefall purge` deletes only the run logs.
+**How do I remove it?** `scripts/uninstall.sh` quits Freefall and removes the app from your Applications folder, its support files, caches, preferences, Keychain items, privacy permissions and CLI links, after one question (`--dry-run` lists them first, `--keep-data` keeps `~/.freefall`). If you built it with `make app`, delete `app/build/Freefall.app` too. `freefall purge` deletes only the run logs.
 
 **Windows or Linux?** Early. The app is macOS 14 or later. Command-line clients for Windows and Linux, written in Rust, are in [`clients/`](clients/README.md): they use the same brain and safety checks, and their tests run on Windows and Linux in CI, but they have no app or installer yet.
 
@@ -536,6 +527,6 @@ make test                     # Python tests, then Swift tests (CI runs the same
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Based on the original [Freefall](https://github.com/walidboulanouar/freefall) by walidboulanouar.
 
 The optional pointer lane talks to [Dexter-1 0.8B](https://huggingface.co/SteelmanLabs/Dexter-1-0.8B) by Steelman Labs, whose model and [server code](https://github.com/Steelman-Labs/dexter) are licensed under Apache 2.0. Neither is bundled; you run the server yourself.
