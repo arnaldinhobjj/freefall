@@ -236,6 +236,10 @@ class OpenAIRealtimeBackend:
                 await self._response_done(resp.get("status"))
                 if resp.get("status") == "cancelled":
                     yield LiveEvent("interrupted")
+                elif resp.get("status") in ("failed", "incomplete"):
+                    d = resp.get("status_details") or {}
+                    why = (d.get("error") or {}).get("code") or d.get("reason") or d.get("type") or "unknown"
+                    yield LiveEvent("error", text=f"response {resp['status']}: {why}")
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
                 yield LiveEvent("turn_complete")

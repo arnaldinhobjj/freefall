@@ -184,3 +184,17 @@ def test_openai_a_barge_in_drops_the_waiting_request():
         return ws.creates()
 
     assert asyncio.run(go()) == 0
+
+
+@pytest.mark.parametrize(("response", "text"), [
+    ({"status": "failed", "status_details": {"type": "failed", "error": {"code": "rate_limit_exceeded"}}}, "rate_limit_exceeded"),
+    ({"status": "incomplete", "status_details": {"reason": "content_filter"}}, "content_filter"),
+])
+def test_openai_failed_response_is_reported(response, text):
+    async def go():
+        _, seen, feed, task = await attach(OpenAIRealtimeBackend(api_key="k"))
+        await feed({"type": "response.done", "response": response})
+        task.cancel()
+        return [(e.kind, e.text) for e in seen]
+
+    assert asyncio.run(go()) == [("error", f"response {response['status']}: {text}"), ("turn_complete", "")]
