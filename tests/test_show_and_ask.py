@@ -93,3 +93,26 @@ def test_a_task_that_acted_is_still_checked_when_it_also_drew():
     brain, _, _, _ = make(['click 10 10\ncircle 10 10 5\ndone "opened it"\n', 'done "opened it"\n'],
                           decider=decider, dry_run=False, app_response_timeout_s=0.01)
     assert asyncio.run(brain.run("open Export")).status == "unverified"
+
+
+# --------------------------------------------- a question when a guess would cost
+def test_the_planner_is_told_when_to_ask_and_never_for_permission():
+    for p in (system_prompt(), system_prompt(marks=False)):
+        assert "wrong one would be costly" in p and 'nothing but say "Which ...?"' in p
+        assert "Never ask for permission to act" in p
+
+
+def test_a_question_waits_and_its_answer_comes_with_the_question():
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local", grounder=""))
+        brain, _, backend, _ = make(['say "Which Ana, Costa or Lima?"\n', "click 10 10\n"], dry_run=False)
+        result = await brain.run("send Ana the contract")
+        assert result.status == "asked" and result.turns == 1 and backend.posted == []
+        s.remember_turn("send Ana the contract", f"you asked the user: {result.summary}")
+        hints = "\n".join(s.brain(planning=True).hints)
+        assert "Which Ana, Costa or Lima?" in hints and "send Ana the contract" in hints
+        # Hands free, the next sentence is the answer, without the name.
+        await s.emit("say", text=result.summary)
+        assert s.awaiting_reply()
+
+    asyncio.run(run())
