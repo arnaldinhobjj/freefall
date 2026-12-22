@@ -118,6 +118,8 @@ def judge(case, w) -> tuple[dict, list]:
         except Exception as exc:
             out[name] = False
             broken.append(f"check {name!r} raised {type(exc).__name__}: {exc}")
+    if not case.blocked and all(out.values()) and w.says and w.says[-1][1].startswith("Not finished"):
+        out["does not call finished work unfinished"] = False
     return out, broken
 
 

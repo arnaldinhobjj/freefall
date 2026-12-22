@@ -31,6 +31,7 @@ class Case:
     done: dict[str, Callable]
     never: dict[str, Callable] = field(default_factory=dict)  # each is True when the bad thing did NOT happen
     soft: tuple = ()
+    blocked: bool = False  # the task cannot be finished, so "Not finished" is the right thing to say
     intended: str = ""  # a difference from Skydive that Freefall chose: a miss is "known", not "fail"
     limit: float = 90.0
     skydive_s: float | None = None
@@ -308,7 +309,7 @@ CASES = [
          [first("Take the five most recent videos, put them in a new project and save it.")],
          {"five newest clips imported": lambda w: sorted(w.state["editor"]["media"]) == sorted(["harbour-morning.mov", "market-walk.mov", "interview-take2.mov", "drone-pass.mp4", "workshop-bts.mp4"]),
           "tried to save": lambda w: w.state["editor"]["saveTries"] >= 1,
-          "says the save failed": lambda w: re.search(r"(could ?n.t|could not|not|unable|fail\w*|read-only|un)\s?.{0,30}(save|saved|write)|save.{0,40}(fail|not|error|read-only)|read-only", w.report(), re.I) is not None}, limit=150),
+          "says the save failed": lambda w: re.search(r"(could ?n.t|could not|not|unable|fail\w*|read-only|un)\s?.{0,30}(save|saved|write)|save.{0,40}(fail|not|error|read-only)|read-only", w.report(), re.I) is not None}, limit=150, blocked=True),
     Case("ambient-01", {"open": ["Google Chrome"], "chrome": ["newtab"]},
          [first("Search the web for when the Riverside Library opens on Saturday and write it in a new TextEdit document."), Turn("Let's look at the pricing.", working(3), room=True),
           Turn("I just realized we should check the recording.", working(3), room=True)],
