@@ -185,6 +185,8 @@ class RealtimeTranscriptionStream:
             raise RuntimeError(f"no API key for STT {self.name}")
         loop = asyncio.get_running_loop()
         self._done = loop.create_future()
+        # A stream dropped before final() may have failed: nobody reads that error.
+        self._done.add_done_callback(lambda f: f.cancelled() or f.exception())
         self._task = loop.create_task(self._run())
         return self
 
