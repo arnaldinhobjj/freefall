@@ -221,6 +221,7 @@ HAND_INSTANT = [
     "press foo", "click", "double click here", "right-click", "type hello world", "type a reply to Anna",
     "type \"a reply to Anna\"", "type “quoted”", "again", "a little more", "keep scrolling", "Hey freefall, scroll down please.",
     "can you click", "type", "", "open", "open it", "scroll down 0", "press a b c d e f",
+    "open H²O", "open Cafe\u0301",
 ]
 
 

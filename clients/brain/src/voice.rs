@@ -5,7 +5,6 @@
 //! Not ported yet: the streamed (Realtime WebSocket) transcriber and live
 //! voice agents.
 
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -13,6 +12,7 @@ use fancy_regex::Regex;
 use serde_json::{Value, json};
 
 use crate::providers::{Http, ProviderConfig, ProviderError, b64, safe_error_text, split_spec};
+use crate::redact::redact;
 
 /// Loudness of 16-bit little-endian PCM in dBFS (-120 for silence).
 pub fn rms_dbfs(pcm: &[u8]) -> f64 {
@@ -209,6 +209,12 @@ pub fn transcription_form(model: &str, wav: &[u8], boundary: &str) -> Vec<u8> {
     out
 }
 
+/// A reply that is not a JSON object is an error, never "no speech".
+fn stt_object(bytes: &[u8]) -> Result<Value, ProviderError> {
+    let v: Value = serde_json::from_slice(bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
+    if v.is_object() { Ok(v) } else { Err(ProviderError::new("STT bad JSON: not an object")) }
+}
+
 /// A speech-to-text backend.
 pub trait Stt {
     fn name(&self) -> &str;
@@ -282,10 +288,15 @@ impl Stt for OpenAiStt {
         let (status, bytes) = resp;
         if status >= 400 {
             let text = String::from_utf8_lossy(&bytes);
+            // Scrub before cutting, so a key is never left half-visible at the limit.
+            let text = redact(&text, &[]);
             return Err(ProviderError::new(format!("STT HTTP {status}: {}", crate::py::take(&text, 200))));
         }
-        let v: Value = serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
-        Ok(crate::py::strip(v.get("text").and_then(Value::as_str).unwrap_or("")).to_string())
+        match stt_object(&bytes)?.get("text") {
+            None | Some(Value::Null) => Ok(String::new()),
+            Some(Value::String(t)) => Ok(crate::py::strip(t).to_string()),
+            Some(_) => Err(ProviderError::new("STT bad JSON: \"text\" is not a string")),
+        }
     }
 }
 
@@ -322,7 +333,7 @@ impl Stt for GeminiStt {
         if status >= 400 {
             return Err(ProviderError::new(format!("STT HTTP {status}: {}", safe_error_text(&bytes, 200))));
         }
-        let v: Value = serde_json::from_slice(&bytes).map_err(|e| ProviderError::new(format!("STT bad JSON: {e}")))?;
+        let v = stt_object(&bytes)?;
         Ok(gemini_stt_text(&v))
     }
 }
@@ -393,12 +404,19 @@ pub const NO_WORDS: &[&str] = &[
     "nicht", "warte",
 ];
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w'’]+").unwrap());
+/// Words as Python's `\w` splits them: no combining marks or joiners.
+static PY_WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_'’]+").unwrap());
 
 /// A short answer that starts with yes (or the like) and holds no "no",
 /// "don't", "cancel", "wait"...: "Yes, go ahead" approves, "yeah no" not.
+///
+/// Both ways of splitting words must agree on yes: `\w` alone takes an
+/// invisible joiner or variation selector into the word, so "yes, no\u{fe0f}"
+/// would hold no "no" and approve.
 pub fn is_yes(text: &str) -> bool {
     let low = text.to_lowercase().replace('’', "'");
-    let words: Vec<String> = WORDS.find_iter(&low).filter_map(Result::ok).map(|m| m.as_str().to_string()).collect();
-    let set: BTreeSet<&str> = words.iter().map(String::as_str).collect();
-    !words.is_empty() && words.len() <= 6 && YES_WORDS.contains(&words[0].as_str()) && !NO_WORDS.iter().any(|n| set.contains(n))
+    [&WORDS, &PY_WORDS].into_iter().all(|re| {
+        let words: Vec<&str> = re.find_iter(&low).filter_map(Result::ok).map(|m| m.as_str()).collect();
+        words.len() <= 6 && words.first().is_some_and(|w| YES_WORDS.contains(w)) && !words.iter().any(|w| NO_WORDS.contains(w))
+    })
 }
