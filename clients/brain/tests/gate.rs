@@ -218,6 +218,24 @@ fn text_rules_read_unicode_like_python() {
     assert!(mac.flagged(&click, "ไฟล์card"));
 }
 
+/// A link the AI made inside its own folder can point at the user's files.
+#[test]
+#[cfg(unix)]
+fn an_own_delete_never_goes_through_a_symlink() {
+    let home = scratch("links");
+    let mut g = terminal_gate(&home, true);
+    let mine = home.join("mine");
+    g.check(&typed(&format!("mkdir {}", mine.display())), None, "");
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::create_dir_all(mine.join("sub")).unwrap();
+    std::os::unix::fs::symlink(home.join("Documents"), mine.join("docs")).unwrap();
+    let denied = |p: &str| g.rule_check(&typed(&format!("rm -rf {}/{p}", mine.display()))).unwrap().action == Action::Deny;
+    assert!(denied("docs/"));
+    assert!(denied("docs/taxes"));
+    assert!(!denied("sub"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // ------------------------------------------------- permission modes, own files
 
 #[cfg(unix)]

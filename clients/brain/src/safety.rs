@@ -429,6 +429,20 @@ pub fn created_paths(text: &str) -> Vec<String> {
     created_paths_in(text, &home())
 }
 
+/// Is `root` or any part of `p` below it a symlink now? A link the AI made
+/// inside its own folder can point anywhere (`rm -rf mine/docs/` follows
+/// `docs` to its target), so such a path is not its own to delete.
+fn links_below(root: &str, p: &str) -> bool {
+    let mut cur = Path::new(root).to_path_buf();
+    if cur.is_symlink() {
+        return true;
+    }
+    p[root.len()..].split('/').filter(|x| !x.is_empty()).any(|part| {
+        cur.push(part);
+        cur.is_symlink()
+    })
+}
+
 fn inside(p: &str, c: &str) -> bool {
     p == c || p.strip_prefix(c).is_some_and(|r| r.starts_with('/'))
 }
@@ -460,7 +474,8 @@ pub fn own_delete_targets_in(text: &str, created: &BTreeSet<String>, home: &str)
             return Vec::new();
         }
         let p = normpath(t);
-        if !created.iter().any(|c| inside(&p, c)) {
+        // Sorted, so the outermost created folder comes first.
+        if created.iter().find(|c| inside(&p, c)).is_none_or(|root| links_below(root, &p)) {
             return Vec::new();
         }
         out.push(p);
