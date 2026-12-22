@@ -126,7 +126,13 @@ final class AppState: ObservableObject {
     @Published var countdown: Int { didSet { defaults.set(countdown, forKey: "countdown") } }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "buddyFollowsCursor"); overlay.model.followPointer = followCursor } }
-    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
+    /// Wait for the screen to settle after every step.
+    @Published var careful: Bool {
+        didSet {
+            defaults.set(careful, forKey: "careful")
+            session?.careful = careful
+        }
+    }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     /// Zero retention: no history on disk, and the brain writes no prompts
     /// or typed text (FREEFALL_ZERO_RETENTION, read when the brain starts).
@@ -248,7 +254,8 @@ final class AppState: ObservableObject {
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         // A new key: the old one defaulted to on, so every install starts independent.
         followCursor = d.object(forKey: "buddyFollowsCursor") as? Bool ?? false
-        speed = d.object(forKey: "speed") as? Double ?? 0.5
+        // Until Dec 2026 a slider (0 careful, 0.5, 1 fast) that nothing read.
+        careful = d.object(forKey: "careful") as? Bool ?? (d.object(forKey: "speed") as? Double == 0)
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         zeroRetention = d.bool(forKey: HistoryStore.zeroRetentionKey)
         onboarded = d.bool(forKey: "onboarded")
@@ -483,6 +490,7 @@ final class AppState: ObservableObject {
         cfg.permissions = permissions
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
+        cfg.careful = careful
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speech = speechSettings

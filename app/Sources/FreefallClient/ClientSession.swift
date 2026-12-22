@@ -26,6 +26,8 @@ public struct SessionConfig {
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
     public var flyBeforeActing = true
+    /// Wait for the screen to settle after every step (Settings > General > Careful).
+    public var careful = false
     /// Stop a running command when the user touches the mouse or keyboard.
     /// nil = by mode: on for drive and dry-run, off for background (the user
     /// keeps working while Freefall acts inside another app; Esc twice still
@@ -118,6 +120,10 @@ public final class ClientSession {
     }
 
     var queue: [WireCommand] = []
+    /// See SessionConfig.careful; may change while the session runs.
+    public var careful: Bool
+    /// When the last command that acted on an app was done (session clock).
+    var actedAt: Double?
     var inFlight: WireCommand?
     let work = DispatchQueue(label: "freefall.exec")
     let axWork = DispatchQueue(label: "freefall.ax")
@@ -138,6 +144,7 @@ public final class ClientSession {
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
         self.overlay = overlay
+        careful = config.careful
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
@@ -791,6 +798,15 @@ public final class ClientSession {
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
+        if careful {
+            let changed = history.entries.last { $0.changedRect?.isEmpty != true }?.ts
+            let wait = StepPace.wait(now: clock.now(), acted: actedAt, changed: changed)
+            if wait > 0 {
+                busy = true  // a step is pending: a takeover or Stop drops it from the queue
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.pump() }
+                return
+            }
+        }
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
@@ -897,6 +913,7 @@ public final class ClientSession {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
         inFlight = nil
         busy = !queue.isEmpty
+        if out.ok, !["noop", "overlay", "dry-run", "ax-read"].contains(out.via) { actedAt = clock.now() }
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so

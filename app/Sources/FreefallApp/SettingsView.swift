@@ -70,15 +70,11 @@ struct SettingsView: View {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text("Speed")
-                        Spacer()
-                        Text("Careful").font(T.caption).foregroundStyle(P.ink3)
-                        Slider(value: $state.speed, in: 0...1, step: 0.5).frame(width: 150)
-                        Text("Fast").font(T.caption).foregroundStyle(P.ink3)
+                Toggle(isOn: $state.careful) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Careful")
+                        Text("Waits for the screen to settle after every step (2 seconds at most). Off: goes on at once.").font(T.callout).foregroundStyle(P.ink2)
                     }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Picker("Pointer speed", selection: $pointerSpeed) {

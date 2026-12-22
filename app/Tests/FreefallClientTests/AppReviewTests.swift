@@ -79,6 +79,27 @@ import Testing
         #expect(o.model.bubble == nil)
     }
 
+    // MARK: Careful
+
+    @MainActor @Test func carefulHoldsTheNextStepAndStopDropsIt() {
+        var c = SessionConfig()
+        c.careful = true
+        let s = ClientSession(config: c)
+        s.actedAt = s.clock.now()
+        s.queue = [WireCommand(cmdID: "next", line: "press a", mode: "dry-run")]
+        s.pump()
+        #expect(s.inFlight == nil && s.queue.count == 1 && s.busy)
+        s.userStop()
+        #expect(s.queue.isEmpty && !s.busy)
+        // Off: it goes at once.
+        s.resumeInput()
+        s.careful = false
+        s.queue = [WireCommand(cmdID: "next", line: "wait 1000", mode: "dry-run")]
+        s.pump()
+        #expect(s.inFlight?.cmd_id == "next")
+        s.userStop()
+    }
+
     // MARK: Live is silent, its words show
 
     @Test func liveIsSilentUnlessAskedFor() {
