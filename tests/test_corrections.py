@@ -5,16 +5,15 @@ import json
 
 import pytest
 
-from freefall.live.addressee import Addressee, prompt, rule
+from freefall.live.addressee import Addressee, rule
 from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
-from freefall.steer import is_steer
 
 from test_live_local import SaysProvider
 from test_server import ack, client
 from test_steer import busy_session
 
-CORRECTIONS = ["no, the second one", "actually use Safari", "also cc Maria", "not that one", "wait", "hold on"]
+CORRECTIONS = ["Left. Down. Left. Up.", "go ahead and send it", "Or can you invite Sam?", "no, the second one", "actually use Safari", "also cc Maria", "not that one", "wait", "hold on"]
 ROOM = ["no, I told her Tuesday", "and then she just left", "wait, is that the doorbell", "actually I think he is right",
         "the last time we went it rained", "sorry, can you pass the salt", "don't worry about it", "no way",
         "more coffee?", "did you see the game last night", "I'll call you back", "open the window please"]
@@ -37,8 +36,8 @@ def hear(text, reply=None, setup=lambda s: None):
 
 
 @pytest.mark.parametrize("said", CORRECTIONS)
-def test_a_correction_without_the_name_steers_when_the_judge_says_yes(said):
-    heard, steered, asked = hear(said, "yes")
+def test_a_correction_without_the_name_steers_when_the_judge_says_so(said):
+    heard, steered, asked = hear(said, "change")
     assert (heard, steered) == ("steer", [said])
     assert "open the invoice from March" in asked[0]  # judged against the running task
 
@@ -49,7 +48,30 @@ def test_room_talk_is_dropped(said):
     assert hear(said) == ("busy", [], [])  # the offline rules alone: never a clear yes
     heard, steered, asked = hear(said, "no")
     assert (heard, steered) == ("busy", [])
-    assert len(asked) == (1 if is_steer(said) else 0)  # most of it costs no model call
+    assert len(asked) == 1  # one short model call, no more
+
+
+def test_a_side_question_is_answered_and_the_task_goes_on():
+    heard, steered, _ = hear("Can you confirm like is it a under budget?", "question")
+    assert (heard, steered) == ("question", ["Can you confirm like is it a under budget?"])
+    from freefall import steer
+    told = steer.note("is it under budget?", question=True)
+    assert "Answer first" in told and "The task has not changed" in told
+
+
+def test_the_judge_can_end_the_task():
+    async def run():
+        s = busy_session()
+        s.addressee = Addressee(SaysProvider("stop"))
+        assert (await s.hear("alright, let us leave it right there for today"))["heard"] == "stop"
+        s.stop.assert_awaited_once()
+        s.job.cancel()
+
+    asyncio.run(run())
+
+
+def test_fillers_cost_no_model_call():
+    assert hear("um, okay", "change") == ("busy", [], [])
 
 
 @pytest.mark.parametrize("reply", ["maybe", "", "I am not sure"])
@@ -57,20 +79,20 @@ def test_no_clear_verdict_drops_it(reply):
     assert hear("no, the second one", reply)[:2] == ("busy", [])
 
 
-def test_a_plain_command_without_the_name_is_still_dropped():
+def test_a_plain_command_needs_a_clear_verdict_too():
     # judge() lets "scroll down" through when its model is unclear; not here.
-    assert hear("scroll down", "yes") == ("busy", [], [])
+    assert hear("scroll down", "hm")[:2] == ("busy", [])
 
 
 def test_no_planner_running_means_nothing_to_judge():
-    heard, _, asked = hear("no, the second one", "yes", lambda s: setattr(s, "job_brain", None))
+    heard, _, asked = hear("no, the second one", "change", lambda s: setattr(s, "job_brain", None))
     assert heard == "busy" and asked == []  # an instant command is running
 
 
 def test_a_task_that_ended_while_the_judge_thought_is_not_restarted():
     async def run():
         s = busy_session()
-        s.addressee = Addressee(SaysProvider("yes", delay=0.05))
+        s.addressee = Addressee(SaysProvider("change", delay=0.05))
         heard = asyncio.create_task(s.hear("no, the second one"))
         await asyncio.sleep(0.01)
         s.job.cancel()
@@ -78,11 +100,6 @@ def test_a_task_that_ended_while_the_judge_thought_is_not_restarted():
         s.start.assert_not_awaited()
 
     asyncio.run(run())
-
-
-def test_the_judge_is_told_the_task_only_when_there_is_one():
-    assert "That task: 'open Mail'" in prompt("no, the other one", busy=True, task="open Mail")
-    assert "That task" not in prompt("open Mail")
 
 
 @pytest.mark.parametrize("said,heard", [("hold on", "cancel"), ("Freefall, hang on", "cancel"), ("wait", "cancel"),

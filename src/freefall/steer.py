@@ -42,8 +42,11 @@ def is_steer(text: str) -> bool:
     return bool(LEAD.search(t) or ANY.search(t))
 
 
-def note(text: str) -> str:
+def note(text: str, question: bool = False) -> str:
     """What the planner is told. The words are the user's: quoted, and the
     planner keeps the task it has."""
+    if question:
+        return (f"The user asked you while you were working: {text.strip()!r}. Answer first, in one short say line, from "
+                "what you can see or know. The task has not changed: carry on with it from the screen as it is now.")
     return (f"The user spoke to you while you were working: {text.strip()!r}. This changes or adds to the task. "
             "Look at the screen as it is now, adjust, and carry on; do not redo the steps that already worked.")

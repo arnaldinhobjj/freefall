@@ -6,9 +6,11 @@ from contextlib import asynccontextmanager
 
 import pytest
 from test_live import silence, tone
+from test_live_local import SaysProvider
 from test_server import send
 from test_task_flow import SEND, task, typed, wait_for
 
+from freefall.live.addressee import Addressee
 from freefall.live.local import LocalLiveBackend
 
 
@@ -171,5 +173,55 @@ def test_an_objection_heard_early_counts_when_the_final_words_are_unclear(monkey
             await s.hear(final)
             await asyncio.sleep(0.4)
             assert SEND not in app.lines
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["yes, send it", "go ahead and send it.", "send it", "Yeah, go ahead.", "perfect, send it now"])
+def test_a_clear_spoken_yes_needs_no_name(monkeypatch, text):
+    async def run():
+        async with counting(monkeypatch, 30.0) as (_, s, app):
+            s.CARD_READ_S = 0.1
+            await asyncio.sleep(0.2)
+            assert (await s.hear(text))["heard"] == "answer"
+            await wait_for(lambda: SEND in app.lines)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["yes, send it to Paulo", "yes, but send it later", "send it?", "did you send it",
+                                  "go ahead and send it tomorrow", "yes send it and then delete it all", "she said send it"])
+def test_a_mixed_yes_holds(monkeypatch, text):
+    async def run():
+        async with counting(monkeypatch, 0.4) as (_, s, app):
+            await s.hear(text)
+            await asyncio.wait({s.job}, timeout=3)
+            assert SEND not in app.lines
+
+    asyncio.run(run())
+
+
+def test_words_shared_with_freefalls_line_are_no_echo_when_it_is_silent(monkeypatch):
+    async def run():
+        async with task(monkeypatch, ['done "x"\n']) as (_, s, app, _p):
+            await s.emit("say", text="Click Rows. Say done when you are done, and I will show what's next.")
+            assert not s.speaks and not s.echo_of_said("Done, what's next?")
+            s.speaks = True
+            assert s.echo_of_said("Done, what's next?")
+
+    asyncio.run(run())
+
+
+def test_a_change_said_over_the_countdown_holds_it_and_reaches_the_planner(monkeypatch):
+    async def run():
+        async with task(monkeypatch, [SEND + "\n", 'done "x"\n'], risk=0.9, review_pause_s=0.4) as (_, s, app, planner):
+            s.addressee = Addressee(SaysProvider("change"))
+            await s.start("reply to this post")
+            await wait_for(lambda: s.review_cancel is not None)
+            change = "This sounds written by AI. Can you redo it and make it sound more human?"
+            assert (await s.hear(change))["heard"] == "steer"
+            await asyncio.wait({s.job}, timeout=3)
+            assert SEND not in app.lines
+            assert "more human" in str(planner.calls[-1]["messages"])
 
     asyncio.run(run())

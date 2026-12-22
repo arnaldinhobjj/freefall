@@ -355,15 +355,17 @@ class Brain:
         self._done_summary = None
         return True
 
-    def steer(self, text: str) -> None:
+    def steer(self, text: str, question: bool = False) -> None:
         """The user changed or added to the task while it runs ("no, the
         second one"): the rest of this turn's commands are dropped, and the
-        next turn plans from the screen with their words (steer.py)."""
+        next turn plans from the screen with their words (steer.py).
+        question: they only asked something; it is answered on the way."""
         from .. import steer
 
         self.transcript.append(text)
-        self.task = f"{self.task}\nWhile you were working the user added: {text.strip()}"
-        self.feedback.append(steer.note(text))
+        verb = "asked" if question else "added"
+        self.task = f"{self.task}\nWhile you were working the user {verb}: {text.strip()}"
+        self.feedback.append(steer.note(text, question))
         self._turn_acts = []  # the next batch answers the user, it is not a repeat
         self._extra_turns += 1
         self._failed_turns = self._idle_turns = 0
