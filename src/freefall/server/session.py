@@ -983,10 +983,7 @@ class Session:
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
         if planning:
-            # Read again for each task: Settings or an editor may have changed the file.
-            saved = instructions.path(cfg)
-            if saved is not None and saved.exists():
-                self.instructions = instructions.load(cfg)
+            self.reload_instructions()
             if rules := instructions.hint(self.instructions):
                 b.hints.append(rules)
         recent = self.recent_conversation() if planning and not guide else []
@@ -1332,7 +1329,15 @@ class Session:
         self.job_brain = None
         return self.describe(t)
 
+    def reload_instructions(self):
+        """Read the file again: Settings or an editor may have changed it."""
+        saved = instructions.path(self.cfg)
+        if saved is not None and saved.exists():
+            self.instructions = instructions.load(self.cfg)
+
     async def run_instruction(self, t, change):
+        if not getattr(self.cfg, "zero_retention", False):
+            self.reload_instructions()  # else a rule saved in Settings would be overwritten
         self.instructions, line = instructions.apply(self.instructions, change)
         if change.kind != "show":
             try:

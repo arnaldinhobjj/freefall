@@ -100,3 +100,14 @@ def test_asking_keeps_an_instruction_and_the_planner_gets_it(tmp_path):
         assert not [h for h in s2.brain(planning=True).hints if "standing instructions" in h]
 
     asyncio.run(run())
+
+
+def test_remembering_keeps_what_settings_saved_meanwhile(tmp_path):
+    async def run():
+        s = session(tmp_path)
+        (tmp_path / I.FILE).write_text("- Rule typed in Settings\n", encoding="utf-8")
+        await s.start("remember that I prefer Apple Mail")
+        await s.job
+        assert I.load(s.cfg) == ["Rule typed in Settings", "I prefer Apple Mail"]
+
+    asyncio.run(run())
