@@ -266,6 +266,7 @@ class WireGate(SafetyGate):
             s.review_cancel = s.held_t = None
             if not cancel.done():
                 cancel.cancel()
+        s.sent = go is True and what == "Sending"
         if not go:
             s.withdrawn = s.cmd_id
             if go is False:  # None: corrected, and steer_job says so

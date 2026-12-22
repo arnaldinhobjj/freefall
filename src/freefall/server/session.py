@@ -328,6 +328,7 @@ class Session:
         self.send_hold = False  # the user held a send: sending asks on a card (safety/send_hold.py)
         self.send_hold_app = ""  # where the draft is; "" while not known
         self.send_released = False  # the held send was approved: the next task starts without the hold
+        self.sent = False  # this task's last send ran its countdown and went out
         self.finding = False  # typing goes into an address or search field
         self.held_t: float | None = None  # when a sentence that may cancel it began (hear_partial)
         self.cmd_id: str | None = None  # the command being judged or run
@@ -1284,8 +1285,17 @@ class Session:
         self.refresh_instructions()
         return bool(instructions.matching(self.instructions, rule.text))
 
+    @staticmethod
+    def shown_by(b, outcome):
+        """Freefall's own words and marks in a task: what "that" and "it" in
+        the next request ("write that in red", "make it bigger") point to."""
+        said = [s for s in (getattr(b, "said", None) or [])[-2:] if s not in outcome]
+        marks = getattr(b, "marks", None) or []
+        return (f"; you said: {' / '.join(said)[:300]!r}" if said else "") + (
+            f"; you drew, still on screen: {'; '.join(marks)[:300]}" if marks else "")
+
     def remember_turn(self, request, outcome):
-        self.conversation.append((self.clock.now(), request[:300], (outcome or "(nothing)")[:400]))
+        self.conversation.append((self.clock.now(), request[:300], (outcome or "(nothing)")[:900]))
         del self.conversation[:-CONVERSATION]
 
     def idle(self):
@@ -1443,7 +1453,7 @@ class Session:
             self.send_hold = self.send_released = False
         elif self.send_hold and not self.send_hold_app:
             self.send_hold_app = self.app_name()
-        self.finding = False
+        self.finding = self.sent = False
         self.note_send(text, may_release=not partial)
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
@@ -1645,7 +1655,7 @@ class Session:
                 outcome = result.summary or result.status
                 if result.status == "asked":
                     outcome = f"you asked the user: {outcome}"
-                self.remember_turn(t.title, outcome)
+                self.remember_turn(t.title, outcome + self.shown_by(b, outcome))
                 asks = result.status == "asked" or outcome.rstrip().endswith("?")
                 self.last_turn = (self.clock.now(), asks, "; ".join(
                     x for x in (getattr(b, "gate_extra", ""), getattr(b, "task", "") or t.title, outcome) if x)[-1200:])
@@ -1728,7 +1738,7 @@ class Session:
             await self.emit("say", text=summary)
             return
         if status == "done":
-            await self.emit("say", text=self.short_result(summary) or "Done.")
+            await self.emit("say", text=self.short_result(summary) or ("Sent." if self.sent else "Done."))
             return
         await self.emit("say", text=self.OUTCOME_LINES.get(status, self.OUTCOME_LINES["error"]))
 

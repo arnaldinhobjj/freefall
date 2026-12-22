@@ -26,7 +26,7 @@ _UNSURE = {"yet", "later", "tomorrow", "tonight", "until", "till", "before", "af
            "first", "draft", "no", "not", "don't", "dont", "never", "without", "won't", "cannot", "can't", "wait",
            "hold", "cancel", "stop", "should", "would", "could", "did", "didn't", "nicht", "não", "nao"}
 _LEAD = (r"(?:(?:ok|okay|yes|yeah|yep|sure|perfect|great|good|now|then|and|please|just|freefall|go ahead(?: and)?|"
-         r"you can|can you|looks good|sounds good|that's (?:good|great|fine|perfect))\W+)*")
+         r"alright|all right|let's|lets|you can|you may|can you|i want you to|looks good|sounds good|that's (?:good|great|fine|perfect))\W+)*")
 _ASKS = re.compile(rf"(?:^|[.,;!?]|\band\b|\bthen\b)\W*{_LEAD}(?:send|post|submit|publish)"
                    r"(?:\W*$|\W+(?:it|this|that|them|now|the|my|to)\b)", re.I)
 _REDIRECT = re.compile(r"^\W*(?:freefall\W+)?(?:no|wait|hold on)\W+(?:no\W+)?(?=(?:send|post) (?:it|that|this) (?:to|on|in) \w)", re.I)

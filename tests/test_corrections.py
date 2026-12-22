@@ -226,3 +226,10 @@ def test_a_long_answer_is_shown_from_its_start_not_as_done():
     assert short("No, it is over budget. " + "word " * 40 + ".") == "No, it is over budget."
     assert short("word " * 40) == "" == short("verified complete by step_done") == short("")
     assert short("Booked for 3 p.m. on Monday.") == "Booked for 3 p.m. on Monday."
+
+
+def test_the_next_request_knows_what_freefall_said_and_drew():
+    b = SimpleNamespace(said=["Yes, I can hear you."], marks=['callout 640 400 "Yes" large red'])
+    text = Session.shown_by(b, "answered")
+    assert "Yes, I can hear you." in text and "callout 640 400" in text
+    assert Session.shown_by(SimpleNamespace(said=["Which one?"], marks=[]), "you asked the user: Which one?") == ""

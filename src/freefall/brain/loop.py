@@ -330,6 +330,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self.marks: list[str] = []  # the marks and panels still up from this task, as written
         self._marked = False  # this task drew on the overlay (SHOW_VERBS)
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
@@ -751,6 +752,7 @@ class Brain:
             self.feedback.append(f"{cmd.as_written}: {res.note}")
         if cmd.verb in SHOW_VERBS and res.error is None:
             self._marked = True
+            self.marks = [] if cmd.verb == "clear" else [*self.marks, cmd.as_written][-4:]
         self._finish_timing(timing)
 
     def _skip(self, cmd: Command, timing: ActionTiming) -> None:

@@ -23,7 +23,7 @@ def test_words_that_hold_a_send(text):
 
 
 @pytest.mark.parametrize("text", ["okay, send it", "yes, send it now", "Change it to four and then send it", "go ahead",
-                                  "looks good, post it", "can you send it?", "Send the reply",
+                                  "looks good, post it", "Perfect. Let's post the reply.", "can you send it?", "Send the reply",
                                   "Freefall, no, send it to Paulo instead"])
 def test_words_that_ask_to_send(text):
     assert asks_to_send(text) and not holds_send(text)
@@ -158,5 +158,19 @@ def test_clicks_ask_too_and_only_in_the_app_the_draft_is_in():
             assert gate.held_send(line("press return"))
             s.target_app = "Finder"
             assert not gate.held_send(line("press return"))
+
+    asyncio.run(run())
+
+
+def test_a_send_that_went_out_is_called_sent(monkeypatch):
+    async def run():
+        async with task(monkeypatch, [SEND + "\n", 'done ""\n'], risk=0.9, review_pause_s=0.05) as (_, s, app, _p):
+            s.hands_free = lambda: True
+            await s.start("message Tom")
+            await ended(s)
+            assert SEND in app.lines and s.sent
+            await s.speak_outcome("done", "verified complete by step_done (p=0.95)")
+            await asyncio.sleep(0.05)
+            assert app.said[-1] == "Sent."
 
     asyncio.run(run())
