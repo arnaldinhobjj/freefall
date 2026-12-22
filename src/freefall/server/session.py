@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .. import instant, learn, overlay_style, steer
+from .. import instant, instructions, learn, overlay_style, steer
 from . import bgverify
 from ..audio.stt import make_stt, make_stt_stream
 from ..audio.voice import intent_ready
@@ -213,6 +213,8 @@ class Session:
         self.readback = None  # key of the read-back waiting for a yes or no
         # How the user asked the overlay's notes to look (overlay_style.py).
         self.overlay_style = overlay_style.load(cfg)
+        # How the user wants Freefall to work, kept between sessions (instructions.py).
+        self.instructions = instructions.load(cfg)
         # Set during a review pause (WireGate.pause_for_review): False cancels the step.
         self.review_cancel = None
         self.finals_heard = 0  # final transcripts heard hands free (hear_partial checks it)
@@ -627,7 +629,7 @@ class Session:
         if name_only(text) or len(request.split()) < 3:
             return skip("short")
         if instant.match(request, last_scroll=self.last_scroll, now=self.clock.now()) is not None \
-                or overlay_style.parse(request) is not None:
+                or overlay_style.parse(request) is not None or instructions.parse(request) is not None:
             return skip("instant")  # runs in milliseconds once the sentence ends anyway
         if overlay_style.OVERLAY.search(request.lower()):
             # "Freefall, make your notes..." names the overlay: the end of the
@@ -970,6 +972,13 @@ class Session:
             b.hints.append("Earlier in this conversation (oldest first):\n" + "\n".join(
                 f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:]
             ))
+        if planning:
+            # Read again for each task: Settings or an editor may have changed the file.
+            saved = instructions.path(cfg)
+            if saved is not None and saved.exists():
+                self.instructions = instructions.load(cfg)
+            if rules := instructions.hint(self.instructions):
+                b.hints.append(rules)
         recent = self.recent_conversation() if planning and not guide else []
         if recent:
             # Follow-ups ("the second one", "do the same in Notes", the answer
@@ -1053,6 +1062,8 @@ class Session:
         # always planned by the model.
         if key is None and provider is None and (change := overlay_style.parse(text)) is not None:
             return self.start_restyle(text, change)
+        if key is None and provider is None and (rule := instructions.parse(text)) is not None:
+            return self.start_instruction(text, rule)
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None and intent.kind == "named":
@@ -1251,6 +1262,32 @@ class Session:
             f"Okay, my notes will be {style.words()}."
         await self.emit("say", text=line)
         self.tasks.note(line, t.id)
+        self.tasks.done(t.id)
+        live_log.info("task %s ended: done", t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    def start_instruction(self, text, change):
+        """"Remember that I prefer Apple Mail": a custom instruction, kept for
+        every later request. No model, and nothing is sent to an app."""
+        t = self.tasks.add(text, activate=True)
+        self.stopped.discard(t.id)
+        self.current = t.id
+        live_log.info("task %s started: instructions (%s)", t.id, change.kind)
+        self.job = asyncio.create_task(self.run_instruction(t, change))
+        self.job_brain = None
+        return self.describe(t)
+
+    async def run_instruction(self, t, change):
+        self.instructions, line = instructions.apply(self.instructions, change)
+        if change.kind != "show":
+            try:
+                instructions.save(self.cfg, self.instructions)
+            except OSError as exc:
+                live_log.warning("could not save the instructions: %s", type(exc).__name__)
+        await self.emit("say", text=line[:300])
+        self.tasks.note(line[:200], t.id)
         self.tasks.done(t.id)
         live_log.info("task %s ended: done", t.id)
         self.current = None
