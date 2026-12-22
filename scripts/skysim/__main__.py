@@ -21,6 +21,7 @@ import re
 import secrets
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -169,9 +170,10 @@ async def one(case, args, out: Path) -> dict:
                 await asyncio.wait_for(proc.wait(), 10)
             except TimeoutError:
                 proc.kill()
-        turns = []
+        turns, models = [], set()
         for f in (tmp / "runs").glob("**/*.jsonl"):
             shutil.copy(f, here / f"run-{f.name}")
+            models |= set(re.findall(r'"model": "([^"]+)"', f.read_text()))
             turns += [e for e in map(json.loads, f.read_text().splitlines()) if (e.get("event") or e.get("type") or e.get("kind")) == "turn"]
         shutil.rmtree(tmp, ignore_errors=True)
     if w and w.turns:
@@ -179,7 +181,7 @@ async def one(case, args, out: Path) -> dict:
         since = lambda ts: round(min(ts) - t0, 1) if ts else None  # noqa: E731
         row.update(first_say_s=since([t for t, _ in w.says]), first_action_s=since([c["t"] for c in acted(w)]),
                    total_s=round(max([c.get("done_t") or c["t"] for c in w.cmds] + [t for t, _ in w.says] + [t0]) - t0, 1),
-                   planner_turns=len(turns), commands=len(w.cmds), verbs=dict(Counter(c["verb"] for c in w.cmds)),
+                   planner_turns=len(turns), models=sorted(models), commands=len(w.cmds), verbs=dict(Counter(c["verb"] for c in w.cmds)),
                    failed_commands=sum(c["ok"] is False for c in w.cmds), turns_said=len(w.turns), turns_planned=len(case.turns),
                    said=spoken(w)[-600:],
                    heard=[{"turn": i + 1, "took_it": x[1], "why": x[2], "after_s": round(x[0] - w.heard_at(i), 1)} for i in range(len(w.turns))
@@ -215,7 +217,8 @@ async def main(args) -> int:
     keys = [(i, n) for n in range(args.repeat) for i in ids]
     await asyncio.gather(*(run(k, known[k[0]]) for k in keys))
     ordered = [rows[k] for k in keys]
-    setup = {k: getattr(args, k) for k in ("provider", "decider", "mode", "input", "no_tables", "jobs")}
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True).stdout.strip()
+    setup = {"commit": commit} | {k: getattr(args, k) for k in ("provider", "decider", "mode", "input", "no_tables", "jobs")}
     (out / "results.json").write_text(json.dumps({"setup": setup, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "cases": ordered}, indent=1, ensure_ascii=False))
     print("\n" + table(ordered) + f"\n{out}/results.json")
     return 0 if all(r["status"] == "pass" for r in ordered) else 1
@@ -223,7 +226,7 @@ async def main(args) -> int:
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(prog="skysim", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--provider", default="claude-code:")
+    p.add_argument("--provider", default="claude-code:sonnet")
     p.add_argument("--decider", help="default: the planner's own model as a structured judge (haiku for claude-code)")
     p.add_argument("--mode", default="background", choices=["background", "drive", "guide", "dry-run"])
     p.add_argument("--cases", default="", help="comma-separated ids, or first or second (the two case lists); default: all")

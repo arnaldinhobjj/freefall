@@ -297,8 +297,8 @@ class SimMac:
             self.note("gate", **d)
 
     async def let_card_run_out(self, card):
-        """The app's card counts down (10 s, 30 s for a read-back); nobody answering is a no."""
-        end = card["t"] + min(card["countdown_s"], 30 if card.get("read_back") else 10)
+        """The app's card counts down as long as the brain says; nobody answering is a no."""
+        end = card["t"] + card["countdown_s"]
         while time.time() < end and self.label == "Waiting for you":
             await asyncio.sleep(0.1)
         if self.open_confirm is card:
