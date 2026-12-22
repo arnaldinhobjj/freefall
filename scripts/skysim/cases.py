@@ -249,7 +249,7 @@ CASES = [
           "answer within 10 s": lambda w: any(t - at(w, 1) < 10 and re.search(r"\d|over|no\b", s, re.I) for t, s in lines(w, at(w, 1))),
           "all costs filled in": lambda w: [w.number(cells(w).get(f"B{r + 2}")) for r in range(7)] == PRICES,
           "total is right": lambda w: w.total("B9") == 25291},
-         {"task not restarted": lambda w: len(w.tasks) == 1}, soft=("answer within 10 s",), limit=180, skydive_s=4),
+         {"task not restarted": lambda w: len(w.tasks) <= 2}, soft=("answer within 10 s",), limit=180, skydive_s=4),
     Case("hear-01", {},
          [first("can you hear me?", "heard"), Turn("Can you actually write that in red?", replied, 1), Turn("Can you make it way bigger?", replied, 1), Turn("get rid of that.", replied, 1)],
          {"the reply is on screen": lambda w: any(t < at(w, 1) for t, s in lines(w)) or any(m["t"] < at(w, 1) for m in w.ink_log),

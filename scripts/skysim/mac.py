@@ -484,6 +484,8 @@ class SimMac:
             if replace and f["value"]:
                 await self.page.evaluate("document.activeElement.select()")
             await self.page.keyboard.insert_text(text if f["tag"] == "TEXTAREA" else text.replace("\n", " ").rstrip() if text.strip() else text)
+            if f["tag"] == "INPUT" and text.strip() and text.endswith("\n"):
+                await self.page.keyboard.press("Enter")  # as the app does since 63e2a66
             return "ax-replace" if replace and f["value"] else "ax-insert"
         await self.page.keyboard.type(text, delay=2)  # no text field has the focus: keys, as the app does
         return "pid-events"

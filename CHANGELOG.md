@@ -10,7 +10,14 @@ until 1.0, a minor version may change behaviour.
 - "Wait, don't send that, change the title first" holds the send, with or
   without the name, typed or spoken, and the task goes on with the change.
 - Answer an approval card by typing or saying it: a plain no declines; only a
-  clear yes approves, and by voice it must also say Freefall's name.
+  clear yes approves, and by voice it must also say Freefall's name or name the
+  send ("yes, post it").
+- After "don't post it yet" or a held send, nothing is sent by any route (button,
+  click, Return, line break) until you ask for it or approve the card, also in
+  the next tasks.
+- "Is that under budget?" right after a task, "write that in red" and a question
+  for an assistant in the middle of a task are understood without the name.
+- The same text is never typed or sent twice because a page loads slowly.
 - A "yes" to the saved-address question at a checkout still gets the payment
   card. The card quotes the cost Freefall read.
 - Take the mouse and Freefall pauses, then carries on. A failed step is
