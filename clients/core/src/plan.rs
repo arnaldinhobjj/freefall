@@ -38,6 +38,8 @@ pub enum PlannedEvent {
     MouseUp {
         button: Button,
     },
+    /// Wheel lines as in the Python and Swift planners: negative `dy` scrolls
+    /// down, negative `dx` scrolls right.
     Scroll {
         dx: i64,
         dy: i64,
@@ -77,6 +79,18 @@ impl fmt::Display for PlannedEvent {
     }
 }
 
+/// Screenshot pixels per wheel line (`SCROLL_PX_PER_LINE` in `act/events.py`).
+const SCROLL_PX_PER_LINE: f64 = 40.0;
+
+/// The model's scroll distance (pixels, positive = down or right) in wheel
+/// lines: at least one line for any distance, halves to even like Python.
+fn wheel_lines(px: i64) -> i64 {
+    match -(px as f64 / SCROLL_PX_PER_LINE).round_ties_even() as i64 {
+        0 => -px.signum(),
+        lines => lines,
+    }
+}
+
 /// Events for a pixel line. Element lines go through accessibility instead.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
@@ -89,7 +103,7 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         Line::Drag { x1, y1, x2, y2 } => {
             vec![at(*x1, *y1)?, MouseDown { button: Button::Left }, at(*x2, *y2)?, MouseUp { button: Button::Left }]
         }
-        Line::Scroll { x, y, dx, dy } => vec![at(*x, *y)?, Scroll { dx: *dx, dy: *dy }],
+        Line::Scroll { x, y, dx, dy } => vec![at(*x, *y)?, Scroll { dx: wheel_lines(*dx), dy: wheel_lines(*dy) }],
         Line::Type { text } => vec![Unicode { text: text.clone() }],
         Line::Press { keys } => {
             keys.iter().map(|k| KeyDown { key: k.clone() }).chain(keys.iter().rev().map(|k| KeyUp { key: k.clone() })).collect()
@@ -134,5 +148,31 @@ mod tests {
         let typed = plan(&parse(r#"type "secret words""#).unwrap(), &MAP).unwrap();
         assert_eq!(typed[0].to_string(), "unicode 12 chars");
         assert!(plan(&parse("click 5000 5").unwrap(), &MAP).is_err());
+    }
+
+    fn shown(line: &str) -> Vec<String> {
+        plan(&parse(line).unwrap(), &MAP).unwrap().iter().map(ToString::to_string).collect()
+    }
+
+    /// Expected values: `lines_x, lines_y` of `plan_events` in src/freefall/act/events.py.
+    #[test]
+    fn scroll_pixels_become_wheel_lines_with_the_python_sign() {
+        for (px, lines) in [
+            (400, -10),
+            (-400, 10),
+            (1, -1),
+            (-1, 1),
+            (0, 0),
+            (20, -1),
+            (60, -2),
+            (100, -2),
+            (140, -4),
+            (-60, 2),
+            (-100, 2),
+            (119, -3),
+        ] {
+            assert_eq!(shown(&format!("scroll 640 360 0 {px}"))[1], format!("scroll 0 {lines}"), "{px}");
+            assert_eq!(shown(&format!("scroll 640 360 {px} 0"))[1], format!("scroll {lines} 0"), "{px}");
+        }
     }
 }
