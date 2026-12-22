@@ -36,7 +36,24 @@ SELECT_ALL = ({"cmd", "a"}, {"control", "a"})
 ERASE_KEYS = {"delete", "backspace", "forwarddelete"}
 BREAK_KEYS = {"return", "enter", "escape", "tab"}
 # Commands that move focus away from the line being typed.
-FOCUS_VERBS = {"click", "double", "drag", "el_press", "el_focus", "el_type", "open"}
+FOCUS_VERBS = {"click", "double", "drag", "el_press", "el_focus", "open"}
+
+
+def typed_char(cmd: Command) -> str:
+    """The character a `press` types (`press space`, `press r`,
+    `press shift+r`), or "" for a shortcut or a key that types nothing."""
+    if cmd.verb != "press":
+        return ""
+    keys = _keys(cmd)
+    main = keys - {"shift"}
+    if len(main) != 1:
+        return ""
+    key = next(iter(main))
+    if key == "space":
+        return " "
+    if len(key) != 1:
+        return ""
+    return key.upper() if "shift" in keys else key
 
 
 @dataclass
@@ -73,6 +90,10 @@ class PlanGuard:
                 return PlanVerdict("confirm", "types into a terminal this plan opened")
             if self.selected_all and cmd.verb == "type":
                 return PlanVerdict("confirm", "replaces everything selected")
+        if ch := typed_char(cmd):
+            line = self.typed + ch  # `type "rm"`, `press space`, `type "-rf ~"`
+            if self.deny_text(line) and not self.own_delete(line):
+                return PlanVerdict("deny", "dangerous shell text across typed lines")
         if cmd.verb == "press":
             keys = _keys(cmd)
             if keys & {"return", "enter"} and self.opened_terminal and self.typed:
@@ -106,12 +127,18 @@ class PlanGuard:
                 self.typed = ""
                 return
             self.selected_all = False
-            if keys & BREAK_KEYS:
+            if ch := typed_char(cmd):
+                self.typed += ch
+            elif keys & BREAK_KEYS:
                 self.typed = ""
             elif keys & {"backspace", "delete"} and self.typed:
                 self.typed = self.typed[:-1]
             elif len(keys) > 1:
                 self.typed = ""  # a shortcut: the line may have changed
+        elif verb == "el_type":
+            # Into another field, but a `type` after it goes on in the same one.
+            self.typed = cmd.args.get("text", "").rsplit("\n", 1)[-1].rsplit("\r", 1)[-1]
+            self.selected_all = False
         elif verb in FOCUS_VERBS:
             self.typed, self.selected_all = "", False
 

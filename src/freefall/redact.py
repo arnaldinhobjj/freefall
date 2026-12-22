@@ -23,9 +23,15 @@ _MIN_SECRET_LEN = 8  # shorter values are not keys and would scrub ordinary word
 # `Authorization:` the token is the word AFTER the scheme, not the scheme itself.
 _AUTH_SCHEMES = (r"(?:Token|ApiKey|API-Key|OAuth|Digest|Negotiate|Hawk|Mutual|HOBA"
                  r"|MAC|HMAC|AWS4-HMAC-SHA256|SCRAM-SHA-[0-9]+)")
+_WORD = r"(?:[A-Z]?[a-z]+|[A-Z]+)"
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Authorization: Bearer <token>, Basic <token>
-    (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
+    (re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
+    (re.compile(r"(authorization\"?\s*[:=]\s*\"?Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
+    # Elsewhere "basic settings" and "the Basic subscription" are plain words:
+    # only what is not made of ordinary words counts as a credential.
+    (re.compile(r"\b((?i:Basic))\s+(?!" + _WORD + r"(?:[./\-]+" + _WORD + r")*[./\-]*(?![A-Za-z0-9._~+/=\-]))"
+                r"[A-Za-z0-9._~+/=\-]{6,}"), r"\1 " + MARK),
     # Authorization: <scheme> <token> — scrub the token, keep the scheme word, so
     # the value pattern below cannot eat the scheme and leave the token plain.
     (re.compile(r"(authorization\"?\s*[:=]\s*\"?" + _AUTH_SCHEMES + r"\s+)[^\s\"',;&}]{6,}", re.I),

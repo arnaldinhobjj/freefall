@@ -59,7 +59,7 @@ class CreatedPaths(set):
             if isinstance(p, str) and os.path.isabs(p) and not is_system_path(p) and os.path.lexists(p)
         }
         super().update(kept)
-        if kept != set(data):
+        if sorted(kept) != data:
             self._save()
 
     def add(self, p: str) -> None:
