@@ -214,6 +214,21 @@ final class FakeSink: PCMSink {
         #expect(b.inkBox.isEmpty && b.inkClose == nil)
     }
 
+    @Test func aPanelReplacesTheOneOnItsSideAndAStrokeKeepsItsEnds() {
+        let b = BuddyModel()
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800), until = BuddyModel.now + 3600
+        for (side, title) in [("left", "One"), ("right", "Two"), ("left", "Three")] {
+            b.draw(.init(shape: "panel", rect: screen, color: .blue, until: until, text: "x", side: side, closable: true, title: title))
+        }
+        #expect(b.ink.compactMap(\.title) == ["Two", "Three"])
+        let pts = [CGPoint(x: 10, y: 10), CGPoint(x: 50, y: 80), CGPoint(x: 90, y: 20)]
+        let box = InkLayer.stroke(pts).boundingRect
+        #expect(abs(box.minX - 10) < 0.5 && abs(box.maxX - 90) < 0.5)
+        #expect(!InkLayer.stroke(Array(pts.prefix(2))).isEmpty && InkLayer.stroke([pts[0]]).isEmpty)
+        let parsed = ClientSession.points(.array([.array([.number(1), .number(2)]), .string("x"), .array([.number(3)])]))
+        #expect(parsed.count == 1 && parsed[0].x == 1 && parsed[0].y == 2)
+    }
+
     @MainActor @Test func theBrainSaysWhetherNotesStayAndCanClearThem() {
         let o = OverlayController()
         let s = ClientSession(config: SessionConfig(), overlay: o)

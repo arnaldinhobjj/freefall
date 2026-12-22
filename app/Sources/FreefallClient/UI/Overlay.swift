@@ -132,7 +132,7 @@ struct InkLayer: View {
                 var c = ctx
                 c.opacity = ink.opacity(at: time)
                 let r = ink.rect.offsetBy(dx: -origin.x, dy: -origin.y)
-                if let clip = ink.clip, ink.shape != "label", ink.shape != "callout" {
+                if let clip = ink.clip, !["label", "callout", "panel"].contains(ink.shape) {
                     var p = Path()
                     for w in clip { p.addRect(w.offsetBy(dx: -origin.x, dy: -origin.y)) }
                     c.clip(to: p)
@@ -158,6 +158,14 @@ struct InkLayer: View {
                     guard CGRect(origin: .zero, size: size).contains(CGPoint(x: r.minX, y: r.minY)) else { continue }
                     place(ink.id, Self.callout(&c, ink.text ?? "", at: CGPoint(x: r.minX, y: r.minY), textSize: ink.size,
                                                side: ink.side, canvas: size, color: ink.color))
+                case "path":
+                    let pts = ink.points.map { CGPoint(x: $0.x - origin.x, y: $0.y - origin.y) }
+                    c.stroke(Self.stroke(pts), with: .color(ink.color),
+                             style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                case "panel":
+                    guard CGRect(origin: .zero, size: size).contains(CGPoint(x: r.midX, y: r.midY)) else { continue }
+                    place(ink.id, Self.panel(&c, title: ink.title ?? "", text: ink.text ?? "", side: ink.side,
+                                             canvas: size, color: ink.color))
                 case "text":
                     c.draw(c.resolve(Text(ink.text ?? "").font(Theme.Typography.headline).foregroundColor(ink.color)),
                            at: CGPoint(x: r.midX, y: r.midY))
@@ -187,6 +195,38 @@ struct InkLayer: View {
         tip.addLine(to: CGPoint(x: b.x - cos(angle + .pi / 7) * head, y: b.y - sin(angle + .pi / 7) * head))
         tip.closeSubpath()
         c.fill(tip, with: .color(color))
+    }
+
+    /// A smooth line through the points, like a pen stroke: curves that meet
+    /// halfway between them. Two points make a straight line.
+    static func stroke(_ p: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = p.first, let last = p.last, p.count > 1 else { return path }
+        path.move(to: first)
+        for i in 1..<max(1, p.count - 1) {
+            let mid = CGPoint(x: (p[i].x + p[i + 1].x) / 2, y: (p[i].y + p[i + 1].y) / 2)
+            path.addQuadCurve(to: mid, control: p[i])
+        }
+        path.addLine(to: last)
+        return path
+    }
+
+    /// A card at the left or right edge, halfway down the screen.
+    static func panel(_ c: inout GraphicsContext, title: String, text: String, side: String?, canvas: CGSize,
+                      color: Color) -> CGRect? {
+        guard !text.isEmpty else { return nil }
+        let inner = CGSize(width: 268, height: max(80, canvas.height * 0.7))
+        let head = c.resolve(Text(title).font(.system(size: 16, weight: .bold)).foregroundColor(.white))
+        let body = c.resolve(Text(text).font(.system(size: 14)).foregroundColor(.white))
+        let hs = head.measure(in: CGSize(width: inner.width, height: 48)), bs = body.measure(in: inner)
+        let w = inner.width + 32, h = hs.height + bs.height + 40, edge: CGFloat = 24
+        let box = CGRect(x: side == "left" ? edge : canvas.width - w - edge, y: (canvas.height - h) / 2, width: w, height: h)
+        let card = Path(roundedRect: box, cornerRadius: 14)
+        c.fill(card, with: .color(Color(red: 0.11, green: 0.12, blue: 0.15).opacity(0.94)))
+        c.stroke(card, with: .color(color), lineWidth: 2)
+        c.draw(head, in: CGRect(x: box.minX + 16, y: box.minY + 14, width: inner.width, height: hs.height))
+        c.draw(body, in: CGRect(x: box.minX + 16, y: box.minY + 14 + hs.height + 8, width: inner.width, height: bs.height))
+        return box
     }
 
     /// A callout: a rounded text box beside an anchor point, with a short

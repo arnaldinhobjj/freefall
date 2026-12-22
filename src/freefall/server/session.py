@@ -327,11 +327,14 @@ class Session:
             if c.changed:
                 live_log.info("speech check: changed a spoken line (%s)", ", ".join(sorted(set(c.reasons))))
                 data = {**data, "text": c.text}
-        elif kind == "ink.draw" and isinstance(data.get("params"), dict) and isinstance(data["params"].get("text"), str):
-            c = speech.check(data["params"]["text"])
-            if c.changed:
-                live_log.info("speech check: changed a callout (%s)", ", ".join(sorted(set(c.reasons))))
-                data = {**data, "params": {**data["params"], "text": c.text}}
+        elif kind == "ink.draw" and isinstance(data.get("params"), dict):
+            for key in ("text", "title"):  # a callout's or panel's words
+                if not isinstance(data["params"].get(key), str):
+                    continue
+                c = speech.check(data["params"][key])
+                if c.changed:
+                    live_log.info("speech check: changed a callout (%s)", ", ".join(sorted(set(c.reasons))))
+                    data = {**data, "params": {**data["params"], key: c.text}}
         elif kind == "task.updated" and isinstance(data.get("notes"), list):
             notes = [speech.check(n).text if isinstance(n, str) else n for n in data["notes"]]
             if notes != data["notes"]:

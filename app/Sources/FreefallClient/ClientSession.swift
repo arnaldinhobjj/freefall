@@ -596,16 +596,44 @@ public final class ClientSession {
             return
         }
         guard let o = overlay, let m = latest else { return }
+        let life = Double(i.ttl_ms ?? 1200) / 1000, until = BuddyModel.now + life
+        let stays = life >= BuddyModel.closableAfter
+        if i.shape == "path" {
+            let pts = Self.points(i.params["points"]).map { p in
+                let g = m.toGlobal(p.x, p.y)
+                return CGPoint(x: g.x, y: g.y)
+            }
+            guard pts.count > 1 else { return }
+            let xs = pts.map(\.x), ys = pts.map(\.y)
+            let box = CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+            o.model.draw(.init(shape: "path", rect: box, color: Self.inkColor(i.color) ?? Theme.Palette.canopy, until: until,
+                               clip: inkClip(m), closable: stays, points: pts))
+            return
+        }
+        if i.shape == "panel" {
+            o.model.draw(.init(shape: "panel", rect: Self.area(m), color: Self.inkColor(i.color) ?? Theme.Palette.canopy,
+                               until: until, text: i.params["text"]?.string, side: i.params["side"]?.string ?? "right",
+                               closable: stays, title: i.params["title"]?.string))
+            return
+        }
         let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
         let h = i.params["h"]?.double ?? w
         let a = m.toGlobal(x, y), b = m.toGlobal(x + w, y + h)
         let color = Self.inkColor(i.color) ?? Theme.Palette.canopy
-        let life = Double(i.ttl_ms ?? 1200) / 1000
         o.model.draw(.init(shape: i.shape, rect: CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), color: color,
-                           until: BuddyModel.now + life, text: i.params["text"]?.string,
+                           until: until, text: i.params["text"]?.string,
                            clip: inkClip(m), size: i.params["size"]?.string, side: i.params["side"]?.string,
-                           closable: life >= BuddyModel.closableAfter))
+                           closable: stays))
+    }
+
+    /// `[[x, y], ...]`; anything else in the list is skipped.
+    static func points(_ v: JSONValue?) -> [(x: Double, y: Double)] {
+        guard case .array(let items)? = v else { return [] }
+        return items.compactMap { item in
+            guard case .array(let p) = item, p.count == 2, let x = p[0].double, let y = p[1].double else { return nil }
+            return (x: x, y: y)
+        }
     }
 
     /// `#rrggbb` from the brain (callout colours), else nil (the theme colour).

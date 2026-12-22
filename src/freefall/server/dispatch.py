@@ -267,6 +267,14 @@ class WireSink(Executor):
                                  "size": look["size"], "side": a["side"]},
                          color=look["color"], ttl_ms=callout_ttl_ms(getattr(s, "cfg", None)))
             return ExecResult(cmd, posted_t=s.clock.now())
+        if cmd.verb in ("draw", "panel"):
+            # Drawn by the brain, like a callout.
+            if cmd.verb == "draw" and frame is not None and stale(cmd, frame, s.ring.newest(), s.clock.now()):
+                return ExecResult(cmd, error="stale_target")
+            keys, shape = (("x", "y", "points"), "path") if cmd.verb == "draw" else (("title", "text", "side"), "panel")
+            await s.emit("ink.draw", shape=shape, params={k: cmd.args[k] for k in keys},
+                         color=cmd.args["color"], ttl_ms=callout_ttl_ms(getattr(s, "cfg", None)))
+            return ExecResult(cmd, posted_t=s.clock.now())
         if s.local:
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:

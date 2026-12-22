@@ -66,7 +66,9 @@ public final class BuddyModel: ObservableObject {
 
     /// A drawing on the overlay. Shapes: circle, rect (inspect), highlight,
     /// arrow (from `rect.origin` to `end`), label (a bubble next to `rect`),
-    /// text. Fades out over its last `fade` seconds.
+    /// text, callout, path (a freehand stroke through `points`), panel (a
+    /// titled card at one side of the display `rect` covers). Fades out over
+    /// its last `fade` seconds.
     public struct Ink: Identifiable, Equatable {
         public var id = UUID()
         public var shape: String
@@ -88,6 +90,10 @@ public final class BuddyModel: ObservableObject {
         public var closable = false
         /// Marks drawn together (an outline and its label) close together.
         public var group: UUID? = nil
+        /// Paths: the stroke, global points.
+        public var points: [CGPoint] = []
+        /// Panels: the heading above `text`.
+        public var title: String? = nil
 
         public func opacity(at t: Double) -> Double {
             guard fade > 0 else { return t < until ? 1 : 0 }
@@ -211,6 +217,8 @@ public final class BuddyModel: ObservableObject {
     public func setMicLevel(_ level: Double) { rawLevel = min(1, max(0, level)) }
 
     public func draw(_ i: Ink) {
+        // One panel on each side of a display: a new one takes its place.
+        if i.shape == "panel" { ink.removeAll { $0.shape == "panel" && $0.side == i.side && $0.rect == i.rect } }
         ink.append(i)
         if ink.count > 24 { ink.removeFirst(ink.count - 24) }
         pruneInk()
@@ -226,7 +234,7 @@ public final class BuddyModel: ObservableObject {
     /// The area a mark covers on screen, or nil while its text is not drawn yet.
     func bounds(of i: Ink) -> CGRect? {
         switch i.shape {
-        case "label", "callout": return inkBox[i.id]
+        case "label", "callout", "panel": return inkBox[i.id]
         case "arrow":
             guard let e = i.end else { return nil }
             return CGRect(x: min(i.rect.minX, e.x), y: min(i.rect.minY, e.y),

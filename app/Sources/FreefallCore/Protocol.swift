@@ -492,7 +492,7 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
 }
 
 public struct InkDraw: Codable, Equatable, Sendable {
-    public var shape: String  // circle | rect | arrow | line | text | clear
+    public var shape: String  // circle | rect | arrow | line | text | clear | callout | path | panel
     public var params: JSONValue
     public var color: String?
     public var ttl_ms: Int?
