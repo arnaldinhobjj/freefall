@@ -250,7 +250,33 @@ class LiveAgent:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+            # A dropped socket (the backend reconnects by itself, or its event
+            # stream ends and closes Live) must not end this loop: the mic
+            # would stay deaf for the rest of the session. Try the same chunk
+            # again for a moment, so no word is lost.
+            for attempt in range(20):
+                try:
+                    await self.backend.send_audio(pcm, 24000)
+                    break
+                except Exception as exc:
+                    if attempt == 0:
+                        self._send_failed("audio", exc)
+                    await asyncio.sleep(0.1)
+
+    def _send_failed(self, what: str, exc: Exception) -> None:
+        self.metrics.errors.append(f"{what}: {type(exc).__name__}: {exc}"[:200])
+        del self.metrics.errors[:-50]
+        live_log.info("live could not send %s: %s", what, type(exc).__name__)
+
+    async def _send_frame(self, frame: Frame, note: str = "") -> bool:
+        """send_frame, except that a failure counts as "not sent": the next
+        frame tries again (see _audio)."""
+        try:
+            return await self.backend.send_frame(frame, note)
+        except Exception as exc:
+            self._send_failed("frame", exc)
+            await asyncio.sleep(0.1)
+            return False
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -283,7 +309,7 @@ class LiveAgent:
                 await asyncio.sleep(0.1)
                 continue
             last_sent = time.monotonic()
-            if await self.backend.send_frame(f):
+            if await self._send_frame(f):
                 self.metrics.frames_sent += 1
 
     async def _changes(self) -> None:
@@ -297,7 +323,7 @@ class LiveAgent:
                 f = ring.newest()
                 idle = getattr(self.backend, "idle_s", 0.0)
                 if f is not None and prev is not None and idle > self.keepalive_s:
-                    await self.backend.send_frame(f)  # keeps the 120 s idle timer away
+                    await self._send_frame(f)  # keeps the 120 s idle timer away
                 continue
             # Wait out the gap, but wake early when the user starts talking.
             while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
@@ -317,7 +343,7 @@ class LiveAgent:
             if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
                 send, note = self._crop(f, img, box)
                 self.metrics.crops_sent += 1
-            if await self.backend.send_frame(send, note):
+            if await self._send_frame(send, note):
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
