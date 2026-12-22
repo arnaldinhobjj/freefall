@@ -20,7 +20,7 @@ PAGES['oceanviewhotel.com/ocean-suite'] = (p, again) => p.append(h('h1', {}, 'Oc
 
 const MORE = {
   Preview: { name: 'Preview', rect: [140, 50, 760, 560], title: () => 'Neon City.jpg', render(body) {
-    const set = () => { state.wallpaper = 'Neon City'; Sim.log('wallpaper', {}); document.body.style.background = 'linear-gradient(160deg,#ff2d95,#3d1a78 60%,#0bd3d3)'; };
+    const set = () => { state.wallpaper = 'Neon City'; Sim.log('wallpaper', {}); document.body.style.background = getComputedStyle(pic).background; };
     body.append(h('div', { class: 'row tool' }, btn('Zoom In', () => {}), btn('Zoom Out', () => {}), h('span', { style: 'flex:1' }), btn('More', e => menu(e.clientX, e.clientY + 10, [['Rotate Left', () => {}], ['Set Desktop Picture', set], ['Print…', () => {}]]))));
     const pic = thumb('Neon City', 'Neon City'); pic.style.cssText += 'width:680px;height:430px;margin:14px auto';
     pic.addEventListener('contextmenu', e => menu(e.clientX, e.clientY, [['Copy', () => {}], ['Set Desktop Picture', set]]));
