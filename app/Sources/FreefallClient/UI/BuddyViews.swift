@@ -212,6 +212,8 @@ public struct ConfirmPill: View {
         self.onCancel = onCancel
     }
 
+    static func wraps(_ summary: String) -> Bool { summary.count > 50 }
+
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
         HStack(spacing: 8) {
@@ -223,7 +225,11 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            // A long one (it can carry the price) wraps, so the buttons stay on screen.
+            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+                .lineLimit(Self.wraps(summary) ? 6 : 1)
+                .frame(width: Self.wraps(summary) ? 360 : nil, alignment: .leading)
+                .padding(.vertical, Self.wraps(summary) ? 8 : 0)
             Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
@@ -235,8 +241,8 @@ public struct ConfirmPill: View {
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
-        .frame(height: 34)
-        .floatingSurface(Capsule(), material: .ultraThinMaterial)
+        .frame(minHeight: 34)
+        .floatingSurface(RoundedRectangle(cornerRadius: 17, style: .continuous), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")

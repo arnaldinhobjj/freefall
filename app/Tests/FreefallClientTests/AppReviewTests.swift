@@ -9,6 +9,25 @@ import Testing
 @Suite struct AppReviewTests {
     // MARK: Approval cards
 
+    @Test func thePillStaysOnAScreenThatIsThere() {
+        let main = CGRect(x: 0, y: 0, width: 1000, height: 800), right = CGRect(x: 1000, y: 0, width: 500, height: 400)
+        #expect(BuddyModel.pillScreen(tip: CGPoint(x: 1200, y: 50), screens: [main, right]) == right)
+        #expect(BuddyModel.pillScreen(tip: CGPoint(x: 1200, y: 50), screens: [main]) == main)  // unplugged
+        #expect(BuddyModel.pillScreen(tip: CGPoint(x: 1000, y: 50), screens: [main, right]) == right)  // one screen, not both
+        #expect(BuddyModel.pillScreen(tip: .zero, screens: []) == nil)
+    }
+
+    @Test func thePillIsAlwaysAllOnScreen() {
+        let screen = CGSize(width: 1000, height: 800), pill = CGSize(width: 400, height: 34)
+        func center(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            BuddyModel.pillCenter(body: CGPoint(x: x, y: y), pill: pill, screen: screen)
+        }
+        #expect(center(500, 300) == CGPoint(x: 500, y: 300 + Theme.Buddy.pillGap + 15))  // room: under the buddy
+        for p in [center(5, 795), center(995, 795), center(1200, -50), center(-300, 2000)] {
+            #expect(p.x >= 200 && p.x <= 800 && p.y >= 17 && p.y <= 783)
+        }
+    }
+
     @MainActor @Test func aCardStaysUpAsLongAsTheBrainWaits() {
         let o = OverlayController()
         let s = ClientSession(config: SessionConfig(), overlay: o)

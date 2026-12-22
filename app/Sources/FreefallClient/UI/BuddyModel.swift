@@ -142,6 +142,8 @@ public final class BuddyModel: ObservableObject {
     /// Off by default: Freefall's pointer is its own, like a second person's.
     /// It stays where it last worked instead of trailing the user's mouse.
     public var followPointer = false
+    /// Every display (Quartz global points), main first; set by the overlay.
+    var screens: [CGRect] = []
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     @Published public private(set) var inkClose: InkClose?
@@ -171,6 +173,25 @@ public final class BuddyModel: ObservableObject {
     }
 
     public static var now: Double { CACurrentMediaTime() }
+
+    /// The one display that shows the pill: the one the tip is on, else the
+    /// nearest (its display was unplugged, or the tip is just off an edge).
+    static func pillScreen(tip: CGPoint, screens: [CGRect]) -> CGRect? {
+        func distance(_ r: CGRect) -> CGFloat {
+            hypot(max(r.minX - tip.x, 0, tip.x - r.maxX), max(r.minY - tip.y, 0, tip.y - r.maxY))
+        }
+        return screens.first { $0.contains(tip) } ?? screens.min { distance($0) < distance($1) }
+    }
+
+    /// Where the pill's centre goes on a screen of `size`: under the buddy
+    /// (`body`, its centre), moved as little as needed to stay all on screen.
+    static func pillCenter(body: CGPoint, pill: CGSize, screen size: CGSize) -> CGPoint {
+        func clamp(_ v: CGFloat, _ half: CGFloat, _ length: CGFloat) -> CGFloat {
+            max(half + 8, min(v, length - half - 8))
+        }
+        return CGPoint(x: clamp(body.x, pill.width / 2, size.width),
+                       y: clamp(body.y + Theme.Buddy.pillGap + 15, pill.height / 2, size.height))
+    }
 
     // MARK: - Commands from the session
 

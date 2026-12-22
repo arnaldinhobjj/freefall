@@ -53,6 +53,11 @@ struct OverlayRootView: View {
         let pose = model.pose
         let tip = local(pose.tip)
         let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
+        let screen = CGRect(origin: origin, size: size)
+        // An approval shows even with "Show the buddy" off: nobody can answer
+        // a card they cannot see.
+        let showsPill = (model.visible || model.confirm != nil)
+            && BuddyModel.pillScreen(tip: pose.tip, screens: model.screens) == screen
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
@@ -105,19 +110,28 @@ struct OverlayRootView: View {
                         .position(x: x, y: up ? center.y - reach : center.y + reach)
                         .allowsHitTesting(false)
                 }
-                // Pill: centred on the body centre, its centre 22 pt + half height below it.
+            }
+            if showsPill {
+                // Pill: centred on the body centre, its centre 22 pt + half height below it,
+                // and always all on screen (its size is the last one drawn).
+                let pill = model.pillRect?.size ?? CGSize(width: 420, height: 34)
+                let at = BuddyModel.pillCenter(body: center, pill: pill, screen: size)
                 PillContent(model: model, time: pose.time)
                     .background(GeometryReader { g in
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
                     .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+                    .position(at)
             }
         }
         .coordinateSpace(name: "overlay")
         .frame(width: size.width, height: size.height)
         .onPreferenceChange(PillFrameKey.self) { r in
-            model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
+            if !r.isNull {
+                model.pillRect = r.offsetBy(dx: origin.x, dy: origin.y)
+            } else if let p = model.pillRect, screen.intersects(p) {  // not when it moved to another display
+                model.pillRect = nil
+            }
         }
         .accessibilityHidden(model.confirm == nil)
     }
@@ -372,6 +386,7 @@ public final class OverlayController {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
         }
+        model.screens = Displays.all().map { CGRect(x: $0.x, y: $0.y, width: $0.widthPt, height: $0.heightPt) }
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
