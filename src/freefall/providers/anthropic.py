@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import Frame, Message, ModelRefused, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
 
@@ -78,7 +78,7 @@ class AnthropicProvider:
                     self.timing.truncated = True
                 if stop == "refusal":
                     # The text so far must not be used: never let its cut-off last line run.
-                    raise ProviderError("Anthropic: the model refused this request")
+                    raise ModelRefused("Anthropic: the model refused this request")
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")

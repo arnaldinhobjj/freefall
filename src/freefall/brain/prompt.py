@@ -94,7 +94,7 @@ point "Click the \\"Apply\\" button"   (one click, double click, right click or 
 ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
 press #N                  (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
-type #N "text"            (focus field #N and type into it)
+type #N "text"            (focus field #N and type; in a one-line field this replaces the old text)
 focus #N                  (focus element #N)
 - Prefer these over coordinates whenever the element you need is in the list: they are faster and do not miss.
 - Use coordinates only for things the list does not have. If an element command fails with stale_target, the app changed: use the next turn's list.

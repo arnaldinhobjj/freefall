@@ -362,6 +362,7 @@ class Session:
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.conversation = []  # other modes: (when, request, outcome), oldest first
+        self.left_undone: dict | None = None  # the task that just ended in an error or unfinished (carry_on)
         self.last_turn: tuple[float, bool, str] | None = None  # (when, ended on a question, what it was about)
         self.guard_refresh = None
         self.guard_stopped = False
@@ -921,6 +922,8 @@ class Session:
         request. Off with start_on_partial = false or without a decider key."""
         if not getattr(self.cfg, "start_on_partial", True) or self.live is not None:
             return False
+        if self.pending_undone():
+            return False  # the whole sentence decides whether it corrects that task
         if not (self.permissions == "full_access" or self.mode in ("dry-run", "guide")):
             return False
         vendor, _ = split_spec(self.cfg.decider or "")
@@ -1118,10 +1121,10 @@ class Session:
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
-                # Only from a client bound to one target app: its tables hold
-                # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
-                    raise ValueError("element tables need a client with a target app")
+                # The target app's elements and nothing else, or, when the
+                # whole screen is shared, those the app in front shows.
+                if self.local:
+                    raise ValueError("element tables need a client")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
@@ -1202,7 +1205,7 @@ class Session:
             gate=WireGate(self, decision),
             printer=_trace,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=None if self.local else self.elements,
             telemetry=self.telemetry,
             learner=self.learner,
             config=BrainConfig(
@@ -1298,6 +1301,28 @@ class Session:
     def remember_turn(self, request, outcome):
         self.conversation.append((self.clock.now(), request[:300], (outcome or "(nothing)")[:900]))
         del self.conversation[:-CONVERSATION]
+
+    def keep_undone(self, b, t, held):
+        """The task ended in an error or unfinished: a correction soon after
+        goes on with it. Not when the user held one of its steps back: going
+        on could send what they stopped."""
+        self.left_undone = None
+        cfg, confirmed = getattr(b, "cfg", None), list(getattr(b, "confirmed", []))
+        denied = any("(denied:" in c and "(denied: same " not in c for c in confirmed)
+        if cfg is None or cfg.guide or cfg.dry_run or denied or getattr(b.gate, "refused", False) or self.withdrawn != held:
+            return
+        self.left_undone = {"t": self.clock.now(), "task": (b.task or t.title)[-2000:], "mode": self.mode,
+                            "confirmed": confirmed, "touched": dict(b.touched), "notes": list(self.tasks.notes(t.id))[-5:]}
+
+    def pending_undone(self):
+        u = self.left_undone
+        return u if u and self.clock.now() - u["t"] <= JUST_DID_S and u["mode"] == self.mode else None
+
+    def carry_on(self, text):
+        """The unfinished task that `text` corrects, or None. Asked once:
+        any other request leaves that task behind."""
+        u, self.left_undone = self.pending_undone(), None
+        return u if u and not is_no(text) and not is_stop(text) and steer.continues(text) else None
 
     def idle(self):
         if self.stopping or self.live_acting or (self.job and not self.job.done()):
@@ -1501,10 +1526,24 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, partial=partial)
         self.stopped.discard(t.id)
         self.current = t.id
-        live_log.info("task %s started: mode=%s provider=%s%s", t.id, self.mode, provider or self.cfg.provider,
-                      " (from a partial transcript)" if partial else "")
+        live_log.info("task %s started: mode=%s model=%s judge=%s%s", t.id, self.mode,
+                      getattr(b.provider, "name", "") or provider or self.cfg.provider,
+                      getattr(b.decider, "name", None) or "none", " (from a partial transcript)" if partial else "")
         b.gate_extra = self.gate_extra(text)
-        self.job = asyncio.create_task(self.plan(b, t, ask=ask))
+        undone = self.carry_on(text)
+        if key is not None:
+            undone = None  # a task picked from the list is its own request
+        request = None
+        if undone:
+            request = f"{undone['task']}\nThat stopped before it was finished. The user then said: {text}"
+            # What ran is already on screen: the planner and the done check read it.
+            b.confirmed, b.touched = undone["confirmed"], undone["touched"]
+            b.hints.append("The steps above ran before it stopped. Look at the screen, keep what worked, and finish the "
+                           "whole task with what the user just said.")
+            if undone["notes"]:
+                b.hints.append("Notes from before it stopped: " + " | ".join(undone["notes"]))
+            live_log.info("task %s carries on an unfinished one", t.id)
+        self.job = asyncio.create_task(self.plan(b, t, ask=ask, request=request))
         self.job_brain = b
         return self.describe(t)
 
@@ -1630,10 +1669,15 @@ class Session:
         await self.publish_tasks()
         await self.label("Listening")
 
-    async def plan(self, b, t, ask=False):
+    async def plan(self, b, t, ask=False, request=None):
+        """request: the whole task when `t.title` only corrects an earlier one."""
+        held = self.withdrawn
         try:
             await self.publish_tasks()
-            if ask and not await self.permitted(t.title):
+            shown = t.title
+            if request:  # the read-back names the whole of it
+                shown = f"{t.title.rstrip(' .')[:110]}, and finish: {' '.join(request.split())[:80]}"
+            if ask and not await self.permitted(shown):
                 live_log.info("task %s: not confirmed", t.id)
                 return await self.not_confirmed(t)
             await self.label("Thinking")
@@ -1649,7 +1693,7 @@ class Session:
                 limit += bc.coach_max_steps * bc.coach_wait_s
             async with asyncio.timeout(limit) as self.deadline:
                 await self.fresh()
-                result = await b.run(t.title)
+                result = await b.run(request or t.title)
                 if result.status in ("runaway", "max_turns"):
                     await b.check_unfinished(result)
             if self.job_brain is b:
@@ -1673,26 +1717,34 @@ class Session:
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
                 message = "Task ended without verification"
-                if result.status in ("runaway", "max_turns"):
+                if result.status in ("runaway", "max_turns", "timeout", "error"):
+                    self.keep_undone(b, t, held)
+                if result.status == "timeout":
+                    result.summary = "It took too long"
+                if result.status in ("runaway", "max_turns", "error", "timeout"):
                     message = result.summary = self.unfinished(t.title, result.summary)
                 if "openrouter_privacy" in (result.error or ""):
                     # A fixed sentence, not the provider's error text.
                     message = ("No OpenRouter host for this model keeps zero data retention. Pick another "
                                "model, or set openrouter_privacy = \"deny\" or \"\" in the config.")
+                    result.summary = message
                 await self.emit("error", code=result.status, message=message)
             await self.speak_outcome(result.status, result.summary, said=bool(getattr(b, "said", None)))
         except TimeoutError:
             live_log.info("task %s ended: timeout", t.id)
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
+            self.keep_undone(b, t, held)
             self.tasks.note(message, t.id)
             await self.emit("error", code="timeout", message=message)
             await self.speak_outcome("timeout")
         except Exception as exc:
             live_log.info("task %s ended: failed (%s)", t.id, type(exc).__name__)
             self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
-            await self.speak_outcome("error")
+            self.keep_undone(b, t, held)
+            message = self.unfinished(t.title, "Something went wrong inside Freefall")
+            await self.emit("error", code="task", message=message)
+            await self.speak_outcome("error", message)
         finally:
             self.deadline = None
             if self.job_brain is b:
@@ -1739,9 +1791,9 @@ class Session:
         """Hands free there is no screen to glance at: say how a task ended,
         as Skydive does. Nothing when the planner already spoke this task,
         when it asked the user something, or when the user stopped it."""
-        if not self.hands_free() or (said and status not in ("runaway", "max_turns")) or status in ("asked", "stopped"):
+        if not self.hands_free() or (said and status not in ("runaway", "max_turns", "error", "timeout")) or status in ("asked", "stopped"):
             return
-        if status in ("runaway", "max_turns") and summary:
+        if status in ("runaway", "max_turns", "error", "timeout") and summary:
             await self.emit("say", text=summary)
             return
         if status == "done":
@@ -2236,6 +2288,8 @@ class Session:
         # "Turn Live off" needs no name: nobody says that to anyone else. The
         # reminder's own words go on after it. "Stop listening" does.
         off = bool(LIVE_OFF.match(strip_wake(text))) and ("stop" not in words or LEADING_WAKE.match(text) is not None)
+        if short and self.STOP_WORDS & words:
+            self.left_undone = None
         # Before the echo check: a one-word "Stop." is all echo of any line
         # of Freefall's that said "stop".
         if (busy or self.card_waiting()) and short and self.STOP_WORDS & words:
@@ -2464,6 +2518,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self.left_undone = None  # stopped: no later sentence brings it back
         try:
             self.audio.clear()
             # A partial-transcript watcher holds its own copy of the audio: end

@@ -332,9 +332,9 @@ def test_the_same_click_too_often_in_a_row_is_refused():
     brain, provider, backend, _ = make(script, max_repeats=3)
     result = asyncio.run(brain.run("test"))
     verdicts = [t.extra.get("verdict") for t in result.timings[:5]]
-    assert verdicts == ["allow", "allow", "allow", "deny", "deny"]
-    assert result.timings[3].extra["reason"] == "same click 4 times in a row"
-    assert [e.kind for e in backend.posted].count("mouse_down") == 3
+    assert verdicts == ["allow", "allow", "deny", "deny", "deny"]
+    assert result.timings[2].extra["reason"] == "same spot 3 times on one screenshot"
+    assert [e.kind for e in backend.posted].count("mouse_down") == 2
     assert any("Try another way" in f for f in brain.feedback)
 
 

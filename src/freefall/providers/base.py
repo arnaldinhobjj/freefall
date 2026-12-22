@@ -46,6 +46,10 @@ class ProviderError(RuntimeError):
         super().__init__(*(redact(a) if isinstance(a, str) else a for a in args))
 
 
+class ModelRefused(ProviderError):
+    """The model declined to answer (its own stop reason, not an HTTP error)."""
+
+
 @dataclass
 class StreamTiming:
     """Wall-clock marks (time.monotonic seconds) for one streamed request."""

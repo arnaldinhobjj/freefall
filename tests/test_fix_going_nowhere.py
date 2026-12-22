@@ -235,3 +235,33 @@ def test_opening_an_app_is_not_yet_the_task(first, turns):
     result = asyncio.run(brain.run("find a free slot and book it"))
     assert result.status == "done"
     assert ("click 9 9" in [t.command for t in result.timings]) is (turns == 2)
+
+
+def test_the_same_spot_is_not_clicked_three_times_blind():
+    """Mac test: three clicks on one heading in Finder, all on one screenshot."""
+    brain, provider, _, _ = live("click 5 5\nclick 5 5\nclick 5 5\n", 'click 9 9\ndone "x"\n', max_turns=9)
+    result = asyncio.run(brain.run("open the folder"))
+    assert [t.extra.get("verdict") for t in result.timings][:3] == ["allow", "allow", "deny"]
+    assert "it already ran 2 times" in provider.calls[1]["messages"][1].content
+
+
+def test_no_done_while_the_old_text_is_only_selected():
+    """slides-02: "Done." with the Height field selected and nothing typed."""
+    brain, _, _, _ = live("click 5 5\npress cmd+a\n", 'type "4"\ndone "Set."\n', max_turns=9, early_done_threshold=0.8)
+    result = asyncio.run(brain.run("make the bar 4 high"))
+    assert 'type "4"' in [t.command for t in result.timings]
+
+
+def test_show_me_ends_once_it_is_shown():
+    brain, provider, _, _ = live(*['point 9 9 "Format menu"\n'] * 5, max_turns=9)
+    result = asyncio.run(brain.run("show me where the Format menu is"))
+    assert result.status == "done" and len(provider.calls) == 2
+
+
+@pytest.mark.parametrize("url, model, sized", [
+    ("http://localhost:8090/v1", "mlx-community/Qwen3-VL-30B-A3B-Instruct-4bit", True),
+    ("http://localhost:11434/v1", "qwen3-vl:8b", False), ("https://example.com/v1", "mlx-community/x", False)])
+def test_a_local_mlx_server_gets_a_picture_it_can_aim_on(url, model, sized):
+    from freefall.providers.openai_compatible import OpenAICompatibleProvider
+
+    assert ("max_pixels" in OpenAICompatibleProvider(model, None, url).payload([], [], 10)) is sized
