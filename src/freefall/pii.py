@@ -16,7 +16,8 @@ CARD = re.compile(r"\b(?:\d[ -]?){12,18}\d\b")
 SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b")
 PHONE = re.compile(r"(?<![\w+:.])\+?\(?\d[\d ().-]{6,}\d(?![\w:.])")
-DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}")
+# A whole date, not the first digits of a longer number (01.23.45.67.89).
+DATE = re.compile(r"(?<![\d+])(?<!\d[./-])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2}))(?![./-]?\d)")
 
 
 def _luhn(digits: str) -> bool:

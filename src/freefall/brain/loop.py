@@ -259,10 +259,14 @@ class Brain:
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         self._failures: dict[tuple[str, str], int] = {}  # (verb, error) -> times this task
+        self._turn_open: str | None = None  # the app this turn's plan opens
+        self._plan_base: Frame | None = None  # the screen this turn's plan was written for
+        self._waiting = False  # in `wait window` or `wait for`: a new window is what the plan wants
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self._user_acted = False  # guide coaching: the screen changed while waiting
         self._shown_t: float | None = None  # guide coaching: when this turn first showed a step
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        self._turn_wrote: set[str] = set()  # verbs this turn wrote, malformed lines included
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -478,7 +482,13 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()  # waiting changes nothing: no gate, no client
             timing.dispatched_t = self.clock.now()
-            outcome = await self._wait_until(cmd)
+            self._waiting = cmd.args["until"] in ("window", "element")
+            try:
+                outcome = await self._wait_until(cmd)
+            finally:
+                self._waiting = False
+            if outcome in ("a window opened", "a window closed", "found"):
+                self._plan_base = self.ring.newest()  # the change the plan waited for: not a surprise
             self.confirmed.append(f"{cmd.as_written} ({outcome})")
             timing.extra["wait"] = outcome
             self._finish_timing(timing)
@@ -534,6 +544,8 @@ class Brain:
         if cmd.verb in MUTATING:
             self._actions += 1
             self._turn_acts.append(cmd.as_written)
+            if cmd.verb == "open":
+                self._turn_open = cmd.args["text"]
         res = await self.executor.execute(cmd, frame)
         if res.exec:
             timing.extra["exec"] = res.exec
@@ -940,8 +952,10 @@ class Brain:
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    self._turn_wrote.update(p.raw.split()[:1])
                     continue
                 n_cmds += 1
+                self._turn_wrote.add(p.verb)
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
@@ -976,7 +990,11 @@ class Brain:
                 else:
                     parser.feed(chunk)
             else:
-                handle(parser.flush(), self.clock.now(), line_start)
+                if getattr(getattr(self.provider, "timing", None), "truncated", False):
+                    if not done_queued:
+                        self._reply_cut_off(turn, parser)
+                else:
+                    handle(parser.flush(), self.clock.now(), line_start)
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -1000,6 +1018,17 @@ class Brain:
                     pass
         return n_cmds, stopped, text_parts, parser
 
+    def _reply_cut_off(self, turn: int, parser: LineParser) -> None:
+        """The reply hit the token limit. Its unfinished last line must not run:
+        `click 412 2` may be the start of `click 412 230`. Whole lines ran."""
+        cut, parser.buffer = parser.buffer.strip(), ""
+        self._turn_wrote.add("(cut off)")  # more was coming: not a question to the user
+        at = f" in the middle of this line, which did not run: {cut[:80]!r}" if cut else ""
+        self.print(f"reply cut off at the token limit{at}")
+        self._log("reply_cut_off", raw=cut, turn=turn)
+        self.feedback.append(f"Your last reply was too long and was cut off{at}. The complete lines before it were "
+                             "handled. Continue from there with fewer lines; split long text into several type lines.")
+
     def _turn_done(self, turn: int, n_cmds: int, text_parts: list[str], parser: LineParser) -> None:
         """Log the finished turn and tell the model when it wrote no command."""
         pt = getattr(self.provider, "timing", None)
@@ -1017,30 +1046,36 @@ class Brain:
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
         )
-        if n_cmds == 0:
+        if n_cmds == 0 and not getattr(pt, "truncated", False):
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
-        no pointing or inspecting, no done."""
-        return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+        no pointing or inspecting, no done. Lines it wrote that did not run
+        (malformed, or dropped when the screen changed) count too: it meant to act."""
+        return "say" in self._turn_verbs and self._turn_verbs | self._turn_wrote <= {"say", "note", "task"}
 
     async def _replan_watch(self, request_t: float) -> None:
         """Mid-stream stale-plan detection: an unexpected screen change (not
         right after our own action) triggers a `needs_replan` question."""
         checked_seq = 0
-        base = self.ring.newest()  # what the planner was shown
+        self._plan_base = self.ring.newest()  # what the planner was shown
         base_front = self.frontmost_app()
         while True:
             await asyncio.sleep(0.1)
             f = self.ring.newest()
-            if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
+            if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq or self._waiting:
                 continue
+            front = self.frontmost_app()
+            if self._turn_open and front and front != base_front and same_app(self._turn_open, front):
+                # The app this plan opened came to the front, however long it took to start.
+                self._plan_base, base_front = f, front
             if self._last_dispatch_t is not None and f.t - self._last_dispatch_t < 1.0:
                 continue
             checked_seq = f.seq
+            base = self._plan_base
             shift = self._focus_shift(f, base, base_front)
             if shift:
                 # A dialog or another app took over on its own: the rest of
@@ -1150,7 +1185,7 @@ class Brain:
         front = self.frontmost_app()
         a = name.strip().lower().removesuffix(".app").strip()
         b = (front or "").strip().lower().removesuffix(".app").strip()
-        return bool(a and b) and (a == b or (len(a) >= 3 and a in b))
+        return bool(a and b) and (a == b or (len(a) >= 3 and re.search(rf"(?<!\w){re.escape(a)}(?!\w)", b) is not None))
 
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.
@@ -1272,6 +1307,8 @@ class Brain:
             self._inspected = self._showed = self._refused_turn = False
             self._shown_t = None
             self._turn_verbs = set()
+            self._turn_wrote = set()
+            self._turn_open = None
             previous_acts, self._turn_acts = self._turn_acts, []
             previous_failed, self._turn_failed = self._turn_failed, False
             turn_task = asyncio.create_task(self._turn(turn))
@@ -1334,7 +1371,7 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
-            if self._done_summary is None and self._asked():
+            if self._done_summary is None and not stopped and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.

@@ -34,6 +34,8 @@ ACTIONABLE = {
     "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXLink",
     "AXDisclosureTriangle", "AXTab", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXCell", "AXRow",
     "AXSlider", "AXIncrementor", "AXColorWell",
+    # The Windows and Linux clients send plain role names (clients/core/src/privacy.rs).
+    "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider",
 }
 
 

@@ -57,6 +57,7 @@ class LocalLiveBackend:
         self.calls = 0
         self.dropped = 0
         self.closed = False
+        self.epoch = 0  # goes up at a Stop: transcripts of older speech are dropped
         # While a long sentence is still being spoken: transcribe what was
         # said so far every partial_every_s seconds and hand it over as a
         # `hear_partial` call, so the session can start on a request before
@@ -98,6 +99,16 @@ class LocalLiveBackend:
                     self.dropped += 1  # transcription far behind: keep the mic loop moving
                     log.warning("live dropped a sentence: speech-to-text is %d sentences behind", self.utterances.qsize())
 
+    def drop_pending(self) -> None:
+        """The user pressed Stop: forget speech that has not become a request
+        yet (still open, waiting, or being transcribed), as push to talk does."""
+        self.epoch += 1
+        while not self.utterances.empty():
+            self.utterances.get_nowait()
+        if self.vad.flush():
+            self.q.put_nowait(LiveEvent("activity", active=False))
+        self.ended = self.utt  # a partial still being transcribed is too late
+
     def _maybe_partial(self, pcm: bytes) -> None:
         """One partial transcription at a time, at most every partial_every_s
         of audio, from 1.2 s in (a short request needs none)."""
@@ -137,6 +148,7 @@ class LocalLiveBackend:
             pcm = await self.utterances.get()
             if pcm is None:
                 return
+            epoch = self.epoch
             try:
                 text = (await self.stt.transcribe(pcm, RATE)).strip()
             except asyncio.CancelledError:
@@ -144,6 +156,9 @@ class LocalLiveBackend:
             except Exception as exc:
                 log.warning("live speech-to-text %s failed: %s", self.stt_name, type(exc).__name__)
                 await self.q.put(LiveEvent("error", text=f"speech-to-text: {type(exc).__name__}: {exc}"[:200]))
+                continue
+            if epoch != self.epoch:
+                log.info("live dropped a sentence: said before Stop")
                 continue
             if not text:
                 log.info("live dropped a sentence: speech-to-text heard no words (%.1f s of audio)", len(pcm) / 2 / RATE)

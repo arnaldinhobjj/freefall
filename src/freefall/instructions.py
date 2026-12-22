@@ -43,9 +43,15 @@ ADD = re.compile(
 )
 # "always ..." / "never ..." alone state a rule too, but "never mind" does not.
 ALWAYS = re.compile(r"^(?:please\s+)?((?:always|never)\s+(?!mind\b|gonna\b|going\b|let me go\b).{3,})$", re.I | re.S)
-OWN = r"(?:all\s+)?(?:of\s+)?(?:your\s+(?:custom\s+)?|(?:my|the)\s+custom\s+)(?:instructions?|rules)(?:\s+please)?$"
-SHOW = re.compile(rf"^(?:what(?:'s| is| are)|show(?: me)?|list|tell me|read(?: me)?)\s+(?:{OWN}|my\s+(?:instructions?|rules)$)", re.I)
+# What may follow "your instructions". Anything else is about other rules or a
+# file ("the rules of chess", "delete the rules file"): a task.
+TAIL = r"(?:[\s,]+(?:please|now|right now|again|for me|so far|today|you have|you follow))*[\s?]*$"
+OWN = r"(?:all\s+)?(?:of\s+)?(?:your\s+(?:custom\s+)?|(?:my|the)\s+custom\s+)(?:instructions?|rules)" + TAIL
+SHOW = re.compile(
+    r"^(?:what(?:'s| is| are)|show(?: me)?|list|tell me|read(?: me)?)\s+"
+    rf"(?:{OWN}|my\s+(?:instructions?|rules){TAIL})", re.I)
 CLEAR = re.compile(rf"^(?:please\s+)?(?:forget|clear|delete|remove|reset|erase)\s+{OWN}", re.I)
+# "delete that email" is a task: only "forget" may leave out "the rule".
 REMOVE = re.compile(
     r"^(?:please\s+)?(?:forget\s+(?:that|about)|(?:forget|remove|delete|drop)\s+(?:the|your)\s+(?:rule|instruction)"
     r"(?:\s+(?:that|about))?)\s+(.{3,})$", re.I | re.S)
@@ -90,9 +96,15 @@ def path(cfg: Any) -> Path | None:
 def load(cfg: Any) -> list[str]:
     p = path(cfg)
     try:
-        raw = p.read_text(encoding="utf-8") if p else ""
-    except (OSError, ValueError):
+        data = p.read_bytes() if p else b""
+    except OSError:
         return []
+    try:
+        raw = data.decode("utf-8-sig")
+    except ValueError:
+        # Saved by an editor in another encoding. Reading it as empty would
+        # make the next "remember that" overwrite every line.
+        raw = data.decode("cp1252", "replace")
     lines = [clean(x) for x in raw.splitlines() if x.strip() and not x.lstrip().startswith("#")]
     return [x for x in lines if x][:MAX_LINES]
 

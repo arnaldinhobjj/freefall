@@ -45,6 +45,19 @@ ORDINALS = {
 STOP = {"the", "a", "an", "on", "in", "of", "to", "at", "for", "please", "that", "this", "it", "one", "item", "element", "named", "called", "labeled", "with", "list", "page", "screen", "window", "click", "open", "press", "tap"}
 INTERACTIVE = TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
 
+# Windows and Linux clients send short role names (clients/windows/src/uia.rs,
+# clients/linux/src/atspi.rs).
+CLIENT_ROLES = {
+    "button": "AXButton", "field": "AXTextField", "combobox": "AXComboBox", "link": "AXLink", "tab": "AXTab",
+    "menuitem": "AXMenuItem", "checkbox": "AXCheckBox", "radio": "AXRadioButton", "cell": "AXCell", "row": "AXRow",
+    "text": "AXStaticText", "image": "AXImage",
+}
+
+
+def role_of(c: dict) -> str:
+    role = c.get("role") or ""
+    return CLIENT_ROLES.get(role, role)
+
 
 def words(text: str) -> list[str]:
     out = []
@@ -85,7 +98,7 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     else:
         hit = sum(1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2))
         s = hit / len(target_words)
-    role = c.get("role", "")
+    role = role_of(c)
     if roles:
         s = s + 0.3 if role in roles else s * 0.5
     if role == "AXStaticText":
@@ -113,6 +126,13 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     best = max(s for s, _ in scored)
     if best < threshold:
         return None
+    if ordinal is not None and content:
+        # "last name field", "First Avenue": the ordinal is part of the name
+        # when an element carries it next to all the other words.
+        named = [(s, c) for s, c in scored if s >= threshold
+                 and {t for t in toks if t in ORDINALS} | set(content) <= set(words(candidate_text(c)))]
+        if named:
+            ordinal, scored = None, named
     if ordinal is None:
         s, c = max(scored, key=lambda sc: (sc[0], -sc[1].get("y", 0)))
         return c, s
@@ -122,9 +142,9 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     group = [(s, c) for s, c in scored if s >= best - 0.15]
     counts: dict[str, int] = {}
     for _, c in group:
-        counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
+        counts[role_of(c)] = counts.get(role_of(c), 0) + 1
     role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
-    ordered = sorted((c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
+    ordered = sorted((c for _, c in group if role_of(c) == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
     if not ordered:
         return None
     i = len(ordered) - 1 if ordinal == -1 else ordinal - 1
@@ -170,6 +190,8 @@ class ProviderGrounder:
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0
         self.output_tokens += getattr(t, "output_tokens", 0) or 0
+        if getattr(t, "truncated", False):
+            text = text[:text.rfind("\n") + 1]  # a cut-off last line can hold half a coordinate
         for line in text.splitlines():
             if grid:
                 p = parse_line(line, width=GRID + 1, height=GRID + 1)

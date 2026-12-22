@@ -36,6 +36,7 @@ use serde_json::Value;
 use crate::Platform;
 use crate::commands::{Command, element_text};
 use crate::decide::{self, Answer, Decider, LocalDecider, risk_level};
+use crate::keys::is_modifier;
 use crate::mapping::Frame;
 
 fn re(p: &str) -> Regex {
@@ -119,6 +120,12 @@ pub const TERMINAL_APPS: &[&str] = &[
     "tilix",
 ];
 pub const RETURN_KEYS: &[&str] = &["return", "enter"];
+
+/// Return, or what a terminal reads as Return (ctrl+m, ctrl+j). Only
+/// meaningful for a terminal: elsewhere those are ordinary shortcuts.
+fn presses_return(keys: &BTreeSet<&str>) -> bool {
+    RETURN_KEYS.iter().any(|k| keys.contains(k)) || equals(&["control", "m"], keys) || equals(&["control", "j"], keys)
+}
 
 /// Password managers and the keychain: never clicked or typed in. Matched as
 /// name prefixes, so "1Password 7" and "Bitwarden Desktop" count.
@@ -662,12 +669,18 @@ impl SafetyGate {
             return;
         }
         let home = self.home_dir();
-        if self.full_access && self.platform != Platform::Windows {
-            let gone = own_delete_targets_in(text, &self.created, &home);
-            if !gone.is_empty() {
-                self.created.retain(|c| !gone.iter().any(|p| inside(c, p)));
-                return;
-            }
+        if shell_removes(text) || !own_delete_targets_in(text, &self.created, &home).is_empty() {
+            // Deleted or moved, whatever the command (rmdir, mv, rm in Default
+            // mode): forget the paths it names, so a file someone makes later
+            // under the same name is not counted as the AI's.
+            let gone: Vec<String> = text
+                .split(|c: char| c.is_whitespace() || ";&|".contains(c))
+                .map(|w| w.trim_matches(['"', '\'']))
+                .filter(|w| !w.is_empty())
+                .map(|w| if w == "~" || w.starts_with("~/") { normpath(&format!("{home}{}", &w[1..])) } else { normpath(w) })
+                .collect();
+            self.created.retain(|c| !gone.iter().any(|p| inside(c, p)));
+            return;
         }
         for p in created_paths_in(text, &home) {
             if Path::new(&p).symlink_metadata().is_err() {
@@ -684,8 +697,14 @@ impl SafetyGate {
         is_shell_host(self.frontmost.as_ref().and_then(|f| f()).as_deref())
     }
 
-    fn press_keys(cmd: &Command) -> Vec<String> {
-        cmd.keys().into_iter().map(String::from).collect()
+    /// The keys a `press`, or a `hold` of a key that is not a modifier, sends
+    /// (holding Return presses it too). Empty for anything else.
+    fn pressed_key(cmd: &Command) -> Vec<String> {
+        if cmd.verb == "press" {
+            return cmd.keys().into_iter().map(String::from).collect();
+        }
+        let key = cmd.str_arg("key");
+        if cmd.verb == "hold" && key != "mouse" && !is_modifier(key) { vec![key.to_string()] } else { Vec::new() }
     }
 
     /// Clicks, typing, mouse holds and every key press except moving focus
@@ -693,15 +712,15 @@ impl SafetyGate {
     /// SAFE_KEYS there is no space (it presses a focused button) and no
     /// combos such as cmd+c (it copies a password).
     pub fn acts(&self, cmd: &Command) -> bool {
-        if cmd.verb == "hold" {
-            return cmd.str_arg("key") == "mouse";
+        if cmd.verb == "hold" && cmd.str_arg("key") == "mouse" {
+            return true;
         }
-        if !CHECK_VERBS.contains(&cmd.verb.as_str()) {
+        let raw = Self::pressed_key(cmd);
+        if !CHECK_VERBS.contains(&cmd.verb.as_str()) && raw.is_empty() {
             return false;
         }
-        if cmd.verb == "press" {
-            let raw = cmd.keys();
-            let keys = set(raw.iter().copied());
+        if !raw.is_empty() {
+            let keys = set(raw.iter().map(String::as_str));
             let nav = keys.iter().all(|k| APP_NAV_KEYS.contains(k));
             return !(nav || equals(&["shift", "tab"], &keys));
         }
@@ -748,23 +767,26 @@ impl SafetyGate {
             if found(&DENY_TEXT, &normalize_for_deny(text)) && !self.own(text) {
                 return Some(Verdict::new(Action::Deny, "dangerous shell text"));
             }
-            if text.contains('\n') || text.contains('\r') {
-                return Some(Verdict::new(Action::Confirm, "multiline text presses Return"));
-            }
             if (self.in_terminal() || self.in_shell_host()) && shell_removes(text) && !self.own(text) {
                 return Some(Verdict::new(Action::Confirm, "deletes: types a command that removes or moves files"));
+            }
+            if text.contains('\n') || text.contains('\r') {
+                return Some(Verdict::new(Action::Confirm, "multiline text presses Return"));
             }
             if self.in_terminal() {
                 return Some(Verdict::new(Action::Confirm, "types a command into a terminal"));
             }
         }
-        if cmd.verb == "press" {
-            let raw = Self::press_keys(cmd);
+        let pressed = Self::pressed_key(cmd);
+        if !pressed.is_empty() {
+            // Keys an earlier `hold` keeps down count: `hold cmd`, `press delete`.
+            let mut raw: Vec<String> = self.held.iter().filter(|k| is_modifier(k) && !pressed.contains(k)).cloned().collect();
+            raw.extend(pressed);
             let keys: BTreeSet<&str> = raw
                 .iter()
                 .map(|k| if k.starts_with("right") && k != "right" { &k["right".len()..] } else { k.as_str() })
                 .collect();
-            if RETURN_KEYS.iter().any(|k| keys.contains(k)) && self.in_terminal() {
+            if self.in_terminal() && presses_return(&keys) {
                 return Some(Verdict::new(Action::Confirm, "runs a command in a terminal"));
             }
             let deletes = format!("deletes: {}", raw.join("+"));
@@ -779,8 +801,11 @@ impl SafetyGate {
     }
 
     pub fn needs_risk_check(&self, cmd: &Command) -> bool {
-        if self.mode != "off" && cmd.verb == "hold" && cmd.str_arg("key") == "mouse" {
-            return true; // a button press, same risk as a click
+        if self.mode != "off"
+            && cmd.verb == "hold"
+            && (cmd.str_arg("key") == "mouse" || RETURN_KEYS.contains(&cmd.str_arg("key")))
+        {
+            return true; // a button or Return press, same risk as a click or `press return`
         }
         if self.mode == "off" || !CHECK_VERBS.contains(&cmd.verb.as_str()) {
             return false;

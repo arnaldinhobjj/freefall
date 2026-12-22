@@ -394,6 +394,10 @@ class ProcessTransport(Transport):
         assert self.proc and self.proc.stderr
         while line := await self.proc.stderr.readline():
             self._err.append(line.decode("utf-8", "replace").rstrip())
+        # Codex closed its output: once it has exited, its pid can belong to
+        # another program, which `_kill_leftovers` must not end.
+        await self.proc.wait()
+        _LIVE_PIDS.discard(self.proc.pid)
 
     def stderr_tail(self) -> str:
         return " | ".join(list(self._err)[-3:])[-400:]
@@ -743,12 +747,14 @@ class ChatGPTProvider:
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
                         raise ProviderError(f"Codex turn failed: {str(err.get('message') or 'unknown')[:200]}")
+                    # The protocol has no token-limit marker; a turn stopped early is cut too.
+                    self.timing.truncated = t.get("status") == "interrupted"
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the
                 # safety gate decide what they are, as for any text provider.
                 self.timing.mark_token()
-                yield "".join(text).strip() + "\n"
+                yield "".join(text).strip() + ("" if self.timing.truncated else "\n")
         except TimeoutError as exc:
             raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:
