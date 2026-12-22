@@ -910,8 +910,22 @@ pub fn parse_line_for(
             };
             let Some(combo) = combo else { return cx.bad(format!("unknown key in {}", repr(&rest))) };
             if !rest.contains('+') && tokens.len() > 1 {
-                // "press cmd c" would press only cmd; "Press Enter to submit" is prose.
-                return if upper_first(&verb_word) { None } else { cx.bad("press takes one key or combination: press KEY+KEY") };
+                // "press enter key", "press down arrow", "press enter (submit)" name
+                // one key; "press cmd c" does not. "Press Enter to submit" is prose.
+                let extra: Vec<String> = tokens[1..].iter().map(|t| t.to_lowercase()).collect();
+                let names_key = extra.iter().all(|t| ["key", "arrow", "bar"].contains(&t.as_str()))
+                    || ["(", "#", "//"].iter().any(|p| extra[0].starts_with(p));
+                let prose = upper_first(&verb_word) && !names_key;
+                let modifier = is_modifier(combo[0]) && extra != ["key"] && !prose;
+                if normalize_key_for(&extra[0], platform).is_some() || modifier {
+                    return cx.bad("press takes one key or combination: press KEY+KEY");
+                }
+                if prose {
+                    return None;
+                }
+                let mut cmd = Command::new("press", json!({"keys": combo}), &format!("press {}", tokens[0]), cx.index);
+                cmd.source = Some(cx.raw.into());
+                return Some(Parsed::Command(cmd));
             }
             if platform != Platform::Windows && (rest == "," || rest.ends_with('`')) {
                 // The Mac app's parser drops a trailing backtick and a lone
