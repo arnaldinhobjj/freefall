@@ -104,6 +104,8 @@ def could_send(cmd: Command, element: dict | None, *, finding: bool = False, mai
     if cmd.verb in ("press", "hold"):
         keys = _keys(cmd)
         if keys & {"return", "enter"}:
+            if "shift" in keys and len(keys) == 2:
+                return False  # a line break everywhere
             return not (finding and len(keys) == 1)
         return keys == {"cmd", "shift", "d"} or keys == {"space"}
     if cmd.verb in ("type", "el_type"):

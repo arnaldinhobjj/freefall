@@ -639,6 +639,14 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} was refused: that would write the word {key!r} into the app. "
                                  f"To press a key, write press KEY or press KEY+KEY (press {key}).")
             self._log("key_as_text")
+        elif advice := getattr(self.gate, "advice", lambda _: "")(cmd):
+            assessment.cancel()
+            verdict = Verdict("deny", "a line break could send it")
+            timing.extra["recoverable"] = True
+            self._step_failed = True
+            self.feedback.append(f"{cmd.as_written} was refused: {advice}")
+            self.interrupt("command rejected")  # what follows was planned with it
+            self._log("line_break_held")
         elif repeat := self._repeat_check(cmd):
             # Refused before the gate, so the user is never asked about it.
             assessment.cancel()

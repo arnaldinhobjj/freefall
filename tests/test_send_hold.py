@@ -50,6 +50,7 @@ def test_which_steps_could_send():
     assert not could_send(line("click 5 5"), button("Bold"))
     assert not could_send(line("click 5 5"), {"role": "AXTextArea", "label": "Reply to Tom", **box})
     assert not could_send(line('type "a longer reply"'), None)
+    assert not could_send(line("press shift+return"), None) and could_send(line("press cmd+shift+return"), None)
     # A look-up is not a send; a line break in a mail is a line break, at the end it may not be.
     assert not could_send(line("press return"), None, finding=True) and could_send(line("press cmd+return"), None, finding=True)
     assert not could_send(line('type "one\\ntwo"'), None, mail=True) and could_send(line('type "two\\n"'), None, mail=True)
@@ -61,8 +62,12 @@ def test_which_steps_could_send():
 
 async def no_send(app, route):
     """The step asked on a card and did not run."""
-    await wait_for(lambda: app.cards)
-    await asyncio.sleep(0.05)
+    if "\\n" in route:  # written again without the line break, no card
+        await asyncio.sleep(1.0)
+        assert not app.cards
+    else:
+        await wait_for(lambda: app.cards)
+        await asyncio.sleep(0.05)
     assert route not in app.lines
 
 
@@ -203,7 +208,7 @@ def test_a_spoken_go_ahead_that_names_the_send_answers_its_card(monkeypatch, wor
             await wait_for(lambda: s.review_cancel is not None)
             await typed(ws, "wait")
             await wait_for(lambda: app.cards)
-            s.CARD_HEARD_S = 0.1
+            s.CARD_READ_S = 0.1
             await asyncio.sleep(0.2)
             await s.hear(words)
             await asyncio.sleep(0.3)

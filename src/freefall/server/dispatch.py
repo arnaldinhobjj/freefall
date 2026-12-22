@@ -224,6 +224,14 @@ class WireGate(SafetyGate):
         mail = table is not None and send_hold.composes_mail(list(table.elements.values()))
         return send_hold.could_send(cmd, self.acts_on(cmd), finding=s.finding, mail=mail)
 
+    def advice(self, cmd) -> str:
+        """While a send is held, text with a line break is not worth a card:
+        the planner writes it without one."""
+        if cmd.verb not in ("type", "el_type") or not self.held_send(cmd):
+            return ""
+        return ("the user asked not to send yet, and in many apps a line break sends. Write the text without line breaks "
+                "(one paragraph, none at the end), or type each paragraph and write press shift+return between them.")
+
     HOLD_S = 8.0  # a correction still being said holds the step this long at most
 
     async def pause_for_review(self, cmd, verdict):

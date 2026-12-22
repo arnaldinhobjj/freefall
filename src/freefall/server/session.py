@@ -1384,7 +1384,7 @@ class Session:
             shown = (time.monotonic() if heard_at is None else heard_at) - self.asked_at.get(key, math.inf)
             if voice and (not (sends or WAKE.search(text)) or self.echo_of_said(text)):
                 hint = "Start with my name to answer that by voice, or use the card."
-            elif shown < (self.CARD_HEARD_S if voice else self.CARD_READ_S):
+            elif shown < (self.CARD_HEARD_S if voice and not sends else self.CARD_READ_S):
                 hint = "Have a look at the card first, then answer again."
             else:
                 self.resolve(key, True)
