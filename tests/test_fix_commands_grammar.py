@@ -98,3 +98,16 @@ def test_typing_emoji_keeps_every_character():
     evs = plan_events(Command("type", {"text": text}, ""), None, HeldState())
     assert "".join(e.text for e in evs) == text
     assert max(len(e.text.encode("utf-16-le")) // 2 for e in evs) <= 20
+
+
+def test_shortcut_does_not_let_go_of_a_held_modifier():
+    async def go():
+        backend = DryRunBackend()
+        ex = Executor(backend, SessionClock())
+        await ex.execute(parse_line("hold shift"), None)
+        await ex.execute(parse_line("press shift+down"), None)
+        assert ex.held.keys == ["shift"]
+        assert [(e.kind, e.key) for e in backend.posted] == [("key_down", "shift"), ("key_down", "down"), ("key_up", "down")]
+        await ex.execute(parse_line("release shift"), None)
+        assert backend.posted[-1].kind == "key_up" and not ex.held.keys
+    asyncio.run(go())
