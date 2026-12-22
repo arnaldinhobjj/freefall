@@ -7,8 +7,9 @@ element by id (`press #12`, `type #7 "Jev"`, `focus #3`) instead of guessing
 pixels. The client re-reads the element before acting and refuses with
 `stale_target` when its role, name or frame changed since the table.
 
-Privacy: tables are accepted only from a client that limits capture and input
-to one target app; the client reads only that app's process. Elements whose
+Privacy: with a target app the client reads only that app's process. When the
+whole screen is shared it reads the app in front, and only what the screen
+shows of it. Elements whose
 centre is outside the frame are dropped here as well, so nothing the
 screenshot does not show reaches a model through the table. So are slivers
 (under MIN_SIDE px a side: hidden or collapsed) and nameless layout nodes

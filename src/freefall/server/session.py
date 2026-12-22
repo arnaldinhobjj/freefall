@@ -1120,10 +1120,10 @@ class Session:
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
-                # Only from a client bound to one target app: its tables hold
-                # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
-                    raise ValueError("element tables need a client with a target app")
+                # The target app's elements and nothing else, or, when the
+                # whole screen is shared, those the app in front shows.
+                if self.local:
+                    raise ValueError("element tables need a client")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
                 key = int(d["task_id"])
@@ -1204,7 +1204,7 @@ class Session:
             gate=WireGate(self, decision),
             printer=_trace,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=None if self.local else self.elements,
             telemetry=self.telemetry,
             learner=self.learner,
             config=BrainConfig(
@@ -1519,8 +1519,9 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, partial=partial)
         self.stopped.discard(t.id)
         self.current = t.id
-        live_log.info("task %s started: mode=%s provider=%s%s", t.id, self.mode, provider or self.cfg.provider,
-                      " (from a partial transcript)" if partial else "")
+        live_log.info("task %s started: mode=%s model=%s judge=%s%s", t.id, self.mode,
+                      getattr(b.provider, "name", "") or provider or self.cfg.provider,
+                      getattr(b.decider, "name", None) or "none", " (from a partial transcript)" if partial else "")
         b.gate_extra = self.gate_extra(text)
         undone = self.carry_on(text)
         if key is not None:

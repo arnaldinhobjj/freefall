@@ -52,4 +52,22 @@ import Testing
         #expect(AXSearch.isSecure(role: "AXSecureTextField", subrole: ""))
         #expect(!AXSearch.isSecure(role: "AXTextField", subrole: ""))
     }
+
+    /// Whole screen: an element another app's window covers is not on the frame.
+    func testOnlyWhatTheFrontAppShowsCounts() {
+        let windows: [(pid: pid_t, frame: CGRect)] = [
+            (7, CGRect(x: 0, y: 0, width: 100, height: 100)), (5, CGRect(x: 0, y: 0, width: 400, height: 400)),
+        ]
+        XCTAssertFalse(AXSearch.visible(CGPoint(x: 50, y: 50), pid: 5, windows: windows))
+        XCTAssertTrue(AXSearch.visible(CGPoint(x: 200, y: 200), pid: 5, windows: windows))
+        XCTAssertTrue(AXSearch.visible(CGPoint(x: 900, y: 10), pid: 5, windows: windows))
+    }
+
+    func testElementStepsNeedTheirAppInFrontOnTheWholeScreen() {
+        let exec = Executor(mode: .background)
+        exec.frontmostPID = { 4242 }
+        let node = AXNode.application(pid: 1)
+        let old = ElementSnapshot(role: "AXButton", name: "", frame: [0, 0, 10, 10], enabled: true, pid: 1)
+        XCTAssertEqual(exec.executeElement(.pressElement(1), node: node, expected: old, mapping: nil).error, "off_target_element")
+    }
 }

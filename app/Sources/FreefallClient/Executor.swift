@@ -98,6 +98,8 @@ public final class Executor {
     var typedLast: (node: AXNode, frame: UInt32?)?
     /// The element with the keyboard focus in an app. Replaceable in tests.
     var focusedNode: (pid_t) -> AXNode? = { AXNode.application(pid: $0).focused }
+    /// Whether the focus of an app is in a text field. Replaceable in tests.
+    lazy var textFieldFocused: (pid_t) -> Bool = { [unowned self] in self.focusedNode($0)?.isText ?? false }
     /// Drive mode with a target app refuses clicks that would land on another
     /// app's window. Sessions set this from the capture mode: on in Private
     /// mode, off when the whole screen is shared (the agent may act on any window).
@@ -269,19 +271,19 @@ public final class Executor {
                     return out
                 }
             }
-            if case .type(let text) = cmd, !text.isEmpty { selectOldText() }
             // Releases always go through; a new key or text must reach the target.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), !waitTargetFront() {
                 return ExecOutcome(ok: false, error: "off_target_window: \(targetApp ?? "the target app") is not in front, so keys would reach another app; "
                     + "open it or click in it first", via: "none", planned: planned, cursor: cursor)
             }
+            let events = typedEvents(cmd, planned: planned, pid: frontmostPID())
             let t = clock.now()
             do {
-                try postAll(planned, to: .system)
+                try postAll(events, to: .system)
             } catch {
-                return ExecOutcome(ok: false, error: "\(error)", via: "hid-events", planned: planned, cursor: cursor)
+                return ExecOutcome(ok: false, error: "\(error)", via: "hid-events", planned: events, cursor: cursor)
             }
-            return ExecOutcome(ok: true, via: planned.isEmpty ? "noop" : "hid-events", postedAt: t, planned: planned, cursor: cursor)
+            return ExecOutcome(ok: true, via: events.isEmpty ? "noop" : "hid-events", postedAt: t, planned: events, cursor: cursor)
         case .background:
             return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor)
         }
@@ -359,14 +361,7 @@ public final class Executor {
         }
 
         // Fallback: events to the process; the real pointer stays put.
-        var events = planned
-        if case .type(let text) = cmd, !text.isEmpty {
-            selectOldText()
-            // No text field: the app reads the keys themselves (Calculator).
-            if held.isEmpty, text.count <= Self.maxTypedKeys, focusedNode(pid).map({ !$0.isText }) ?? true {
-                events = Self.keyEvents(text, stroke: strokeFor)
-            }
-        }
+        let events = typedEvents(cmd, planned: planned, pid: pid)
         let t = clock.now()
         do {
             try postAll(events, to: .process(pid))
@@ -378,11 +373,22 @@ public final class Executor {
         return ExecOutcome(ok: true, via: events.isEmpty ? "noop" : "pid-events", postedAt: t, observed: observed, planned: events, cursor: cursor)
     }
 
+    /// What to post for `cmd`: `planned`, or for text single key presses when
+    /// no text field has the focus, as the app then reads the keys themselves
+    /// (Calculator). Selects the old text first where the new text replaces it.
+    func typedEvents(_ cmd: Command, planned: [OSEvent], pid: pid_t?) -> [OSEvent] {
+        guard case .type(let text) = cmd, !text.isEmpty else { return planned }
+        selectOldText()
+        guard held.isEmpty, text.count <= Self.maxTypedKeys, let pid, !textFieldFocused(pid) else { return planned }
+        return Self.keyEvents(text, stroke: strokeFor)
+    }
+
     static let openedNothingError = "no_target_app: the app that open named was not found running, "
         + "so keys would reach another app; open it again or click in its window first"
 
-    /// Longer text goes in as unicode chunks: key by key would take seconds.
-    static let maxTypedKeys = 200
+    /// Longer text goes in as unicode chunks: key by key would take long, and
+    /// in Drive another app could come to the front meanwhile.
+    static let maxTypedKeys = 60
     /// Between two typed keys, so an app that handles one at a time keeps up.
     static let typedKeyPauseMs = 10
 
@@ -824,7 +830,8 @@ public final class Executor {
     // MARK: element commands (press #N, type #N "...", focus #N)
 
     /// Act on an element of an `ax.elements` table. Refuses an element that
-    /// is not in the target app (`off_target_element`) and one whose role,
+    /// is not in the target app, or on the whole screen not in the app in
+    /// front (`off_target_element`), and one whose role,
     /// name or frame changed since the table was sent (`stale_target`).
     /// Dry-run only re-reads it. Otherwise the AX action comes first; when the
     /// element has none, the command falls back to a click or typed keys at
@@ -835,8 +842,11 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
-        guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        let found = targetApp == nil ? frontmostPID() : targetApp.flatMap { Apps.find($0)?.processIdentifier }
+        guard let pid = found else { return fail("no_target_app") }
+        guard expected.pid == pid, node.pid == pid else {
+            return fail("off_target_element", targetApp == nil ? "another app is in front now" : nil)
+        }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }

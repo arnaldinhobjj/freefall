@@ -62,6 +62,7 @@ import Testing
         let poster = RecordingPoster()
         let ex = Executor(mode: .drive, poster: poster)
         ex.typesIntoOneLine = { true }
+        ex.textFieldFocused = { _ in true }
         let out = ex.execute(.type(text: "example.com\n"), mapping: mapping)
         #expect(out.ok && out.observed["return"] == "pressed")
         #expect(poster.log.map(\.0.kind) == [.unicode, .keyDown, .keyUp])
@@ -288,6 +289,7 @@ import Testing
         // Bench: a date field read 2026-12-222026-12-23 after `press #N` and `type`.
         let p = RecordingPoster(), e = Executor(mode: .drive, poster: p)
         e.typesIntoOneLine = { false }
+        e.textFieldFocused = { _ in true }
         e.focusedNode = { _ in field }
         e.replaceOnType = field
         #expect(e.execute(.type(text: "2026-12-23"), mapping: nil).ok)
@@ -300,6 +302,7 @@ import Testing
     @Test func nothingIsSelectedOutsideTheField() {
         let p = RecordingPoster(), e = Executor(mode: .drive, poster: p)
         e.typesIntoOneLine = { false }
+        e.textFieldFocused = { _ in true }
         e.focusedNode = { _ in other }  // the focus moved
         e.replaceOnType = field
         #expect(e.execute(.type(text: "x"), mapping: nil).ok)
@@ -396,6 +399,19 @@ import Testing
         p.clear()
         #expect(e.execute(.type(text: String(repeating: "a", count: 400)), mapping: nil).ok)
         #expect(p.log.allSatisfy { $0.0.kind == .unicode })
+    }
+
+    @Test func driveTypesKeyByKeyOnlyWithoutATextField() {
+        let p = RecordingPoster(), e = executor(p)
+        e.mode = .drive
+        e.frontmostPID = { 42 }
+        #expect(e.execute(.type(text: "3 * 4 ="), mapping: nil).ok)
+        #expect(p.log.filter { $0.0.kind == .keyDown }.compactMap(\.0.text).joined() == "3 * 4 =")
+        #expect(p.log.allSatisfy { $0.1 == .system } && e.held.isEmpty)
+        p.clear()
+        e.textFieldFocused = { $0 == 42 }
+        #expect(e.execute(.type(text: "3 * 4 ="), mapping: nil).ok)
+        #expect(p.log.map(\.0.kind) == [.unicode])
     }
 }
 
