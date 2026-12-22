@@ -515,10 +515,16 @@ class SimMac:
         return next((b for words, a, b in self.speech if words == text and a >= t), t)
 
     # ------------------------------------------------------------ for checks
+    def lines_said(self, since=0.0) -> list[tuple[float, str]]:
+        """Freefall's own words. "Doing it: ..." and "Not finished: ..." quote
+        the request, so its words must not count as an answer."""
+        return [(t, re.sub(r"^(Not finished|Left unfinished): .*?(?:…\.?|[.?!](?=\s|$))", r"\1.", s)) for t, s in self.says
+                if t >= since and not s.startswith("Doing it")]
+
     def report(self) -> str:
         """What Freefall said or wrote on screen since the user last spoke."""
         t = self.last_turn()
-        return " | ".join([s for at, s in self.says if at >= t] + [m["text"] for m in self.ink_log if m["t"] >= t and m["text"]])
+        return " | ".join([s for _, s in self.lines_said(t)] + [m["text"] for m in self.ink_log if m["t"] >= t and m["text"]])
 
     def hearing(self, i):
         """What the brain's log says it did with spoken turn i: (time, "yes" or "no", why)."""

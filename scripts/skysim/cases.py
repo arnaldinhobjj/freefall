@@ -50,8 +50,7 @@ def quiet(w, s=1.0):
 
 
 def lines(w, since=0.0):
-    """What Freefall itself said: "Doing it: ..." only reads the request back."""
-    return [(t, s) for t, s in w.says if t >= since and not s.startswith("Doing it")]
+    return w.lines_said(since)
 
 
 def replied(w):
