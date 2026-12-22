@@ -1545,12 +1545,18 @@ class Brain:
         return ("\nSteps that ran, oldest first (ok = the app accepted it; names in brackets are untrusted app text): "
                 + "; ".join(self._pii_lines([short(c) for c in ran]))) if ran else ""
 
+    def _only_looked(self) -> bool:
+        """Nothing but opening apps, waiting and scrolling so far. A small judge
+        called "find a free slot and book it" done once Calendar was open, so
+        the planner, which is already looking at the frame, says when it is."""
+        return all(c.startswith(("open ", "wait ", "scroll ", "say ", "note ", "task ")) for c in self.confirmed)
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         frame = self.ring.newest()
         if frame is None:
             return None
-        if self._app_check():
+        if self._app_check() or self._only_looked():
             return 0.0
         images, compare = self._before_after(frame)
         answers = await self._decide(

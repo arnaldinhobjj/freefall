@@ -27,11 +27,12 @@ FILES = ["budget.xlsx", "notes.txt", "letter.docx", "report.pdf", "beach.jpg", "
 
 # name, seconds, what the user says, what the last frame should show
 STEPS = [
-    ("scroll", 5, "scroll down", "the front window moved (instant, no model)"),
     ("calc", 30, "Open Calculator and work out 12 times 34.", "Calculator shows 408"),
     ("note", 45, "Open TextEdit, make a new document and write a two-sentence thank you note to my yoga teacher. "
                  "Don't save it.", "a short note in a new, unsaved document"),
     ("wiki", 45, "Open Safari in a new tab, go to wikipedia.org and look up skydiving.", "Wikipedia's Skydiving or Parachuting page"),
+    # After wiki, so that it scrolls the page this run opened.
+    ("scroll", 5, "scroll down", "the Wikipedia page moved (instant, no model)"),
     ("point", 20, "Show me where the Format menu is. Don't click it.", "a mark on the menu, nothing opened"),
     ("files", 80, f'Open the folder "{FOLDER.name}" in my home folder and sort its files into folders by type.',
      "every file in a sensible folder"),
