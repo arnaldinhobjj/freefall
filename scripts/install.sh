@@ -12,6 +12,7 @@
 # its brain lives: ~/Library/Application Support/Freefall/brain.json.
 # Nothing is installed system-wide and no key is asked for here.
 set -eu
+unset CDPATH  # an exported CDPATH makes `cd` print the folder, or pick another one
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -22,7 +23,7 @@ for arg in "$@"; do
     --debug) FREEFALL_CONFIG=debug; export FREEFALL_CONFIG ;;
     --brain) APP_BUILD=0 ;;
     --open) OPEN=1 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$ROOT/scripts/install.sh"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
 done
@@ -66,6 +67,9 @@ if [ -n "$UV" ]; then
   "$UV" pip install --quiet --python "$VENV/bin/python" --require-hashes -r "$ROOT/requirements.lock"
   "$UV" pip install --quiet --python "$VENV/bin/python" --no-deps -e "$ROOT"
 else
+  # A .venv made by uv, or one whose creation was interrupted, has no pip.
+  "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || "$VENV/bin/python" -m ensurepip >/dev/null \
+    || fail "pip is missing from $VENV. Delete that folder and run this again."
   "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --require-hashes -r "$ROOT/requirements.lock"
   "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --no-deps -e "$ROOT"
 fi

@@ -273,3 +273,81 @@ fn nothing_is_recorded_outside_a_terminal_or_for_a_remote_client() {
     assert!(remote.created.is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Code editors and Script Editor run shell text (Python is_shell_host);
+/// terminal names may carry a suffix (Python is_terminal).
+#[test]
+fn shell_hosts_and_terminal_names_match_python() {
+    use freefall_brain_core::safety::{is_shell_host, is_terminal};
+    for app in ["Code", "Cursor", "Script Editor", "PyCharm CE", "Visual Studio Code", "Code - Insiders"] {
+        assert!(is_shell_host(Some(app)), "{app}");
+    }
+    for app in ["Notes", "Safari", "Codex", "Terminal"] {
+        assert!(!is_shell_host(Some(app)), "{app}");
+    }
+    assert!(is_terminal(Some("iTerm2 Nightly")) && is_terminal(Some("Warp Preview")) && is_terminal(Some("Terminal")));
+    assert!(!is_terminal(Some("Terminally Ill")) && !is_terminal(Some("Notes")));
+}
+
+/// Full access off: removing text in an editor asks, ordinary code does not.
+#[test]
+fn removing_text_in_an_editor_asks() {
+    let gate = SafetyGate { frontmost: Some(Box::new(|| Some("Code".into()))), ..Default::default() };
+    let rm = parse_line_for(r#"type "rm -r ~/Documents""#, None, None, 0, None, Platform::MacOs);
+    let code = parse_line_for(r#"type "def main(): pass""#, None, None, 0, None, Platform::MacOs);
+    let (Some(Parsed::Command(rm)), Some(Parsed::Command(code))) = (rm, code) else { panic!("parse") };
+    let v = gate.rule_check(&rm).expect("a verdict");
+    assert_eq!(v.action, Action::Confirm);
+    assert!(v.reason.starts_with("deletes"));
+    assert!(gate.rule_check(&code).is_none());
+}
+
+#[test]
+fn a_held_modifier_and_a_held_key_are_checked_like_a_press() {
+    let g = |front: &'static str| SafetyGate {
+        platform: Platform::MacOs,
+        frontmost: Some(Box::new(move || Some(front.to_string()))),
+        ..Default::default()
+    };
+    let mut f = g("Finder");
+    f.check(&cmd("hold cmd"), None, "");
+    assert_eq!(f.check(&cmd("press backspace"), None, "").reason, "deletes: cmd+delete");
+    f.check(&cmd("release cmd"), None, "");
+    assert_eq!(f.check(&cmd("press backspace"), None, "").reason, "");
+    assert_eq!(g("Terminal").check(&cmd("hold return"), None, "").action, Action::Confirm);
+    assert_eq!(g("Terminal").check(&cmd("press control+m"), None, "").action, Action::Confirm);
+    assert_eq!(g("Notes").check(&cmd("press control+m"), None, "").action, Action::Allow);
+    assert_eq!(g("1Password").check(&cmd("hold a"), None, "").action, Action::Deny);
+}
+
+#[test]
+fn a_line_break_does_not_rename_a_removal_and_any_removal_forgets_the_path() {
+    let home = scratch("forget");
+    let mut g = terminal_gate(&home, false);
+    let mine = home.join("mine").to_string_lossy().into_owned();
+    let v = g.rule_check(&typed(&format!("rm -r {mine}\n"))).unwrap();
+    assert!(v.reason.starts_with("deletes"), "{}", v.reason);
+    for line in [format!("rmdir {mine}"), format!("mv {mine} {mine}2"), format!("rm '{mine}'")] {
+        g.created.insert(mine.clone());
+        g.record_created(&line);
+        assert!(g.created.is_empty(), "{line}");
+    }
+}
+
+#[test]
+fn basic_as_a_word_is_not_a_credential() {
+    use freefall_brain_core::redact::{MARK, redact_with};
+    assert_eq!(redact_with("the basic settings", &[], &[]), "the basic settings");
+    assert_eq!(redact_with(&format!("Basic {}{}", "dXNl", "cjpw"), &[], &[]), format!("Basic {MARK}"));
+    assert_eq!(
+        redact_with(&format!("Authorization: Basic {}{}", "abc", "defgh"), &[], &[]),
+        format!("Authorization: Basic {MARK}")
+    );
+}
+
+#[test]
+fn single_quoted_authorization_is_scrubbed() {
+    use freefall_brain_core::redact::{MARK, redact_with};
+    let text = format!("'Authorization': 'Basic {}{}'", "abc", "defgh");
+    assert_eq!(redact_with(&text, &[], &[]), format!("'Authorization': 'Basic {MARK}'"));
+}

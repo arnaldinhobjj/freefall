@@ -159,8 +159,9 @@ fn provider_streams_match_python() {
         });
         let t = p.timing();
         let got = json!({"deltas": deltas, "error": r.err().map(|e| e.0), "input": t.input_tokens,
-                         "output": t.output_tokens, "thinking": p.thinking});
+                         "output": t.output_tokens, "truncated": t.truncated, "thinking": p.thinking});
         let want = json!({"deltas": c["deltas"], "error": c["error"], "input": c["input"], "output": c["output"],
+                          "truncated": c["truncated"],
                           "thinking": c["thinking"]});
         if got != want {
             bad.push(format!("{kind} {} {:?}\n  python: {want}\n  rust:   {got}", c["status"], c["body"]));
@@ -187,6 +188,24 @@ fn stopping_a_stream_early_ends_the_request() {
     .unwrap();
     assert_eq!(seen, ["a"]);
     assert!(p.timing().first_token_at.is_some() && p.timing().headers_at.is_some());
+}
+
+#[test]
+fn openai_replies_shorter_than_the_api_minimum_are_not_errors() {
+    let body = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"yes\"}\n\n\
+                data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n";
+    let port = serve(200, body.into());
+    let config = ProviderConfig {
+        env: vec![("OPENAI_API_KEY".into(), "k".into())],
+        base_urls: vec![("openai".into(), format!("http://127.0.0.1:{port}/v1"))],
+        ..Default::default()
+    };
+    let mut p = providers::get_provider("openai:gpt", &config, Http::default()).unwrap();
+    let m = [Message::new("user", "go")];
+    assert_eq!(p.request(&m, &[], 8).1["max_output_tokens"], 16);
+    assert_eq!(p.request(&m, &[], 600).1["max_output_tokens"], 600);
+    p.stream(&m, &[], 8, &mut |_| Flow::Continue).unwrap();
+    assert!(p.timing().truncated);
 }
 
 #[test]

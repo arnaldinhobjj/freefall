@@ -30,23 +30,33 @@ public final class BuddyModel: ObservableObject {
         public var text: String
         public var style: Style
         public var start: Double
+        /// How long the type-on takes.
+        var typeTime: Double { min(0.9, 0.022 * Double(text.count)) }
         /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
         public func visible(at time: Double) -> Int {
-            guard style == .say else { return text.count }
+            guard style == .say, time < start + typeTime else { return text.count }
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
             return min(text.count, max(0, Int((time - start) / per)))
         }
+        /// It asks the user something: it waits for the answer
+        /// (`BuddyModel.dismissQuestion`) instead of fading in seconds.
+        public var isQuestion: Bool {
+            let t = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "\"'\u{201D}\u{2019})*")))
+            return style == .say && (t.hasSuffix("?") || t.hasSuffix("\u{FF1F}"))
+        }
+        /// How long a question stays when nobody answers it (seconds).
+        public static let questionSeconds = 120.0
+        /// Time to read it, once it is typed.
+        var readTime: Double {
+            isQuestion ? Self.questionSeconds : 3 + 0.2 * Double(text.split(separator: " ").count)
+        }
         public func expired(at time: Double) -> Bool {
             guard style == .say else { return false }
-            let typed = min(0.9, 0.022 * Double(text.count))
-            let words = Double(text.split(separator: " ").count)
-            return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
+            return time > start + typeTime + readTime + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
             guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
-            let words = Double(text.split(separator: " ").count)
-            let fadeStart = start + typed + 3 + 0.04 * words
+            let fadeStart = start + typeTime + readTime
             return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
         }
     }
@@ -143,6 +153,8 @@ public final class BuddyModel: ObservableObject {
     /// Off by default: Freefall's pointer is its own, like a second person's.
     /// It stays where it last worked instead of trailing the user's mouse.
     public var followPointer = false
+    /// Every display (Quartz global points), main first; set by the overlay.
+    var screens: [CGRect] = []
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     @Published public private(set) var inkClose: InkClose?
@@ -173,15 +185,44 @@ public final class BuddyModel: ObservableObject {
 
     public static var now: Double { CACurrentMediaTime() }
 
+    /// The one display that shows the pill: the one the tip is on, else the
+    /// nearest (its display was unplugged, or the tip is just off an edge).
+    static func pillScreen(tip: CGPoint, screens: [CGRect]) -> CGRect? {
+        func distance(_ r: CGRect) -> CGFloat {
+            hypot(max(r.minX - tip.x, 0, tip.x - r.maxX), max(r.minY - tip.y, 0, tip.y - r.maxY))
+        }
+        return screens.first { $0.contains(tip) } ?? screens.min { distance($0) < distance($1) }
+    }
+
+    /// Where the pill's centre goes on a screen of `size`: under the buddy
+    /// (`body`, its centre), moved as little as needed to stay all on screen.
+    static func pillCenter(body: CGPoint, pill: CGSize, screen size: CGSize) -> CGPoint {
+        func clamp(_ v: CGFloat, _ half: CGFloat, _ length: CGFloat) -> CGFloat {
+            max(half + 8, min(v, length - half - 8))
+        }
+        return CGPoint(x: clamp(body.x, pill.width / 2, size.width),
+                       y: clamp(body.y + Theme.Buddy.pillGap + 15, pill.height / 2, size.height))
+    }
+
     // MARK: - Commands from the session
+
+    /// The microphone is open (push to talk or Live), set by the app.
+    public var micOpen = false
 
     public func setLabel(_ label: String, detail: String? = nil) {
         let s = BuddyState(label: label)
+        if s == .listening, !micOpen {
+            // The brain says "Listening" whenever it has nothing to do. With
+            // the mic closed that is idle; "Done" and errors fade on their own.
+            if state != .done, state != .error { set(state: .idle, text: "") }
+            return
+        }
         set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state
+        pose.time = Self.now  // it stands still while nothing moves; effects start from here
         state = s
         labelText = text ?? s.word
         if changed {
@@ -199,20 +240,38 @@ public final class BuddyModel: ObservableObject {
         }
     }
 
+    /// A state that only decorates (listening, thinking, done). While a
+    /// question waits it is skipped, because leaving `.waiting` answers no,
+    /// and the user may be saying yes right now.
+    public func setUnlessAsking(_ s: BuddyState) {
+        if confirm == nil { set(state: s) }
+    }
+
     public func showError(_ text: String) { set(state: .error, text: String(text.prefix(40))) }
 
-    public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
+    /// `typed` false: show all of it at once. Live's words arrive as a growing
+    /// text, and typing it on again at every update would never show the end.
+    public func say(_ text: String, typed: Bool = true) {
+        var b = Bubble(text: text, style: .say, start: Self.now)
+        if !typed { b.start -= b.typeTime }
+        bubble = b
+    }
+    /// The question was answered, or a new request started: it goes now.
+    public func dismissQuestion() {
+        if bubble?.isQuestion == true { bubble = nil }
+    }
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: Self.now)
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        Announcer.shared.announce("Freefall asks: \(summary). \(Int(countdown)) seconds to answer", high: true)
     }
 
     public func answerConfirm(_ approved: Bool) {
         guard let c = confirm else { return }
         confirm = nil
+        dismissQuestion()  // the read-back asked the same thing
         onConfirm?(c.id, approved)
         set(state: approved ? .working : .idle)
     }
@@ -332,6 +391,7 @@ public final class BuddyModel: ObservableObject {
     public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
         let t = Self.now
         holdUntil = nil
+        pose.time = t  // published, so a resting overlay wakes for the flight
         if Theme.Motion.reduce {
             pose.tip = target
             flight = nil
@@ -392,8 +452,11 @@ public final class BuddyModel: ObservableObject {
             landing.removeAll { $0.0 <= t }
             due.forEach { $0.1() }
         }
-        // idle breathing 2 s after the last state change
-        if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {
+        // Idle breathing from 2 s after the last state change. Waiting for the
+        // user (idle, paused) it comes to rest after a few breaths.
+        let breathing = t - lastStateChange - 2
+        let rests = (state == .idle || state == .paused) && breathing >= Self.restingBreaths * Theme.Buddy.breathPeriod
+        if !Theme.Motion.reduce, flight == nil, breathing > 0, !rests {
             p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
         } else {
             p.breath = 0
@@ -414,7 +477,27 @@ public final class BuddyModel: ObservableObject {
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
-        pose = p
+        // Publish only what changes the picture: every publish redraws the
+        // overlay on each display, 60 times a second.
+        var still = p
+        still.time = pose.time
+        if still != pose || animates(at: t) { pose = p }
+    }
+
+    /// Breaths an idle or paused companion takes before it rests.
+    static let restingBreaths = 3.0
+
+    /// Whether something on the overlay moves with the time alone.
+    func animates(at t: Double) -> Bool {
+        if flight != nil || ripple != nil || burstStart != nil || confirm != nil { return true }
+        if state == .listening || state == .thinking || bubble?.style == .say { return true }
+        return ink.contains { $0.until - t < $0.fade }
+    }
+
+    /// Nothing moves and nothing can be clicked: the overlay may look less often.
+    var resting: Bool {
+        state == .idle && !followPointer && landing.isEmpty && ink.isEmpty && holdUntil == nil && !animates(at: Self.now)
+            && Self.now - lastStateChange > 2 + Self.restingBreaths * Theme.Buddy.breathPeriod
     }
 }
 

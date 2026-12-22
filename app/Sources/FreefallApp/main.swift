@@ -5,9 +5,9 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-// Freefall: just a cloud floating at the top centre of the screen, with no
-// Dock icon and no menu bar item. Clicking the cloud opens the session bar
-// under it, where you type or talk, see what it is doing now and stop it.
+// Freefall lives in the notch, with no Dock icon and no menu bar item.
+// Clicking the notch opens the session bar out of it, where you type or
+// talk, see what it is doing now and stop it.
 // Esc twice stops everything. Settings, History and onboarding are ordinary
 // windows, opened from the bar's ··· menu.
 //
@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var taskObserver: AnyCancellable?
     private var activationObserver: NSObjectProtocol?
     private var resignObserver: NSObjectProtocol?
+    private var foldObserver: AnyCancellable?
+    private var disclosureObserver: NSObjectProtocol?
     /// The app that was in front before Freefall's window, so a task asked for
     /// from the window can hand the keyboard back to it.
     private var lastOtherApp: NSRunningApplication?
@@ -117,17 +119,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // ⌃⌥Space starts a session, and ends it when one is on (Esc twice too).
         sessionHotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | optionKey), id: 2,
                                down: { [weak self] in self?.toggleSession() }, up: {})
-        state.sessionEnded = { [weak self] in self?.barModel.collapsed = true }  // back to just the cloud
+        state.sessionEnded = { [weak self] in self?.barModel.collapsed = true }  // back into the notch
         if !state.onboarded { show("onboarding") } else { showBar(focus: false); state.connect() }
     }
 
-    /// Opening Freefall.app again (Finder, Spotlight) opens the bar under the cloud.
+    /// Opening Freefall.app again (Finder, Spotlight) opens the bar out of the notch.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if state.onboarded { showBar() } else { show("onboarding") }
         return true
     }
 
-    /// ⌃⌥Space: start a session (just the cloud when Live comes on, the bar
+    /// ⌃⌥Space: start a session (just the notch when Live comes on, the bar
     /// otherwise), or stop and exit the one that is on.
     func toggleSession() {
         guard state.onboarded else { return }
@@ -148,13 +150,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The cloud's colour follows the label on its own; what goes where
-    /// ("Screen → OpenAI") is on the bar, and in the cloud's tooltip.
+    /// ("Screen → OpenAI") is on the bar, and in the notch's tooltip.
     func refreshIndicator() {
         bar?.setAccessibilityHelp(state.status == .connected ? state.sendingText : "Not sending anything")
     }
 
-    /// Show the cloud. `focus` opens the bar under it with the cursor in its
-    /// field; otherwise it shows just the cloud without taking the keyboard
+    /// Show Freefall in the notch. `focus` opens the bar with the cursor in its
+    /// field; otherwise it shows just the notch without taking the keyboard
     /// from the app in front.
     func showBar(focus: Bool = true) {
         if bar == nil {
@@ -163,13 +165,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state: state, model: barModel, endSession: { [weak self] in self?.state.endSession() },
                 openSettings: { [weak self] in self?.show("settings") },
                 openHistory: { [weak self] in self?.show("history") }, hide: { [weak self] in self?.barModel.collapsed = true }))
-            let panel = SessionPanel(content: host)
+            let panel = SessionPanel(content: host, model: barModel)
             panel.pin()
             bar = panel
-            // Clicking anywhere else folds the bar back into the cloud.
+            // Clicking anywhere else folds the bar back into the notch.
             resignObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) { [weak self] _ in
                 self?.barModel.collapsed = true
+            }
+            // Not deduplicated: Stop on the folded bar folds it again.
+            foldObserver = barModel.$collapsed.sink { [weak self] folded in
+                if folded { DispatchQueue.main.async { self?.releaseKeyboard() } }
             }
         }
         if focus {
@@ -177,6 +183,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bar?.makeKeyAndOrderFront(nil)
         } else {
             bar?.orderFrontRegardless()
+        }
+    }
+
+    /// Folded with Esc, × or Stop, the panel would stay the key window and
+    /// swallow what is typed next: give the keyboard back to the app in front.
+    func releaseKeyboard() {
+        guard let bar, barModel.collapsed, bar.isKeyWindow else { return }
+        bar.orderOut(nil)  // the only way to give up the key window without activating another app
+        bar.orderFrontRegardless()
+        // Freefall itself may be in front, after one of its windows was used.
+        if NSApp.isActive, !windows.values.contains(where: { $0.isVisible }), let other = lastOtherApp, !other.isTerminated {
+            other.activate()
         }
     }
 
@@ -188,12 +206,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let w = AppWindows.make(name, state: state) { [weak self] in
             self?.windows[name]?.close()
-            if name == "onboarding" { self?.showBar() }
+            if name == "onboarding" {
+                self?.state.cancelDemo()  // Skip while the dry run is going
+                self?.showBar()
+            }
             if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
         }
         w.isReleasedWhenClosed = false
         w.center()
         windows[name] = w
+        if name == "disclosure" {
+            disclosureObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                self?.state.declineDisclosure()
+            }
+        }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -284,6 +311,6 @@ if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
 } else {
     let delegate = AppDelegate()
     app.delegate = delegate
-    app.setActivationPolicy(.accessory)  // no Dock icon, no menu bar: just the cloud
+    app.setActivationPolicy(.accessory)  // no Dock icon, no menu bar item: just the notch
     withExtendedLifetime(delegate) { app.run() }
 }

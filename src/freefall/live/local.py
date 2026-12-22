@@ -64,6 +64,7 @@ class LocalLiveBackend:
         self.calls = 0
         self.dropped = 0
         self.closed = False
+        self.epoch = 0  # goes up at a Stop: transcripts of older speech are dropped
         # While a long sentence is still being spoken: transcribe what was
         # said so far every partial_every_s seconds and hand it over as a
         # `hear_partial` call, so the session can start on a request before
@@ -114,14 +115,17 @@ class LocalLiveBackend:
         if task is not None:
             task.cancel()
 
+    def _forget_early(self) -> None:
+        self._drop(self._early)
+        self._early = None
+
     def _maybe_early(self, pcm: bytes) -> None:
         """Start (or drop) the transcription that overlaps the closing pause."""
         vad = self.vad
         quiet_ms = vad._silent_samples * 1000 / vad.rate
         if quiet_ms < EARLY_STT_MS:
             if self._early is not None and quiet_ms == 0:
-                self._drop(self._early)  # still talking
-                self._early = None
+                self._forget_early()  # still talking
             return
         if self._early is None:
             # A short sound is not transcribed at all; a sentence behind
@@ -146,6 +150,27 @@ class LocalLiveBackend:
             if not early.cancelled() and early.exception() is None:
                 return early.result().strip()
         return (await self.stt.transcribe(pcm, RATE)).strip()
+
+    def drop_pending(self) -> None:
+        """The user pressed Stop: forget speech that has not become a request
+        yet (still open, waiting, or being transcribed), as push to talk does."""
+        self.epoch += 1
+        self._forget_early()
+        while not self.utterances.empty():
+            item = self.utterances.get_nowait()
+            if item is not None:
+                self._drop(item[1])
+        if self.vad.flush():
+            self.q.put_nowait(LiveEvent("activity", active=False))
+        self.ended = self.utt  # a partial still being transcribed is too late
+
+    async def drop_audio(self) -> None:
+        self.vad.drop()
+        self._forget_early()
+        if self.ended < self.utt:  # mid-sentence; a partial still being transcribed is now too late
+            self.ended = self.utt
+            log.info("live dropped a sentence: muted before it ended")
+            await self.q.put(LiveEvent("activity", active=False))
 
     def _maybe_partial(self, pcm: bytes) -> None:
         """One partial transcription at a time, at most every partial_every_s
@@ -187,6 +212,7 @@ class LocalLiveBackend:
             if item is None:
                 return
             pcm, early = item
+            epoch = self.epoch
             try:
                 text = await self._text_of(pcm, early)
             except asyncio.CancelledError:
@@ -195,6 +221,9 @@ class LocalLiveBackend:
             except Exception as exc:
                 log.warning("live speech-to-text %s failed: %s", self.stt_name, type(exc).__name__)
                 await self.q.put(LiveEvent("error", text=f"speech-to-text: {type(exc).__name__}: {exc}"[:200]))
+                continue
+            if epoch != self.epoch:
+                log.info("live dropped a sentence: said before Stop")
                 continue
             if not text:
                 log.info("live dropped a sentence: speech-to-text heard no words (%.1f s of audio)", len(pcm) / 2 / RATE)

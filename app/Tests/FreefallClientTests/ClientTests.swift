@@ -63,6 +63,7 @@ import Testing
         #expect(blocked.error == "off_target_window: blocked" && poster.log.isEmpty)
         // Once the target is frontmost the key fallback runs (recorded here, not posted).
         e.frontmostPID = { 42 }
+        e.targetIsFront = { true }
         let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
                                       clickCenter: { Issue.record("no click needed"); return ExecOutcome(ok: true, via: "x") })
         #expect(typed.ok && poster.log.contains { $0.0.kind == .unicode && $0.0.text == "Jev" })
@@ -149,6 +150,7 @@ import Testing
         ex.windowStack = { [StackedWindow(x: 100, y: 100, w: 200, h: 100, isTarget: true),
                             StackedWindow(x: 400, y: 100, w: 100, h: 100, isTarget: true)] }
         ex.pointerLocation = { (350, 150) }
+        ex.targetIsFront = { true }
         let m = Mapping(shotW: 1000, shotH: 1000, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 1000, scale: 1))
 
         let gap = ex.execute(.click(x: 350, y: 150, button: .left, count: 1), mapping: m)
@@ -160,7 +162,7 @@ import Testing
         let hit = ex.execute(.click(x: 150, y: 150, button: .left, count: 1), mapping: m)
         #expect(hit.ok && hit.via == "hid-events")
         #expect(poster.log.map(\.0.kind) == [.mouseMove, .mouseDown, .mouseUp])
-        // Typing has no point and is not affected.
+        // Typing has no point: it needs the target in front (see driveKeysNeedTheTargetInFront).
         #expect(ex.execute(.press(keys: ["a"]), mapping: m).ok)
 
         // Another app's window on top of the target's: the visible part

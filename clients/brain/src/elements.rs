@@ -36,6 +36,18 @@ pub const ACTIONABLE: &[&str] = &[
     "AXSlider",
     "AXIncrementor",
     "AXColorWell",
+    // The Windows and Linux clients send plain role names (clients/core/src/privacy.rs).
+    "button",
+    "field",
+    "link",
+    "tab",
+    "menuitem",
+    "cell",
+    "row",
+    "checkbox",
+    "radio",
+    "combobox",
+    "slider",
 ];
 
 /// One line of printable text, capped; `None` when empty or not a string.

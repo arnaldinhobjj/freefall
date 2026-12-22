@@ -70,15 +70,11 @@ struct SettingsView: View {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text("Speed")
-                        Spacer()
-                        Text("Careful").font(T.caption).foregroundStyle(P.ink3)
-                        Slider(value: $state.speed, in: 0...1, step: 0.5).frame(width: 150)
-                        Text("Fast").font(T.caption).foregroundStyle(P.ink3)
+                Toggle(isOn: $state.careful) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Careful")
+                        Text("Waits for the screen to settle after every step (2 seconds at most). Off: goes on at once.").font(T.callout).foregroundStyle(P.ink2)
                     }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Picker("Pointer speed", selection: $pointerSpeed) {
@@ -126,7 +122,10 @@ struct SettingsView: View {
             }
             .disabled(state.permissions == .fullAccess)
             Stepper(value: $state.countdown, in: 1...10) {
-                HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
+                    Text("With Full access: the pause before Freefall sends a message or deletes something it made, so you can stop it. Takes effect the next time the brain starts.").font(T.callout).foregroundStyle(P.ink2)
+                }
             }
             Toggle(isOn: $state.driveConsent) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -330,17 +329,11 @@ struct SettingsView: View {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
-                Picker("Live model", selection: Binding(get: { LiveProviders.forApp(state.liveProvider) }, set: { spec in
-                    state.defaults.set(true, forKey: AppState.livePickedKey)
-                    let wasLive = state.live
-                    if wasLive { state.setLive(false) }
-                    state.liveProvider = spec
-                    if wasLive { state.setLive(true) }
-                })) {
+                Picker("Live model", selection: Binding(get: { LiveProviders.forApp(state.liveProvider) }, set: { state.pickLive($0) })) {
                     ForEach(LiveProviders.choices, id: \.spec) { c in Text(c.name).tag(c.spec) }
                 }
                 Text(LiveProviders.isLocal(state.liveProvider)
-                     ? "Hands free on this Mac: it listens all the time, works out whether you are talking to it or to someone else, and acts only on what is meant for it. Uses your speech-to-text and planner models; no key."
+                     ? "Hands free on this Mac: it listens all the time, works out whether you are talking to it or to someone else, and acts only on what is meant for it. Uses your speech-to-text and planner models. With an OpenAI key saved, what the microphone hears goes to OpenAI to be written down. Only a local planner can listen without a key."
                      : "Streams your voice and screen to the live model while Live is on. Needs its key.").font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Start in Live mode", isOn: $state.liveByDefault)
                 Text("Once you have turned Live on yourself, Freefall starts listening right away at launch instead of waiting for the talk keys (a cloud live model also needs its key saved).").font(T.callout).foregroundStyle(P.ink2)

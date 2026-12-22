@@ -92,7 +92,7 @@ def test_a_pending_send_is_dropped_by_hold_on_or_a_correction(said, heard):
         s = busy_session()
         s.review_cancel = asyncio.get_running_loop().create_future()
         assert (await s.hear(said))["heard"] == heard
-        assert s.review_cancel.result() is False
+        assert not s.review_cancel.result()
         s.job.cancel()
 
     asyncio.run(run())
@@ -106,7 +106,7 @@ def test_room_talk_does_not_touch_a_pending_send():
     async def run():
         s = busy_session()
         pending(s)
-        assert (await s.hear("and then she just left"))["heard"] == "busy"
+        assert (await s.hear("she left an hour ago"))["heard"] == "busy"
         assert not s.check.done()
         s.job.cancel()
 

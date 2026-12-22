@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Platform;
 use crate::elements::ElementTable;
-use crate::keys::{is_modifier, normalize_key_for, parse_combo_for};
+use crate::keys::{is_modifier, normalize_key_for, parse_combo_for, wire_combo};
 use crate::py::{ascii_digits, clen, is_printable, py_round, repr, split_ws, strip, take};
 
 pub const INK_VERBS: &[&str] = &["circle", "arrow", "highlight", "clear"];
@@ -124,7 +124,9 @@ fn re(p: &str) -> Regex {
 }
 
 static ELEMENT: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)^#(\d{1,6})\b(.*)$"));
-static PREFIX: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?"));
+static PREFIX: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+)?(`*)"));
+/// "press cmd+`" names the backtick key: that backtick is not markdown.
+static BACKTICK_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:press|key|hotkey|keypress)\s+(?:[^`]*\+\s*)?`$"));
 static CALL: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)\((.*)\)\s*;?$"));
 static VERB_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^([A-Za-z_]+)\b(.*)$"));
 static NUM_PREFIX: LazyLock<Regex> = LazyLock::new(|| re(&format!("^{NUM}")));
@@ -395,8 +397,14 @@ fn smart(line: &str) -> String {
 fn clean(line: &str) -> String {
     let s = smart(line);
     let s = strip(&s);
-    let s = PREFIX.replace(s, "");
-    let s = strip(s.trim_end_matches('`'));
+    let m = PREFIX.captures(s).ok().flatten();
+    let (end, ticks) = m.map_or((0, 0), |m| (m.get(0).map_or(0, |g| g.end()), m[1].len()));
+    let mut s = &s[end..];
+    for _ in 0..ticks {
+        // Take off only the closing backticks that match the opening ones.
+        s = s.strip_suffix('`').unwrap_or(s);
+    }
+    let s = strip(if is_match(&BACKTICK_KEY, s) { s } else { s.trim_end_matches('`') });
     CALL.replace(s, "$1 $2").into_owned()
 }
 
@@ -507,6 +515,9 @@ fn element_line(
         }
         if !quoted(t) {
             return cx.bad("type #N needs quoted text: type #N \"text\"");
+        }
+        if unterminated_quote(t) {
+            return cx.bad("unterminated quoted string");
         }
         let s = unquote(t);
         if s.is_empty() {
@@ -969,15 +980,41 @@ pub fn parse_line_for(
             cx.ok("inspect", json!({"x": v[0], "y": v[1], "w": v[2], "h": v[3]}))
         }
         "press" => {
-            if tokens.is_empty() {
+            if tokens.is_empty() && rest != "," {
                 return cx.bad("press needs KEY[+KEY]");
             }
             let combo = if rest.contains('+') {
                 parse_combo_for(&rest.replace(' ', ""), platform)
             } else {
-                parse_combo_for(tokens[0], platform)
+                parse_combo_for(tokens.first().copied().unwrap_or(&rest), platform)
             };
             let Some(combo) = combo else { return cx.bad(format!("unknown key in {}", repr(&rest))) };
+            if !rest.contains('+') && tokens.len() > 1 {
+                // "press enter key", "press down arrow", "press enter (submit)" name
+                // one key; "press cmd c" does not. "Press Enter to submit" is prose.
+                let extra: Vec<String> = tokens[1..].iter().map(|t| t.to_lowercase()).collect();
+                let names_key = extra.iter().all(|t| ["key", "arrow", "bar"].contains(&t.as_str()))
+                    || ["(", "#", "//"].iter().any(|p| extra[0].starts_with(p));
+                let prose = upper_first(&verb_word) && !names_key;
+                let modifier = is_modifier(combo[0]) && extra != ["key"] && !prose;
+                if normalize_key_for(&extra[0], platform).is_some() || modifier {
+                    return cx.bad("press takes one key or combination: press KEY+KEY");
+                }
+                if prose {
+                    return None;
+                }
+                let mut cmd = Command::new("press", json!({"keys": combo}), &format!("press {}", tokens[0]), cx.index);
+                cmd.source = Some(cx.raw.into());
+                return Some(Parsed::Command(cmd));
+            }
+            if platform != Platform::Windows && (rest == "," || rest.ends_with('`')) {
+                // The Mac app's parser drops a trailing backtick and a lone
+                // comma: send the key by name.
+                let line = format!("press {}", wire_combo(&combo, platform));
+                let mut cmd = Command::new("press", json!({"keys": combo}), &line, cx.index);
+                cmd.source = Some(cx.raw.into());
+                return Some(Parsed::Command(cmd));
+            }
             cx.ok("press", json!({"keys": combo}))
         }
         "hold" | "release" => {

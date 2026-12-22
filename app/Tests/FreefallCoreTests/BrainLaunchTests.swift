@@ -32,6 +32,12 @@ import Testing
         #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["FREEFALL_APP_KEYS"] == "")
     }
 
+    @Test func theCountdownIsTheReviewPauseAndNeverZero() {
+        #expect(BrainLaunch.reviewPause(countdown: nil) == nil)
+        #expect(BrainLaunch.reviewPause(countdown: 5) == "5")
+        #expect(BrainLaunch.reviewPause(countdown: 0) == "1" && BrainLaunch.reviewPause(countdown: 99) == "10")
+    }
+
     @Test func childEnvironmentCarriesOnlyTheAppsOwnToken() {
         let inherited = BrainLaunch.childEnvironment(base: [BrainLaunch.tokenEnv: "inherited"], keys: [:])
         #expect(inherited[BrainLaunch.tokenEnv] == nil)

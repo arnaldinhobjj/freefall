@@ -111,6 +111,11 @@ class GeminiLiveBackend:
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         await self._live().send_audio(pcm, sample_rate=rate)
 
+    async def drop_audio(self) -> None:
+        # Gemini cannot forget audio: end the stream, so it is not joined to
+        # what is said after unmuting (LiveAgent refuses what it asks for).
+        await self._live().send_audio_end()
+
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         ok = await self._live().send_frame(frame, wait=False)
         if ok:
@@ -132,7 +137,7 @@ class GeminiLiveBackend:
                 yield LiveEvent("error", text=str(exc))
                 yield LiveEvent("closed")
                 return
-            if "error" in msg:
+            if msg.get("error") is not None:
                 err = msg["error"]
                 yield LiveEvent("error", text=str(err.get("status") or err.get("code") or "error"))
                 continue

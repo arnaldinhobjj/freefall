@@ -30,6 +30,13 @@ public final class BrainProcess {
     public var logURL = BrainProcess.defaultLogURL
     public var baseEnvironment = ProcessInfo.processInfo.environment
     let queue = DispatchQueue(label: "ai.freefall.brain")
+    /// "host:port" the brain we started listens on.
+    private(set) var endpoint: String?
+    /// Set by stop() so a start that is still waiting gives up at once
+    /// (quitting would otherwise hang for up to `startTimeout`).
+    private let cancelLock = NSLock()
+    private var stopsPending = 0
+    private var isCancelled: Bool { cancelLock.withLock { stopsPending > 0 } }
 
     public static var defaultLogURL: URL {
         let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
@@ -60,22 +67,38 @@ public final class BrainProcess {
 
     /// True when something accepts TCP connections on host:port.
     public static func listening(host: String, port: Int) -> Bool {
+        if host == "::1" { return listening6(port: port) }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = in_port_t(UInt16(port).bigEndian)
-        addr.sin_addr.s_addr = inet_addr(host == "::1" ? "127.0.0.1" : host)
+        addr.sin_addr.s_addr = inet_addr(host)
         let r = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
         return r == 0
     }
 
+    /// The same for the IPv6 loopback address.
+    private static func listening6(port: Int) -> Bool {
+        let fd = socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_in6()
+        addr.sin6_family = sa_family_t(AF_INET6)
+        addr.sin6_port = in_port_t(UInt16(port).bigEndian)
+        addr.sin6_addr = in6addr_loopback
+        let r = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) }
+        }
+        return r == 0
+    }
+
     /// Make sure a brain answers at `brainURL`. Starts one with `providerSpec`
     /// when the URL is local and nothing listens; restarts our own child when
-    /// the spec or a key changed. `keys` (the Keychain read) is called only for
+    /// the address, the spec or a key changed. `keys` (the Keychain read) is called only for
     /// a brain this object starts or already owns. Calls `done` on the main queue.
     public func ensure(brainURL: String, providerSpec: String, keys: @escaping () -> [String: String],
                        done: @escaping (Outcome) -> Void) {
@@ -88,7 +111,7 @@ public final class BrainProcess {
             if running {
                 let k = keys()
                 current = k
-                if spec != providerSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if endpoint != Self.endpoint(ep.host, ep.port) || spec != providerSpec || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
             }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
@@ -100,7 +123,10 @@ public final class BrainProcess {
         }
     }
 
+    static func endpoint(_ host: String, _ port: Int) -> String { "\(host):\(port)" }
+
     func start(host: String, port: Int, providerSpec: String, keys: [String: String]) -> Outcome {
+        guard !isCancelled else { return .failed(Self.cancelledMessage) }
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
@@ -119,6 +145,10 @@ public final class BrainProcess {
         if UserDefaults.standard.bool(forKey: "zeroRetention") { env["FREEFALL_ZERO_RETENTION"] = "1" }
         // Settings > Privacy > Learn from my tasks (AppState.learnFromTasks, on unless turned off).
         if UserDefaults.standard.object(forKey: "learnFromTasks") as? Bool == false { env["FREEFALL_LEARN"] = "0" }
+        // Settings > Safety > Countdown (AppState.countdown; stored once changed).
+        if let pause = BrainLaunch.reviewPause(countdown: UserDefaults.standard.object(forKey: "countdown") as? Int) {
+            env[BrainLaunch.reviewPauseEnv] = pause
+        }
         p.environment = env
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
@@ -135,6 +165,7 @@ public final class BrainProcess {
             return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
         }
         process = p
+        endpoint = Self.endpoint(host, port)
         self.token = token
         spec = providerSpec
         keysPrint = BrainLaunch.fingerprint(keys)
@@ -143,6 +174,10 @@ public final class BrainProcess {
         while Date() < deadline {
             if Self.listening(host: host, port: port) { return .started }
             if !p.isRunning { break }
+            if isCancelled {
+                stopNow()
+                return .failed(Self.cancelledMessage)
+            }
             Thread.sleep(forTimeInterval: 0.2)
         }
         let tail = BrainLaunch.redact(logTail(), secrets: Array(keys.values))
@@ -173,11 +208,22 @@ public final class BrainProcess {
         try? stdinPipe?.fileHandleForWriting.close()
         stdinPipe = nil
         process = nil
+        endpoint = nil
         token = nil
         spec = nil
         keysPrint = nil
     }
 
     /// Stop the brain we started (no-op for a brain someone else runs).
-    public func stop() { queue.sync { stopNow() } }
+    /// A start still in progress is given up, not waited for.
+    public func stop() {
+        cancelLock.withLock { stopsPending += 1 }
+        queue.sync {
+            stopNow()
+            cancelLock.withLock { stopsPending -= 1 }
+        }
+    }
+
+    static let cancelledMessage = "The brain was stopped while it was starting."
+
 }

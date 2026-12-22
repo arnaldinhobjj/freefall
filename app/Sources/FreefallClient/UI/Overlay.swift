@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Transparent panel covering one screen at screen-saver level. Click-through
@@ -55,6 +56,11 @@ struct OverlayRootView: View {
         let pose = model.pose
         let tip = local(pose.tip)
         let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
+        let screen = CGRect(origin: origin, size: size)
+        // An approval shows even with "Show the buddy" off: nobody can answer
+        // a card they cannot see.
+        let showsPill = (model.visible || model.confirm != nil)
+            && BuddyModel.pillScreen(tip: pose.tip, screens: model.screens) == screen
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
@@ -97,27 +103,38 @@ struct OverlayRootView: View {
                     .allowsHitTesting(false)
                 if let b = model.bubble {
                     let flip = center.x + 24 + 240 > size.width
-                    let w: CGFloat = 264, h: CGFloat = 140
+                    let w: CGFloat = 264, h = SpeechBubble.maxHeight
+                    // It rises from the buddy, clear of the pill below it; near the top it hangs down.
+                    let up = center.y > h, reach = h / 2 - BubbleShape.tailInset
                     // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).
                     let x = flip ? center.x - 16 - w / 2 : center.x + 16 + w / 2
-                    SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip)
-                        .frame(width: w, height: h, alignment: flip ? .trailing : .leading)
-                        .position(x: x, y: center.y)
+                    SpeechBubble(bubble: b, time: pose.time, tailOnLeft: !flip, growsUp: up)
+                        .frame(width: w, height: h, alignment: Alignment(horizontal: flip ? .trailing : .leading, vertical: up ? .bottom : .top))
+                        .position(x: x, y: up ? center.y - reach : center.y + reach)
                         .allowsHitTesting(false)
                 }
-                // Pill: centred on the body centre, its centre 22 pt + half height below it.
+            }
+            if showsPill {
+                // Pill: centred on the body centre, its centre 22 pt + half height below it,
+                // and always all on screen (its size is the last one drawn).
+                let pill = model.pillRect?.size ?? CGSize(width: 420, height: 34)
+                let at = BuddyModel.pillCenter(body: center, pill: pill, screen: size)
                 PillContent(model: model, time: pose.time)
                     .background(GeometryReader { g in
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
                     .frame(width: 600, height: 60)
-                    .position(x: center.x, y: center.y + Theme.Buddy.pillGap + 15)
+                    .position(at)
             }
         }
         .coordinateSpace(name: "overlay")
         .frame(width: size.width, height: size.height)
         .onPreferenceChange(PillFrameKey.self) { r in
-            model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
+            if !r.isNull {
+                model.pillRect = r.offsetBy(dx: origin.x, dy: origin.y)
+            } else if let p = model.pillRect, screen.intersects(p) {  // not when it moved to another display
+                model.pillRect = nil
+            }
         }
         .accessibilityHidden(model.confirm == nil)
     }
@@ -334,6 +351,9 @@ public final class OverlayController {
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
+    private var wake: AnyCancellable?
+    /// Steps per second drop to 10 while nothing moves (`BuddyModel.resting`).
+    static let fast = 1.0 / 60, slow = 0.1
 
     public init(model: BuddyModel = BuddyModel()) {
         self.model = model
@@ -341,10 +361,14 @@ public final class OverlayController {
 
     public func show() {
         rebuild()
-        timer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        schedule(Self.fast)
+        // Any change of the model ends the slow steps at once.
+        wake = model.objectWillChange.sink { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, let t = self.timer, t.timeInterval > Self.fast * 2 else { return }
+                self.schedule(Self.fast)
+            }
+        }
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -352,7 +376,15 @@ public final class OverlayController {
         }
     }
 
+    private func schedule(_ interval: Double) {
+        timer?.invalidate()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
     public func hide() {
+        wake = nil
         timer?.invalidate()
         timer = nil
         panels.forEach { $0.orderOut(nil) }
@@ -377,9 +409,11 @@ public final class OverlayController {
             p.orderOut(nil)
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
         }
+        model.screens = Displays.all().map { CGRect(x: $0.x, y: $0.y, width: $0.widthPt, height: $0.heightPt) }
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
+            p.sharingType = visibleToCapture ? .readOnly : .none
             let b = CGDisplayBounds(id)
             let host = OverlayHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
             p.contentView = host
@@ -404,5 +438,6 @@ public final class OverlayController {
         for p in panels where p.ignoresMouseEvents == overTarget {
             p.ignoresMouseEvents = !overTarget
         }
+        if let t = timer, model.resting, t.timeInterval < Self.slow { schedule(Self.slow) }
     }
 }

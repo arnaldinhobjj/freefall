@@ -1,6 +1,8 @@
 """Work that no longer waits its turn between a request and its first action."""
 import asyncio
 
+import pytest
+
 from freefall.config import Config
 from freefall.live import local as local_mod
 from freefall.live.local import LocalLiveBackend
@@ -99,6 +101,44 @@ def test_a_blip_is_never_transcribed():
     stt = SlowSTT()
     assert run_live(stt, [tone(0.1)]) == [] and stt.calls == []
     assert local_mod.EARLY_STT_MS < local_mod.MIN_SILENCE_MS
+
+
+@pytest.mark.parametrize("how", ["stop", "mute"])
+def test_stop_and_mute_drop_the_early_transcript(how):
+    async def run():
+        b = LocalLiveBackend(SlowSTT("send it"))
+        await b.connect("", [])
+        for c in SPEECH + [silence(0.05)] * 6:
+            await b.send_audio(c, 24000)
+        early = b._early
+        assert early is not None
+        if how == "stop":
+            b.drop_pending()
+        else:
+            await b.drop_audio()
+        for _ in range(16):
+            await feed(b, silence(0.05))
+        await asyncio.sleep(0.03)
+        await b.close()
+        return early.cancelled(), heard(b)
+
+    assert asyncio.run(run()) == (True, [])
+
+
+def test_stop_drops_a_finished_sentence_still_being_transcribed():
+    async def run():
+        b = LocalLiveBackend(SlowSTT("send it"))
+        await b.connect("", [])
+        for c in SPEECH + [silence(0.05)] * 14:
+            await b.send_audio(c, 24000)
+        await asyncio.sleep(0.002)  # the worker took it, with its early transcription
+        assert b.utterances.empty()
+        b.drop_pending()
+        await asyncio.sleep(0.03)
+        await b.close()
+        return heard(b)
+
+    assert asyncio.run(run()) == []
 
 
 def test_hands_free_speech_opens_the_model_connections(monkeypatch):

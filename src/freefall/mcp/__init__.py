@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from .. import __version__
 from ..commands import GUIDE_VERBS, Command, parse_line
-from ..config import load_config
+from ..config import ConfigError, load_config
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
@@ -40,7 +40,7 @@ class LocalHTTP(FastMCP):
     def streamable_http_app(self):
         token = os.environ.get("FREEFALL_MCP_TOKEN", "")
         if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
-            raise ValueError("Set FREEFALL_MCP_TOKEN to a random token (32+ printable ASCII characters, no spaces)")
+            raise ConfigError("Set FREEFALL_MCP_TOKEN to a random token (32+ printable ASCII characters, no spaces)")
         expected = ("Bearer " + token).encode()
         app = super().streamable_http_app()
 
@@ -71,6 +71,16 @@ class Decision(BaseModel):
     instructions: str
     options: list[str] | None = None
     levels: int | None = Field(None, ge=2, le=10)
+
+
+class _AnyElement:
+    """Stands in for the app's element table, which only the brain has, so
+    `press #4` is read as the acting line it is instead of as unparsable."""
+
+    table = None
+
+    def get(self, n):
+        return dict(x=0, y=0, w=1, h=1)
 
 
 class Bridge:
@@ -136,7 +146,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, profile: str 
     bridge = bridge or Bridge()
     profile = profile or os.environ.get("FREEFALL_MCP_PROFILE", "") or "full"
     if profile not in PROFILES:
-        raise ValueError(f"MCP profile must be one of {', '.join(PROFILES)}, got {profile!r}")
+        raise ConfigError(f"MCP profile must be one of {', '.join(PROFILES)}, got {profile!r}")
     guide_only = profile == "guide"
 
     @asynccontextmanager
@@ -198,7 +208,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, profile: str 
         """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
         if guide_only:
             for line in lines:
-                cmd = parse_line(line)
+                cmd = parse_line(line, elements=_AnyElement())
                 if isinstance(cmd, Command) and cmd.verb not in GUIDE_VERBS:
                     raise ValueError(f'this MCP server runs with profile "guide": {cmd.verb} acts, only showing '
                                      "lines are allowed (point, circle, arrow, highlight, callout, draw, panel, clear, say)")
@@ -253,9 +263,9 @@ def ensure_token() -> str | None:
 def run(http, profile: str | None = None):
     if not http:
         return build(profile=profile).run()
-    host, port = http.rsplit(":", 1)
-    if host != "127.0.0.1":
-        raise ValueError("MCP HTTP requires 127.0.0.1")
+    host, _, port = http.rpartition(":")
+    if host != "127.0.0.1" or not (port.isascii() and port.isdigit() and int(port) <= 65535):
+        raise ConfigError(f"MCP HTTP requires 127.0.0.1:PORT (for example 127.0.0.1:8766), got {http!r}")
     if (made := ensure_token()) is not None:
         print("FREEFALL_MCP_TOKEN is not set, so this run uses a new random token. Send it as\n"
               f"  Authorization: Bearer {made}\n"

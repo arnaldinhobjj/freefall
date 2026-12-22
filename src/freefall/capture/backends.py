@@ -144,7 +144,11 @@ def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = No
             return SCKBackend(exclude_bundle_ids)
         except Exception as exc:  # pyobjc missing or macOS < 14
             errors.append(f"sck: {exc}")
-    if prefer in ("auto", "mss"):
+    if prefer in ("auto", "mss") and exclude_bundle_ids:
+        # mss grabs the whole display: falling back to it would show the
+        # apps the user asked to hide.
+        errors.append("mss: cannot exclude apps (--exclude-app, exclude_bundle_ids) from capture")
+    elif prefer in ("auto", "mss"):
         try:
             return MSSBackend()
         except Exception as exc:

@@ -36,6 +36,7 @@ use serde_json::Value;
 use crate::Platform;
 use crate::commands::{Command, element_text};
 use crate::decide::{self, Answer, Decider, LocalDecider, risk_level};
+use crate::keys::is_modifier;
 use crate::mapping::Frame;
 
 fn re(p: &str) -> Regex {
@@ -120,6 +121,12 @@ pub const TERMINAL_APPS: &[&str] = &[
 ];
 pub const RETURN_KEYS: &[&str] = &["return", "enter"];
 
+/// Return, or what a terminal reads as Return (ctrl+m, ctrl+j). Only
+/// meaningful for a terminal: elsewhere those are ordinary shortcuts.
+fn presses_return(keys: &BTreeSet<&str>) -> bool {
+    RETURN_KEYS.iter().any(|k| keys.contains(k)) || equals(&["control", "m"], keys) || equals(&["control", "j"], keys)
+}
+
 /// Password managers and the keychain: never clicked or typed in. Matched as
 /// name prefixes, so "1Password 7" and "Bitwarden Desktop" count.
 pub const SENSITIVE_APPS: &[&str] = &[
@@ -148,8 +155,60 @@ pub fn app_name(app: Option<&str>) -> String {
     name.strip_suffix(".exe").unwrap_or(name).to_string()
 }
 
+/// Also as a name prefix: "iTerm2 Nightly", "Warp Preview".
 pub fn is_terminal(app: Option<&str>) -> bool {
-    TERMINAL_APPS.contains(&app_name(app).as_str())
+    let name = app_name(app);
+    TERMINAL_APPS.contains(&name.as_str()) || TERMINAL_APPS.iter().any(|p| name.starts_with(&format!("{p} ")))
+}
+
+/// Apps with a built-in terminal or script runner (code editors, Script
+/// Editor): only text that removes or moves files asks there.
+pub const SHELL_HOSTS: &[&str] = &[
+    "code",
+    "visual studio code",
+    "vscodium",
+    "cursor",
+    "windsurf",
+    "zed",
+    "nova",
+    "sublime text",
+    "xcode",
+    "script editor",
+    "intellij idea",
+    "pycharm",
+    "webstorm",
+    "goland",
+    "rustrover",
+    "clion",
+    "phpstorm",
+    "rubymine",
+    "datagrip",
+    "android studio",
+    "fleet",
+];
+
+pub fn is_shell_host(app: Option<&str>) -> bool {
+    let name = app_name(app);
+    SHELL_HOSTS.iter().any(|p| name == *p || name.starts_with(&format!("{p} ")))
+}
+
+/// Shell text that deletes, moves or throws away files (Python SHELL_REMOVES):
+/// the command word only where a shell runs it.
+pub static SHELL_REMOVES: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r#"(?im)(?:^|[;&|(`]|\$\(|\bdo\s+shell\s+script\s+["']|"#,
+        r"\b(?:sudo|xargs|exec|env|nohup|command|time|then|do)\s+(?:-\S+\s+)*)\s*",
+        r"(?:\S*/)?(?:rm|rmdir|unlink|shred|srm|trash|mv)(?=\s|$)|",
+        r"\bfind\b[^;&|]*\s-(?:delete\b|exec(?:dir)?\s+(?:\S*/)?(?:rm|unlink|shred|mv)(?=\s))|",
+        r"\bgit\s+(?:rm\s|clean\s+(?:-\S+\s+)*-[a-z]*f|reset\s+(?:\S+\s+)*--hard\b|checkout\s+(?:\S+\s+)*--\s|restore\s)|",
+        r"\btruncate\s+(?:-\S+\s+)*-s\b|",
+        r#"\bdelete\s*(?:\(\s*)?(?:every\s+)?(?:file|folder|item|disk\s+item)s?(?=\s*"|\s+(?:of|in|whose)\b)"#,
+    ))
+});
+
+/// Does typed shell text remove, move or discard files?
+pub fn shell_removes(text: &str) -> bool {
+    found(&SHELL_REMOVES, &normalize_for_deny(text))
 }
 
 pub fn is_sensitive_app(app: Option<&str>) -> bool {
@@ -610,12 +669,18 @@ impl SafetyGate {
             return;
         }
         let home = self.home_dir();
-        if self.full_access && self.platform != Platform::Windows {
-            let gone = own_delete_targets_in(text, &self.created, &home);
-            if !gone.is_empty() {
-                self.created.retain(|c| !gone.iter().any(|p| inside(c, p)));
-                return;
-            }
+        if shell_removes(text) || !own_delete_targets_in(text, &self.created, &home).is_empty() {
+            // Deleted or moved, whatever the command (rmdir, mv, rm in Default
+            // mode): forget the paths it names, so a file someone makes later
+            // under the same name is not counted as the AI's.
+            let gone: Vec<String> = text
+                .split(|c: char| c.is_whitespace() || ";&|".contains(c))
+                .map(|w| w.trim_matches(['"', '\'']))
+                .filter(|w| !w.is_empty())
+                .map(|w| if w == "~" || w.starts_with("~/") { normpath(&format!("{home}{}", &w[1..])) } else { normpath(w) })
+                .collect();
+            self.created.retain(|c| !gone.iter().any(|p| inside(c, p)));
+            return;
         }
         for p in created_paths_in(text, &home) {
             if Path::new(&p).symlink_metadata().is_err() {
@@ -628,8 +693,18 @@ impl SafetyGate {
         is_terminal(self.frontmost.as_ref().and_then(|f| f()).as_deref())
     }
 
-    fn press_keys(cmd: &Command) -> Vec<String> {
-        cmd.keys().into_iter().map(String::from).collect()
+    pub fn in_shell_host(&self) -> bool {
+        is_shell_host(self.frontmost.as_ref().and_then(|f| f()).as_deref())
+    }
+
+    /// The keys a `press`, or a `hold` of a key that is not a modifier, sends
+    /// (holding Return presses it too). Empty for anything else.
+    fn pressed_key(cmd: &Command) -> Vec<String> {
+        if cmd.verb == "press" {
+            return cmd.keys().into_iter().map(String::from).collect();
+        }
+        let key = cmd.str_arg("key");
+        if cmd.verb == "hold" && key != "mouse" && !is_modifier(key) { vec![key.to_string()] } else { Vec::new() }
     }
 
     /// Clicks, typing, mouse holds and every key press except moving focus
@@ -637,15 +712,15 @@ impl SafetyGate {
     /// SAFE_KEYS there is no space (it presses a focused button) and no
     /// combos such as cmd+c (it copies a password).
     pub fn acts(&self, cmd: &Command) -> bool {
-        if cmd.verb == "hold" {
-            return cmd.str_arg("key") == "mouse";
+        if cmd.verb == "hold" && cmd.str_arg("key") == "mouse" {
+            return true;
         }
-        if !CHECK_VERBS.contains(&cmd.verb.as_str()) {
+        let raw = Self::pressed_key(cmd);
+        if !CHECK_VERBS.contains(&cmd.verb.as_str()) && raw.is_empty() {
             return false;
         }
-        if cmd.verb == "press" {
-            let raw = cmd.keys();
-            let keys = set(raw.iter().copied());
+        if !raw.is_empty() {
+            let keys = set(raw.iter().map(String::as_str));
             let nav = keys.iter().all(|k| APP_NAV_KEYS.contains(k));
             return !(nav || equals(&["shift", "tab"], &keys));
         }
@@ -692,6 +767,9 @@ impl SafetyGate {
             if found(&DENY_TEXT, &normalize_for_deny(text)) && !self.own(text) {
                 return Some(Verdict::new(Action::Deny, "dangerous shell text"));
             }
+            if (self.in_terminal() || self.in_shell_host()) && shell_removes(text) && !self.own(text) {
+                return Some(Verdict::new(Action::Confirm, "deletes: types a command that removes or moves files"));
+            }
             if text.contains('\n') || text.contains('\r') {
                 return Some(Verdict::new(Action::Confirm, "multiline text presses Return"));
             }
@@ -699,13 +777,16 @@ impl SafetyGate {
                 return Some(Verdict::new(Action::Confirm, "types a command into a terminal"));
             }
         }
-        if cmd.verb == "press" {
-            let raw = Self::press_keys(cmd);
+        let pressed = Self::pressed_key(cmd);
+        if !pressed.is_empty() {
+            // Keys an earlier `hold` keeps down count: `hold cmd`, `press delete`.
+            let mut raw: Vec<String> = self.held.iter().filter(|k| is_modifier(k) && !pressed.contains(k)).cloned().collect();
+            raw.extend(pressed);
             let keys: BTreeSet<&str> = raw
                 .iter()
                 .map(|k| if k.starts_with("right") && k != "right" { &k["right".len()..] } else { k.as_str() })
                 .collect();
-            if RETURN_KEYS.iter().any(|k| keys.contains(k)) && self.in_terminal() {
+            if self.in_terminal() && presses_return(&keys) {
                 return Some(Verdict::new(Action::Confirm, "runs a command in a terminal"));
             }
             let deletes = format!("deletes: {}", raw.join("+"));
@@ -720,8 +801,11 @@ impl SafetyGate {
     }
 
     pub fn needs_risk_check(&self, cmd: &Command) -> bool {
-        if self.mode != "off" && cmd.verb == "hold" && cmd.str_arg("key") == "mouse" {
-            return true; // a button press, same risk as a click
+        if self.mode != "off"
+            && cmd.verb == "hold"
+            && (cmd.str_arg("key") == "mouse" || RETURN_KEYS.contains(&cmd.str_arg("key")))
+        {
+            return true; // a button or Return press, same risk as a click or `press return`
         }
         if self.mode == "off" || !CHECK_VERBS.contains(&cmd.verb.as_str()) {
             return false;

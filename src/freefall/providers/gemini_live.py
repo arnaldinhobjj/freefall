@@ -233,6 +233,7 @@ class GeminiLiveSession:
         self._last_frame_at: float | None = None
         self._cancel_event = asyncio.Event()
         self._closed = False
+        self._always_on = False  # recv_message() is reading, and reopens a lost socket
         self.last_send_at: float | None = None
 
     async def __aenter__(self) -> GeminiLiveSession:
@@ -252,7 +253,7 @@ class GeminiLiveSession:
             ssl=ssl_ctx,
             additional_headers={"x-goog-api-key": self._key},
         )
-        self._ws = await self._ws_cm.__aenter__()
+        ws = await self._ws_cm.__aenter__()
         if timing is not None:
             timing.mark_headers()
 
@@ -264,17 +265,21 @@ class GeminiLiveSession:
             max_tokens=self.max_tokens,
             resumption_handle=self.state.valid_handle(self._clock()),
         )
-        await self._send_json(setup_msg)
-        await self._await_setup_complete()
+        await ws.send(json.dumps(setup_msg))
+        await self._await_setup_complete(ws)
+        # Only now: nothing else may be sent before `setupComplete`, and the
+        # microphone and frame senders wait for this socket.
+        self._ws = ws
+        self.last_send_at = self._clock()
 
-    async def _await_setup_complete(self) -> None:
+    async def _await_setup_complete(self, ws: Any) -> None:
         deadline = self._clock() + self.config.recv_timeout_s
         while True:
             remaining = max(0.1, deadline - self._clock())
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=remaining)
+            raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
-            if "error" in msg:
+            if msg.get("error") is not None:
                 status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
                 raise ProviderError(f"Gemini Live setup error: {status}")
             if "setupComplete" in msg or "setup_complete" in msg:
@@ -306,17 +311,28 @@ class GeminiLiveSession:
         return True
 
     async def _send_json(self, payload: dict[str, Any]) -> None:
-        if self._ws is None and not self._closed:
-            # A socket rotation (goAway or drop) is in progress: wait for it.
-            for _ in range(50):
-                await asyncio.sleep(0.1)
-                if self._ws is not None or self._closed:
-                    break
-        if self._ws is None:
-            raise ProviderError("Gemini Live WebSocket is not connected")
-        async with self._send_lock:
-            await self._ws.send(json.dumps(payload))
-        self.last_send_at = self._clock()
+        raw = json.dumps(payload)
+        lost: Any = None  # the socket that closed under this message
+        # A socket rotation (goAway or drop) can be in progress: wait for it.
+        # Closing the old socket and setting up the new one take a while.
+        now = asyncio.get_running_loop().time
+        deadline = now() + (self.config.recv_timeout_s + 20.0 if self._always_on else 5.0)
+        while True:
+            ws = self._ws
+            if ws is not None and ws is not lost:
+                try:
+                    async with self._send_lock:
+                        await ws.send(raw)
+                except ConnectionClosed:
+                    if self._closed or not self._always_on or not self.state.valid_handle(self._clock()):
+                        raise
+                    lost = ws
+                    continue
+                self.last_send_at = self._clock()
+                return
+            if self._closed or now() >= deadline:
+                raise ProviderError("Gemini Live WebSocket is not connected")
+            await asyncio.sleep(0.1)
 
     async def send_tool_response(self, responses: Sequence[Mapping[str, Any]]) -> None:
         """Answer `toolCall.functionCalls` (each: id, name, response)."""
@@ -329,6 +345,7 @@ class GeminiLiveSession:
         rotates proactively after `goAway` so the 10-minute socket cap never
         ends the session.
         """
+        self._always_on = True
         while True:
             if self.state.go_away_received and self.state.valid_handle(self._clock()):
                 await self._rotate()
@@ -488,17 +505,18 @@ class GeminiLiveSession:
             try:
                 recv_task = asyncio.create_task(self._ws.recv())
                 cancel_task = asyncio.create_task(self._cancel_event.wait())
-                done, pending = await asyncio.wait(
-                    {recv_task, cancel_task},
-                    timeout=self.config.recv_timeout_s,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for task in pending:
-                    task.cancel()
-                    try:
-                        await task
-                    except BaseException:
-                        pass
+                try:
+                    done, _ = await asyncio.wait(
+                        {recv_task, cancel_task},
+                        timeout=self.config.recv_timeout_s,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    # Also when this turn is stopped while it waits.
+                    pending = [t for t in (recv_task, cancel_task) if not t.done()]
+                    for task in pending:
+                        task.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
                 if not done:
                     raise ProviderError("Gemini Live receive timed out")
                 if cancel_task in done and self._cancel_event.is_set():
@@ -512,7 +530,7 @@ class GeminiLiveSession:
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
 
-            if "error" in msg:
+            if msg.get("error") is not None:
                 status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
                 raise ProviderError(f"Gemini Live error: {status}")
 
@@ -539,6 +557,8 @@ class GeminiLiveSession:
 
             if server_content.get("interrupted"):
                 self.state.interrupted_count += 1
+                if timing is not None:
+                    timing.truncated = True
                 if self.on_interrupt is not None:
                     self.on_interrupt()
                 # Generation was cancelled by barge-in; stop yielding the interrupted turn.
@@ -572,6 +592,10 @@ class GeminiLiveSession:
             interaction_status = server_content.get("interactionStatus") or server_content.get("interaction_status")
             if turn_complete and interaction_status != "IN_PROGRESS":
                 if timing is not None:
+                    # The Live API has no finish reason: a reply that used its
+                    # whole budget is taken as cut off.
+                    if self.max_tokens and (timing.output_tokens or 0) >= self.max_tokens:
+                        timing.truncated = True
                     timing.mark_done()
                 return
 

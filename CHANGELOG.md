@@ -6,6 +6,58 @@ until 1.0, a minor version may change behaviour.
 
 ## Unreleased
 
+### Closer to a real assistant (#51)
+- "Wait, don't send that, change the title first" holds the send, with or
+  without the name, typed or spoken, and the task goes on with the change.
+- Answer an approval card by typing or saying it: a plain no declines; only a
+  clear yes approves, and by voice it must also say Freefall's name.
+- A "yes" to the saved-address question at a checkout still gets the payment
+  card. The card quotes the cost Freefall read.
+- Take the mouse and Freefall pauses, then carries on. A failed step is
+  planned again instead of ending the task, and long tasks have more room.
+- Notes and marks stay until you clear them, close them with the X, or scroll,
+  move or cover their window (`notes_stay`). New: freehand lines and panels.
+- "How do I export?" is shown on screen in every mode, not done for you.
+- The microphone has a mute button and ⌘D while Live stays on; "turn Live off"
+  works by voice; Live says once an hour that it still listens.
+- Live never plays the cloud model's voice; its words show in the bubble.
+- Approval cards show the real time left. The overlay never takes the keyboard:
+  Return and Esc no longer answer a card.
+- Settings: edit your custom instructions; Countdown and Careful now work.
+
+### Bug fixes in the brain (#53)
+- Commands: a reply cut off by the token limit no longer runs its half-written
+  last line; "close all tabs" and "open google.com" are no longer taken for
+  app names; fields and buttons without a name work on Windows and Linux.
+- Voice: "ok, hold on" or "yes, but the other one" no longer counts as a yes;
+  "stop" also stops a request still being judged; a failed send no longer
+  leaves Live on but deaf.
+- Session: text typed during an instant command is no longer lost; turning
+  Live off stops the task it started; an agent that disconnects mid-act no
+  longer leaves its other lines running.
+- Safety: more ways around the delete and payment questions are closed (held
+  keys, edited lines, a background terminal). A project's `freefall.toml` can
+  only tighten your app and privacy limits, and its `data_dir` is ignored.
+- Settings: a mistyped on/off value is now an error instead of silently off.
+- Providers: refused, blocked or non-model answers are clear errors; the
+  connection is reused between turns; an API key never shows in an error.
+- Learning and instructions: "delete my instructions.docx" no longer wipes
+  your saved instructions; a damaged file no longer stops lessons.
+
+### Hands free and the app
+- Freefall is silent by default and never speaks while Live listens, so it
+  cannot hear itself and repeat a step; its words show in the bubble (#32, #38).
+- Hands free starts acting while you are still talking, says how each task
+  ended, and never starts a task on its name alone (#25, #30, #36, #44).
+- Live starts with any model as the decider; the log says how each step ran (#39).
+- "Make your notes bigger" or "use green" restyles the overlay and is kept (#29, #41).
+- The app is a cloud pinned to the top centre of the screen; ⌃⌥Space starts
+  or ends a session, Esc twice stops (#26, #33, #40).
+- Freefall's pointer no longer follows your mouse; a pointer speed setting
+  picks slow, normal, fast or instant flights (#31, #35).
+- Background mode: an opened app comes forward, a field is replaced rather
+  than typed into twice, and retrying a failed step is not a runaway (#37, #42, #43).
+
 ### Learning
 - Freefall learns from its own tasks on this computer: earlier requests that
   worked (few-shot examples), controls that worked per app, and steps that
@@ -13,6 +65,19 @@ until 1.0, a minor version may change behaviour.
   off under zero retention; `freefall learn` shows it, `--reset` forgets it.
 
 ### Safety
+- Full access asks before typed shell text deletes or moves files (`rm -r`,
+  `find -exec rm`, `mv`, `git clean -f`, AppleScript delete), also in code
+  editors' built-in terminals and Script Editor, and when one command is
+  typed in pieces. Only `rm -rf` used to be stopped.
+- Logs and what Freefall says or shows hide GitHub, GitLab, Hugging Face,
+  Slack, AWS and Stripe keys, private key blocks, and codes read out as
+  "your code is 482917".
+- `freefall serve` refuses a host other computers can reach unless
+  `FREEFALL_BRAIN_TOKEN` is set.
+- What Freefall says and shows is checked for keys, passwords and injected
+  orders (#27). Full access pauses a few seconds before a send or delete (#28).
+- The uninstall test never touches the real Keychain, preferences or privacy
+  grants (#34).
 - Home-folder names are compared without case (Mac disks ignore case), and
   `~/.aws`, `~/.kube`, `~/.docker`, `~/.netrc` and `~/.git-credentials` are
   never deletable.

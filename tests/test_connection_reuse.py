@@ -1,5 +1,5 @@
 """One connection per model host: the turn after a finished reply must not
-pay a new handshake (providers/_http.drain)."""
+pay a new handshake (providers/_http._drain)."""
 import asyncio
 import json
 import time
@@ -61,7 +61,11 @@ async def serve(body_events, use, *, end=True):
 ], ids=["chat", "responses", "responses-done", "anthropic"])
 def test_three_turns_use_one_connection(make, events):
     async def use(url):
-        return ["".join([c async for c in make(url).stream([Message("user", "go")])]) for _ in range(3)]
+        texts = []
+        for _ in range(3):
+            texts.append("".join([c async for c in make(url).stream([Message("user", "go")])]))
+            await asyncio.sleep(0.05)  # the end of the body is read in the background
+        return texts
 
     texts, conns = asyncio.run(serve(events, use))
     assert texts == ["ok"] * 3 and conns == 1

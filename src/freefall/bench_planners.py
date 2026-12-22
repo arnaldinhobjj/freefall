@@ -30,6 +30,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .brain import BrainConfig
 from .brain.prompt import build_context, system_prompt
 from .commands import POINTER, Command, LineParser, coordinate_space
 from .providers.base import Message
@@ -149,7 +150,7 @@ async def run_trial(provider, scene: Scene, index: int, max_tokens: int = 200) -
     trial = Trial(getattr(provider, "name", "?"), index)
     frame = Frame(scene.image, W, H, 0.0)
     space = coordinate_space(provider)
-    context = build_context(task=scene.task, frame=frame, turn=1, max_turns=6, held="none",
+    context = build_context(task=scene.task, frame=frame, turn=1, max_turns=BrainConfig().max_turns, held="none",
                             confirmed=[], feedback=[], space=space)
     messages = [Message("system", system_prompt(space)), Message("user", context)]
     parser = LineParser(width=W, height=H, space=space)
@@ -168,7 +169,8 @@ async def run_trial(provider, scene: Scene, index: int, max_tokens: int = 200) -
                         break
                 if trial.line:
                     break
-            if not trial.line:
+            cut = getattr(getattr(provider, "timing", None), "truncated", False)
+            if not trial.line and not cut:  # the loop does not run a cut-off last line either
                 for p in parser.flush():
                     if isinstance(p, Command) and trial.first_line_ms is None:
                         trial.first_line_ms = (time.perf_counter() - t0) * 1000
@@ -176,7 +178,7 @@ async def run_trial(provider, scene: Scene, index: int, max_tokens: int = 200) -
                         trial.line = p.raw
                         trial.hit = is_hit(p, scene.box)
         if not trial.line:
-            trial.error = "no pointer command"
+            trial.error = "reply cut off at the token limit" if cut else "no pointer command"
     except Exception as exc:
         trial.error = f"{type(exc).__name__}: {str(exc)[:160]}"
     timing = getattr(provider, "timing", None)
