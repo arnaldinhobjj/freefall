@@ -36,9 +36,11 @@ SYSTEM = (
     "Reply with exactly one word: yes or no. When unsure, answer no.\n"
     "yes only when the speaker gives the computer a direct instruction (an imperative such as "
     "\"open Safari\", \"scroll down\", \"search for flights to Lisbon\"), asks Freefall something "
-    "about the screen, answers a question Freefall just asked, names Freefall, or checks whether the assistant itself is "
-    "there or what it can do (\"can you hear me?\", \"are you listening?\", \"what can you do?\"), "
-    "unless what was heard before shows a call or a chat with a person.\n"
+    "about the screen or about what it just did, answers a question Freefall just asked, names Freefall, or checks "
+    "whether the assistant itself is there or what it can do (\"can you hear me?\", \"are you listening?\", "
+    "\"what can you do?\"), unless what was heard before shows a call or a chat with a person. "
+    "When Freefall finished a request moments ago, a question or a change about that same thing is for Freefall, "
+    "even without its name.\n"
     "no for everything else: talking to another person, a call, a question to someone in the room, "
     "reading aloud, thinking aloud, describing what they are doing, comments about Freefall, "
     "background speech (TV, video, music), or a sentence that is not a request."
@@ -48,12 +50,12 @@ SYSTEM = (
 ROUTE_SYSTEM = (
     "A microphone near a computer is always on. An assistant called Freefall is working on a task for the user on "
     "that computer. You sort each sentence the microphone picks up. Reply with exactly one word:\n"
-    "change: it corrects, adds to, answers a question about, or gives the next step, choice or go-ahead for the task "
-    "(\"the blue one\", \"make it 45 minutes\", \"can you invite Sam too?\", \"go ahead and send it\", or, in a game "
+    "change: it corrects, adds to, calls off one step of, answers a question about, or gives the next step, choice or go-ahead for the task "
+    "(\"the blue one\", \"make it 45 minutes\", \"no, don't send it, cancel\", \"can you invite Sam too?\", \"go ahead and send it\", or, in a game "
     "Freefall is playing, \"left, up\").\n"
     "question: it asks Freefall about the task or what is on the screen, and changes nothing "
     "(\"is that under budget?\", \"how many are left?\").\n"
-    "stop: it tells Freefall to end the task (\"okay, that's enough\", \"leave it there\").\n"
+    "stop: it tells Freefall to end the whole task, not only one step (such as a message, a call or a dialog) (\"okay, that's enough\", \"leave it there\").\n"
     "no: anything else: people talking to each other or on a call, plans and remarks about their own work "
     "(\"let's look at the numbers later\", \"we should call her\"), thinking or reading aloud, TV, music. "
     "Words like \"we\", \"let's\" or \"I just noticed\" about something that is not the task mean no.\n"
@@ -106,8 +108,12 @@ def rule(text: str) -> Verdict | None:
     return None
 
 
-def prompt(text: str, *, last_said: str = "", busy: bool = False, recent: list[str] | None = None) -> str:
+def prompt(text: str, *, last_said: str = "", busy: bool = False, recent: list[str] | None = None,
+           just_did: tuple[str, str] | None = None) -> str:
+    """just_did: the request Freefall finished moments ago, and its result."""
     parts = []
+    if just_did:
+        parts.append(f"Freefall just finished this request: {just_did[0][:200]!r}\nResult: {just_did[1][:200]!r}")
     if recent:
         parts.append("Earlier, the microphone heard:\n" + "\n".join(f"- {r[:160]}" for r in recent[-3:]))
     if last_said:
@@ -182,7 +188,7 @@ class Addressee:
         return kind or "no", Verdict(kind not in (None, "no"), why, (time.perf_counter() - t0) * 1000)
 
     async def judge(self, text: str, *, last_said: str = "", busy: bool = False,
-                    recent: list[str] | None = None) -> Verdict:
+                    recent: list[str] | None = None, just_did: tuple[str, str] | None = None) -> Verdict:
         import time
 
         v = rule(text)
@@ -193,7 +199,7 @@ class Addressee:
             return v
         t0 = time.perf_counter()
         msgs = [Message("system", SYSTEM),
-                Message("user", prompt(text, last_said=last_said, busy=busy, recent=recent))]
+                Message("user", prompt(text, last_said=last_said, busy=busy, recent=recent, just_did=just_did))]
         out = ""
         try:
             async with asyncio.timeout(self.timeout):

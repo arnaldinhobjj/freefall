@@ -55,7 +55,7 @@ def test_the_same_key_stops_sooner_when_it_submits_or_creates(line, limit):
 
 
 def test_return_twenty_times_in_one_reply_runs_twice():
-    brain, provider, backend, _ = live("press return\n" * 20 + "press down\n" * 5, 'done "x"\n', max_turns=9)
+    brain, provider, backend, _ = live("press down\n" * 5 + "press return\n" * 20 + "press down\n", 'done "x"\n', max_turns=9)
     result = asyncio.run(brain.run("add a line"))
     sent = [t.command for t in result.timings if t.extra.get("verdict") == "allow"]
     assert sent.count("press return") == 2 and sent.count("press down") == 5
@@ -156,3 +156,31 @@ def test_the_same_note_does_not_keep_a_loop_alive():
     brain, _, _, _ = live(*(['note "hm"\nclick 1 1\n', "click 2 2\n"] * 9), max_turns=30)
     result = asyncio.run(brain.run("tick the box"))
     assert result.status == "runaway" and result.turns <= 8
+
+
+def test_blocked_clicks_end_the_turn():
+    """correct-01: 168 more tries after the third click, over 100 s."""
+    brain, provider, _, _ = live("click 5 5\nwait 1\n" * 60, 'click 9 9\ndone "x"\n', max_turns=9)
+    result = asyncio.run(brain.run("tick the box"))
+    assert result.status == "done"
+    assert sum(t.extra.get("verdict") == "deny" for t in result.timings) == loop.MAX_REFUSED
+    told = provider.calls[1]["messages"][1].content
+    assert "Try another way" in told and "The rest of that turn was skipped" in told
+
+
+@pytest.mark.parametrize("group, stops", [
+    ("click 300 200\npress cmd+a\npress delete\n", True), ('click 300 200\npress cmd+a\ntype "Title"\n', True),
+    ("click {i} 200\npress cmd+a\npress delete\n", False), ('type "Sent"\npress return\n', False), ("click 1 1\npress right\n", False)])
+@pytest.mark.parametrize("per_turn", [1, 9])
+def test_a_group_that_deletes_does_not_run_ten_times(group, stops, per_turn):
+    """slides-02: click, select all, delete, until the limit of 150 actions."""
+    steps = [group.format(i=300 + i) for i in range(9)]
+    turns = ["".join(steps[i:i + per_turn]) for i in range(0, 9, per_turn)]
+    if per_turn == 1:  # other checks stop the same turn sent again: put a harmless difference between
+        turns = [t + f'note "step {i}"\n' for i, t in enumerate(turns)]
+    brain, _, backend, _ = live(*turns, 'done "x"\n', max_turns=30)
+    result = asyncio.run(brain.run("clear the slide"))
+    if stops:
+        assert result.status == "runaway" and brain._actions < 12
+    elif per_turn == 9:
+        assert result.status == "done"

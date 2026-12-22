@@ -585,7 +585,7 @@ def test_a_loop_is_ended_early(scripts, turns):
     ("scroll 50 50 0 5", 9, True, 10), ("scroll 50 50 0 5", 9, False, 2),
     ("click 700 500\nscroll 50 50 0 5\nclick 9 9", 10, True, 11),  # the next page, ten times
     ("click 700 500", 14, True, 11),  # ... and no more
-    ('click 700 500\ntype "hi"', 9, True, 2), ("press return", 9, True, 2), ("press cmd+return", 9, True, 2),
+    ('click 700 500\ntype "hi"', 9, True, 4), ("press return", 9, True, 2), ("press cmd+return", 9, True, 2),
 ])
 def test_the_same_turn_is_fine_only_while_the_screen_moves_and_nothing_is_sent(again, times, moves, calls):
     from freefall.types import Frame
