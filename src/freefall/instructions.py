@@ -97,9 +97,15 @@ def path(cfg: Any) -> Path | None:
 def load(cfg: Any) -> list[str]:
     p = path(cfg)
     try:
-        raw = p.read_text(encoding="utf-8") if p else ""
-    except (OSError, ValueError):
+        data = p.read_bytes() if p else b""
+    except OSError:
         return []
+    try:
+        raw = data.decode("utf-8-sig")
+    except ValueError:
+        # Saved by an editor in another encoding. Reading it as empty would
+        # make the next "remember that" overwrite every line.
+        raw = data.decode("cp1252", "replace")
     lines = [clean(x) for x in raw.splitlines() if x.strip() and not x.lstrip().startswith("#")]
     return [x for x in lines if x][:MAX_LINES]
 
