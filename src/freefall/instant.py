@@ -60,6 +60,8 @@ ROLE_HINTS = {
     "field": {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"},
 }
 MAX_NAME_WORDS = 6
+# By opening quote: another quoted part inside the text ('don't stop' is one text).
+_MORE_QUOTES = {'"': re.compile('"'), "“": re.compile("[“”]"), "'": re.compile(r"'\s")}
 _REPEAT = re.compile(
     r"^(?:(again|once\s+more|one\s+more\s+time|keep\s+going|keep\s+scrolling|scroll\s+more|more)"
     r"|((?:a\s+)?(?:little|tiny|bit|wee)(?:\s+bit)?\s+more))$",
@@ -120,6 +122,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
     if verb == "type" and rest:
         q = _quoted(rest)
         if q is not None:
+            if _MORE_QUOTES[rest[0]].search(q):
+                return None  # type "hello" and press "enter": two steps, not one text
             body = q
         else:
             # Unquoted: literal text only when it does not read like a task

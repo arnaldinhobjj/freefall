@@ -85,6 +85,7 @@ static REPEAT: LazyLock<Regex> = LazyLock::new(|| {
 static OPEN_THE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the|my)\s+"));
 static OPEN_APP: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+(app|application)$"));
 static OPEN_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+folder$"));
+static APOSTROPHE_END: LazyLock<Regex> = LazyLock::new(|| re(r"'\s"));
 static PRESS_THE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the\s+)"));
 static PRESS_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+(key|keys)$"));
 
@@ -173,8 +174,20 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
     let rest = strip(rest);
 
     if verb == "type" && !rest.is_empty() {
+        let first_quote = rest.chars().next();
         let body = match quoted(rest) {
-            Some(q) => q,
+            Some(q) => {
+                // type "hello" and press "enter": two steps, not one text.
+                let more = match first_quote {
+                    Some('"') => q.contains('"'),
+                    Some('“') => q.contains(['“', '”']),
+                    _ => found(&APOSTROPHE_END, &q), // 'don't stop' is one text
+                };
+                if more {
+                    return None;
+                }
+                q
+            }
             None => {
                 // Unquoted: literal text only when it does not read like a task.
                 if found(&ARTICLE, rest) || found(&TASKY, rest) {

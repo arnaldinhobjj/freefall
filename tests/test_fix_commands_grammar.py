@@ -69,3 +69,10 @@ def test_cut_off_or_broken_element_text_is_rejected():
     assert isinstance(parse_line(f'type #3 "{LONE}"', elements=ELEMENTS), Rejected)
     assert isinstance(parse_line(f'task add "{LONE}"'), Rejected)
     assert parse_line('type #3 "say \\"hi\\""', elements=ELEMENTS).args["text"] == 'say "hi"'
+
+
+@pytest.mark.parametrize("text", [
+    'type "hello" and press "enter"', "type “Ann” and click “Send”", "type 'hello' then click 'Send'",
+])
+def test_these_phrases_go_to_the_model(text):
+    assert instant.match(text) is None
