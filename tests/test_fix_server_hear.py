@@ -155,3 +155,34 @@ def test_closing_a_session_with_a_delegated_task_sends_nothing():
         s.emit.assert_not_awaited()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("line, filler", [
+    ("Yes?", "Okay."), ("Done. Anything else?", "Right."), ("Is there anything else?", "yeah"),
+    ("Can I help with something else?", "Okay."), ("Which invoice do you mean?", "Right."),
+])
+def test_a_filler_after_an_open_question_is_still_a_filler(line, filler):
+    async def run():
+        s = session()
+        s.addressee.go.set()
+        s.said = [(s.clock.now(), line)]
+        await said(s, filler)
+        assert s.planned == []
+        await said(s, "open the invoice from March")  # the real request is not turned away as busy
+        assert s.planned == ["open the invoice from March"]
+        await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ["I found two. Do you want the March one?", "Should I send it now?"])
+def test_a_filler_after_a_yes_or_no_question_is_the_answer(line):
+    async def run():
+        s = session()
+        s.addressee.go.set()
+        s.said = [(s.clock.now(), line)]
+        await said(s, "Okay.")
+        assert s.planned == ["Okay."]
+        await s.close()
+
+    asyncio.run(run())
