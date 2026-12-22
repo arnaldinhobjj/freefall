@@ -160,7 +160,7 @@ class Config:
     guide_coach_wait_s: float = 90.0
     # OpenRouter data retention: "zdr" = only hosts with zero data retention,
     # "deny" = only hosts that neither store prompts nor train on them,
-    # "" = any host. docs/PROVIDERS-DATA.md lists what each provider keeps.
+    # "" = any host. DATA-RETENTION.md lists what each provider keeps.
     openrouter_privacy: str = "zdr"
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
