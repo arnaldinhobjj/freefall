@@ -73,6 +73,20 @@ def test_cut_off_or_broken_element_text_is_rejected():
 
 @pytest.mark.parametrize("text", [
     'type "hello" and press "enter"', "type “Ann” and click “Send”", "type 'hello' then click 'Send'",
+    "close all tabs", "close other tabs", "close current tab", "close the dialog", "close settings window",
+    "close the document", "close the browser", "exit full screen", "exit fullscreen",
+    "open up Safari", "open google.com", "open report.pdf", "open the file", "open my browser",
 ])
 def test_these_phrases_go_to_the_model(text):
     assert instant.match(text) is None
+
+
+@pytest.mark.parametrize("text, kind, body", [
+    ('type "a, b and c"', "type", "a, b and c"), ("type 'don't stop'", "type", "don't stop"),
+    ('type “she said "hi"”', "type", 'she said "hi"'),
+    ("quit Pages", "quit", "Pages"), ("close Windows Media Player", "quit", "Windows Media Player"),
+    ("open Safari.app", "open", "Safari.app"), ("open ~/site.old", "open", "~/site.old"),
+])
+def test_ordinary_phrases_still_match(text, kind, body):
+    intent = instant.match(text)
+    assert intent is not None and (intent.kind, intent.text) == (kind, body)

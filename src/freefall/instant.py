@@ -41,6 +41,15 @@ MAX_OPEN_CHARS = 60
 _TASKY = re.compile(r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I)
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
+# "close all tabs", "exit full screen": a part of an app, not an app to
+# quit ("no app or folder by that name").
+_PART_OF_APP = re.compile(
+    r"^(?:all|every|other|current)\b|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar|panel|menu|document|file|page"
+    r"|browser|full\s*screen)$", re.I)
+# "open up Safari", "open the file": not the name of an app or folder.
+_NOT_APP = re.compile(r"^up\s|^(?:browser|file|document|page|link|menu)$", re.I)
+# "open google.com", "open report.pdf": not an app or a folder (paths may have dots).
+_ADDRESS = re.compile(r"^[^~/].*\w\.(?!app$)[a-z]{2,}$", re.I)
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
@@ -147,6 +156,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
+            or _PART_OF_APP.search(name)
+            or _ADDRESS.search(name)
             or name.lower() in {"tab", "window", "it", "this", "that", "all", "everything", "freefall",
                                 "this tab", "this window", "the window", "tabs", "windows", "app", "the app"}
         ):
@@ -165,6 +176,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
+            or _NOT_APP.search(name)
+            or _ADDRESS.search(name)
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None

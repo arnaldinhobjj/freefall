@@ -46,6 +46,17 @@ static TASKY: LazyLock<Regex> = LazyLock::new(|| {
 });
 static ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(a|an|the|my|some|this|that|new)\b"));
 static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\w .'&+~/-]+$"));
+/// "close all tabs", "exit full screen": a part of an app, not an app to
+/// quit ("no app or folder by that name").
+static PART_OF_APP: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?:all|every|other|current)\b|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar|panel|menu|document|file|page|browser|full\s*screen)$",
+    )
+});
+/// "open up Safari", "open the file": not the name of an app or folder.
+static NOT_APP: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^up\s|^(?:browser|file|document|page|link|menu)$"));
+/// "open google.com", "open report.pdf": not an app or a folder (paths may have dots).
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[^~/].*\w\.(?!app$)[a-z]{2,}$"));
 static POLITE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+"));
 static PLEASE_END: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+please$"));
@@ -212,6 +223,8 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
             || !found(&OPEN_NAME, &name)
             || found(&ARTICLE, &name)
             || found(&TASKY, &name)
+            || found(&PART_OF_APP, &name)
+            || found(&ADDRESS, &name)
             || [
                 "tab",
                 "window",
@@ -248,6 +261,8 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
             || !found(&OPEN_NAME, &name)
             || found(&ARTICLE, &name)
             || found(&TASKY, &name)
+            || found(&NOT_APP, &name)
+            || found(&ADDRESS, &name)
             || ["tab", "window", "it", "this", "that", "up", "a new tab", "new tab"].contains(&name.to_lowercase().as_str())
         {
             return None;
