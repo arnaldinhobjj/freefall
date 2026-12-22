@@ -112,3 +112,46 @@ def test_a_short_yes_answers_the_question_freefall_asked(answer):
         await s.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("disconnected", [False, True])
+def test_live_ending_during_a_delegated_task_stops_the_task(disconnected):
+    async def run():
+        s = session()
+        r = await s.live.tool_task("delegate", "open the invoice from March")
+        await asyncio.sleep(0.01)
+        assert s.planned and not s.job.done()
+        await s.live_stop(disconnected=disconnected)
+        assert s.job.done() and s.current is None
+        assert s.describe(s.tasks.get(r["task_id"]))["state"] == "stopped"
+        told = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "task.updated"]
+        assert told[-1]["state"] == "stopped"
+        s.idle()
+
+    asyncio.run(run())
+
+
+def test_live_ending_leaves_a_task_it_did_not_start():
+    async def run():
+        s = session()
+        await s.start("open the invoice from March")
+        await asyncio.sleep(0.01)
+        await s.live_stop()
+        assert not s.job.done() and s.current is not None
+        await s.close()
+
+    asyncio.run(run())
+
+
+def test_closing_a_session_with_a_delegated_task_sends_nothing():
+    async def run():
+        s = session()
+        await s.live.tool_task("delegate", "open the invoice from March")
+        await asyncio.sleep(0.01)
+        s.emit = AsyncMock()
+        s.ws = SimpleNamespace(send=AsyncMock())
+        await s.live_stop(notify=False)
+        assert s.job.done()
+        s.emit.assert_not_awaited()
+
+    asyncio.run(run())

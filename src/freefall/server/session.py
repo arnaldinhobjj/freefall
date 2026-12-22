@@ -1517,8 +1517,13 @@ class Session:
             return
         name = getattr(getattr(agent, "backend", None), "name", "?")
         live_log.info("live stopped: provider=%s%s", name, " (disconnected)" if disconnected else "")
+        job, key = self.job, self.current
         try:
             await agent.close()
+            if job is not None and key is not None and job.cancelling() and self.current == key and not self.stopping:
+                # Closing Live cancels the task it delegated: end it like any
+                # stop, or it stays "active" in the list with nobody working on it.
+                await self.stop(notify)
         finally:
             # A replacement may have started while the old backend was closing.
             if notify and self.live is None:
