@@ -227,7 +227,8 @@ def stt_cases():
 
 
 YES = ["yes", "Yes, go ahead", "yeah no", "ok", "sure thing do it", "yes yes yes yes yes yes yes", "no", "nope yes",
-       "Sim", "não", "yes, don't", "Yes’ please", "", "right away wait", "confirm", "go"]
+       "Sim", "não", "yes, don't", "Yes’ please", "", "right away wait", "confirm", "go",
+       "yes, no\ufe0f", "ok, don't\u200d"]
 
 
 class _Req:
