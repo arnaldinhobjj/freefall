@@ -8,7 +8,7 @@ from test_task_flow import READ, SEND, ended, task, typed, wait_for
 
 from freefall.commands import parse_line
 from freefall.safety.gate import Verdict
-from freefall.safety.send_hold import asks_to_send, composes_mail, could_send, element_at, finds, holds_send
+from freefall.safety.send_hold import asks_to_send, composes_mail, could_send, element_at, finds, holds_send, only_fills
 
 ROUTES = ["press return", "press enter", "press cmd+return", "press control+return",
           'type "See you there\\n"', 'type "one\\ntwo"', "press cmd+shift+d", "press space"]
@@ -172,5 +172,42 @@ def test_a_send_that_went_out_is_called_sent(monkeypatch):
             await s.speak_outcome("done", "verified complete by step_done (p=0.95)")
             await asyncio.sleep(0.05)
             assert app.said[-1] == "Sent."
+
+    asyncio.run(run())
+
+
+def test_writing_the_post_is_not_posting_it():
+    box = dict(x=0, y=0, w=10, h=10)
+    text, button = {"role": "AXTextArea", "label": "Post text", **box}, {"role": "AXButton", "title": "Post", **box}
+    assert only_fills(line("click 5 5"), text) and not only_fills(line("click 5 5"), button)
+    assert not only_fills(line("click 5 5"), None) and not only_fills(line('type "x"'), None)
+
+    async def run():
+        async with client("background", permissions="full_access") as (_, s):
+            from freefall.server.dispatch import WireGate
+
+            gate = WireGate(s, None)
+            for el, review in ((text, False), (button, True)):
+                v = Verdict("allow", "x", kinds=("sends a message or posts",), review=True)
+                gate.review = gate.confirm = lambda *_: asyncio.sleep(0, True)
+                assert (await gate.finalize(line("click 5 5", el), v)).review is review
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("words, sent", [("Yes, post it.", True), ("okay, send it now", True), ("yes", False), ("she can post it", False)])
+def test_a_spoken_go_ahead_that_names_the_send_answers_its_card(monkeypatch, words, sent):
+    async def run():
+        async with task(monkeypatch, [SEND + "\n", "press cmd+return\n", 'done "x"\n'], risk=0.9, review_pause_s=0.3) as (ws, s, app, _):
+            await s.start("message Tom")
+            await wait_for(lambda: s.review_cancel is not None)
+            await typed(ws, "wait")
+            await wait_for(lambda: app.cards)
+            s.CARD_HEARD_S = 0.1
+            await asyncio.sleep(0.2)
+            await s.hear(words)
+            await asyncio.sleep(0.3)
+            assert ("press cmd+return" in app.lines) is sent
+            await s.stop()
 
     asyncio.run(run())

@@ -112,3 +112,9 @@ def could_send(cmd: Command, element: dict | None, *, finding: bool = False, mai
             return False
         return text.endswith("\n") or not mail
     return False
+
+
+def only_fills(cmd: Command, element: dict | None) -> bool:
+    """Clicking into a known text field, or typing there without a line break: it sends nothing."""
+    return cmd.verb in ("click", "el_press", "el_focus", "el_type") and element is not None \
+        and element_role(element) in FIELDS and not re.search(r"[\r\n]", str(cmd.args.get("text", "")))
