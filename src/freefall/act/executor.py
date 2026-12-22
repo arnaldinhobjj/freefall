@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -78,7 +79,10 @@ class Executor:
                 res.error = "stopped by kill switch"
                 break
             if ev.kind == "sleep":
-                await asyncio.sleep(ev.ms / 1000.0)
+                await self._sleep(ev.ms / 1000.0)
+                if self.killswitch.stopped:
+                    res.error = "stopped by kill switch"
+                    break
                 continue
             if self.live and prev is not None and prev.kind == "mouse_move" and ev.kind == "mouse_down":
                 await asyncio.sleep(0.015)  # let the target see hover before the press
@@ -95,6 +99,13 @@ class Executor:
             elif ev.kind == "mouse_up":
                 self.held.button = None
             prev = ev
+
+    async def _sleep(self, seconds: float) -> None:
+        """Sleep, but not past the kill switch: a held key or button must not
+        stay down for the rest of a long wait."""
+        end = time.monotonic() + seconds
+        while not self.killswitch.stopped and (left := end - time.monotonic()) > 0:
+            await asyncio.sleep(min(left, 0.05))
 
     def release_all(self) -> list[OSEvent]:
         evs = release_all(self.held)

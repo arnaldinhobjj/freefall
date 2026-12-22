@@ -111,3 +111,18 @@ def test_shortcut_does_not_let_go_of_a_held_modifier():
         await ex.execute(parse_line("release shift"), None)
         assert backend.posted[-1].kind == "key_up" and not ex.held.keys
     asyncio.run(go())
+
+
+def test_kill_switch_during_a_wait_releases_held_input_at_once():
+    async def go():
+        backend, ks = DryRunBackend(), KillSwitch()
+        ex = Executor(backend, SessionClock(), ks)
+        await ex.execute(parse_line("hold mouse"), None)
+        run = asyncio.create_task(ex.execute(parse_line("wait 5000"), None))
+        await asyncio.sleep(0.05)
+        ks.trigger("Esc pressed twice")
+        async with asyncio.timeout(1):
+            res = await run
+        assert res.error == "stopped by kill switch"
+        assert backend.posted[-1].kind == "mouse_up"
+    asyncio.run(go())
