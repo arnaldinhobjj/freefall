@@ -545,3 +545,52 @@ def test_reading_a_card_does_not_use_up_the_time(monkeypatch):
             assert SEND in app.lines and app.codes == []
 
     asyncio.run(run())
+
+
+# --------------------------------------------------- long tasks and loops
+
+
+def test_the_limits_leave_room_for_a_long_task():
+    from freefall.brain import BrainConfig
+    from freefall.config import Config
+
+    for cfg in (Config(), BrainConfig()):
+        assert (cfg.max_turns, cfg.max_actions, cfg.max_seconds) == (25, 80, 600.0)
+    turns = [f"click {i} 1\nclick {i} 2\ntype \"row {i}\"\n" for i in range(20)] + ['done "x"\n']
+    brain, provider, _, _ = live(*turns, max_turns=25)
+    result = asyncio.run(brain.run("fill twenty rows"))
+    assert result.status == "done" and len(provider.calls) == 21
+
+
+@pytest.mark.parametrize("scripts, turns", [
+    (["click 1 1\n"], 2),
+    (["press tab\n", "press space\n"], 6),
+    (["click 1 1\n", "click 2 2\n", "press escape\n"], 9),
+    (["wait 1\n"], 6),
+    (['note "thinking"\n'], 6),
+    (["press tab\nclick 1 1\n" * 15], 1),  # all in one reply
+])
+def test_a_loop_is_ended_early(scripts, turns):
+    brain, provider, backend, _ = live(*(scripts * 30)[:30], max_turns=25)
+    result = asyncio.run(brain.run("tick the box"))
+    assert result.status == "runaway" and len(provider.calls) == turns
+    assert brain._actions <= 20
+
+
+@pytest.mark.parametrize("moves", [True, False])
+def test_reading_down_a_page_is_not_a_loop_unless_nothing_moves(moves):
+    from freefall.types import Frame
+
+    brain, provider, _, _ = live(*["scroll 50 50 0 5\n"] * 9, 'done "x"\n', max_turns=25)
+    run_it = brain.executor.execute
+
+    async def execute(cmd, f):
+        res = await run_it(cmd, f)
+        if moves:
+            await asyncio.sleep(0.002)
+            brain.ring.push(Frame(b"\xff\xd8jpeg", 1280, 831, brain.clock.now(), changed=True, display=f.display))
+        return res
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("read the page"))
+    assert (result.status, len(provider.calls)) == (("done", 10) if moves else ("runaway", 2))

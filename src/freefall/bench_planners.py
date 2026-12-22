@@ -30,6 +30,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .brain import BrainConfig
 from .brain.prompt import build_context, system_prompt
 from .commands import POINTER, Command, LineParser, coordinate_space
 from .providers.base import Message
@@ -149,7 +150,7 @@ async def run_trial(provider, scene: Scene, index: int, max_tokens: int = 200) -
     trial = Trial(getattr(provider, "name", "?"), index)
     frame = Frame(scene.image, W, H, 0.0)
     space = coordinate_space(provider)
-    context = build_context(task=scene.task, frame=frame, turn=1, max_turns=6, held="none",
+    context = build_context(task=scene.task, frame=frame, turn=1, max_turns=BrainConfig().max_turns, held="none",
                             confirmed=[], feedback=[], space=space)
     messages = [Message("system", system_prompt(space)), Message("user", context)]
     parser = LineParser(width=W, height=H, space=space)

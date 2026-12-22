@@ -1062,7 +1062,7 @@ class Session:
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.max_turns,
                 max_seconds=cfg.max_seconds,
-                max_actions=getattr(cfg, "max_actions", 20),
+                max_actions=getattr(cfg, "max_actions", 80),
                 max_tokens=cfg.max_tokens,
                 frames_per_turn=cfg.frames_per_turn,
                 first_turn_max_edge=getattr(cfg, "first_turn_max_edge", 768),
@@ -1583,13 +1583,15 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
+    INSTANT_MAX_S = 120.0  # a line or two: never the time a planned task gets
+
     async def run_instant(self, t, intent, decider=None, ask=False):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         if ask and not await self.permitted(t.title, quick=True):
             return await self.not_confirmed(t)
         try:
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(min(self.cfg.max_seconds, self.INSTANT_MAX_S)):
                 await self.fresh()
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:

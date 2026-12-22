@@ -136,9 +136,10 @@ class Config:
     allowed_apps: list[str] = field(default_factory=list)
 
     # brain
-    max_turns: int = 6
-    max_seconds: float = 120.0
-    max_actions: int = 20  # runaway cap: actions one task may send (0 = no cap)
+    # Room for a long task. Loops end much sooner (Brain._loop, _failed_turns).
+    max_turns: int = 25
+    max_seconds: float = 600.0
+    max_actions: int = 80  # runaway cap: actions one task may send (0 = no cap)
     max_tokens: int = 600
     frames_per_turn: int = 1
     # First planner turn: cap the screenshot's long edge here when the model

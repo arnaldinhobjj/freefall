@@ -43,13 +43,17 @@ from .prompt import build_context, system_prompt
 REPEAT_VERBS = {"click", "double", "el_press"}
 # This many turns in a row with a failed step end the task: it is stuck.
 MAX_FAILED_TURNS = 4
+# Turns in a row without a single action (waits, notes, prose): stuck too.
+MAX_IDLE_TURNS = 6
+# The last this many actions being 1 to 4 lines over and over is a loop.
+LOOP_ACTIONS = 20
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
 
 @dataclass
 class BrainConfig:
-    max_turns: int = 6
-    max_seconds: float = 120.0
+    max_turns: int = 25
+    max_seconds: float = 600.0
     max_tokens: int = 600
     # First turn only, when the planner writes on the 0-1000 grid and has an
     # element table: cap the screenshot's long edge at this many pixels so
@@ -92,8 +96,9 @@ class BrainConfig:
     max_repeats: int = 3
     # Runaway cap: a task that has sent this many actions (clicks, keys,
     # typing, opens) ends instead of going on, and a turn that repeats the
-    # previous turn's actions line for line ends it too. 0 = no cap.
-    max_actions: int = 20
+    # previous turn's actions line for line ends it too, as do alternating
+    # ones (_loop). 0 = no cap.
+    max_actions: int = 80
     # Replace emails, phone, card, SSN and IBAN numbers in accessibility text
     # (element table and app state) before it goes to a model (pii.py).
     redact_pii: bool = False
@@ -274,6 +279,8 @@ class Brain:
         self._actions = 0  # mutating commands sent this task (BrainConfig.max_actions)
         self._turn_acts: list[str] = []  # mutating lines sent this turn
         self._turn_failed = False  # one of them failed (refused as stale, an error...)
+        self._history: list[list[str]] = []  # the actions of each turn, oldest first
+        self._idle_turns = 0
         self._step_failed = False  # any line failed this turn, acting or not
         self._failed_turns = 0  # turns in a row with a failed line
         self._line_failures: dict[tuple[str, str], int] = {}  # (line, error) -> times this task
@@ -323,7 +330,8 @@ class Brain:
         self.feedback.append(steer.note(text))
         self._turn_acts = []  # the next batch answers the user, it is not a repeat
         self._extra_turns += 1
-        self._failed_turns = 0
+        self._failed_turns = self._idle_turns = 0
+        self._history = []
         self._interrupted_by = "steer"
         self.interrupted.set()
         self._log("steer")
@@ -575,6 +583,9 @@ class Brain:
         if cmd.verb in MUTATING:
             self._actions += 1
             self._turn_acts.append(cmd.as_written)
+            if self._runaway is None and looping([a for t in self._history for a in t] + self._turn_acts):
+                self._runaway = "the same few actions over and over"
+                self._log("runaway", actions=self._actions)
         res = await self.executor.execute(cmd, frame)
         if res.exec:
             timing.extra["exec"] = res.exec
@@ -1183,10 +1194,12 @@ class Brain:
                 last = nxt.t
         return self.clock.now() - t0
 
-    async def _settle(self) -> None:
-        """Wait (bounded) until the screen shows a reaction to our last action."""
-        if not self.cfg.dry_run and self._last_dispatch_t is not None:
-            await self.ring.wait_change_after(self._last_dispatch_t, self.cfg.app_response_timeout_s)
+    async def _settle(self) -> bool:
+        """Wait (bounded) until the screen shows a reaction to our last action.
+        True when it did."""
+        if self.cfg.dry_run or self._last_dispatch_t is None:
+            return False
+        return await self.ring.wait_change_after(self._last_dispatch_t, self.cfg.app_response_timeout_s) is not None
 
     async def _app_state(self, frame: Frame) -> str:
         """Element names and values for a step_done question, so a decider
@@ -1304,7 +1317,8 @@ class Brain:
         turn = 0
         rejected = 0  # done claims the verifier turned down
         coaching = self.cfg.guide and self.cfg.coach
-        max_turns = max(self.cfg.max_turns, self.cfg.coach_max_steps) if coaching else self.cfg.max_turns
+        max_turns = self.cfg.coach_max_steps if coaching else self.cfg.max_turns
+        moved = False  # the screen reacted to the last turn
         while turn < max_turns + self._extra_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
@@ -1379,11 +1393,18 @@ class Brain:
                 self._log("runaway", failed_turns=self._failed_turns)
             if (self._runaway is None and previous_acts and self._turn_acts == previous_acts
                     and not previous_failed  # a retry after a failed step (Mac: a stale click) is not a loop
-                    and not all(a.startswith("open ") for a in previous_acts)):  # opening again is harmless
+                    and not all(a.startswith("open ") for a in previous_acts)  # opening again is harmless
+                    and not (moved and scrolls(previous_acts))):  # reading on down a page
                 # The whole batch again (open, type, press...): it would type
                 # or send the same thing twice. Never a third time.
                 self._runaway = "the same actions as the turn before"
                 self._log("runaway", repeated=len(previous_acts))
+            self._idle_turns = 0 if self._turn_acts or self.cfg.guide else self._idle_turns + 1
+            self._history = (self._history + [[] if moved and scrolls(self._turn_acts) else self._turn_acts])[-12:]
+            if self._runaway is None and (self._idle_turns >= MAX_IDLE_TURNS or alternating(self._history)):
+                self._runaway = (f"{self._idle_turns} turns without an action" if self._idle_turns >= MAX_IDLE_TURNS
+                                 else "the same turns over and over")
+                self._log("runaway", reason=self._runaway)
             if self._runaway:
                 result.status, result.error = "runaway", f"stopped: {self._runaway}"
                 result.summary = result.summary or "stopped: too many actions"
@@ -1462,7 +1483,7 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
-            await self._settle()
+            moved = await self._settle()
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
@@ -1478,6 +1499,21 @@ class Brain:
         self._log("run_done", status=result.status, summary=result.summary, turns=turn, commands=result.commands, error=result.error)
         self._remember(self.task, start_app, result, self.clock.now() - start)
         return result
+
+
+def scrolls(acts: list[str]) -> bool:
+    return bool(acts) and all(a.startswith("scroll ") for a in acts)
+
+
+def looping(acts: list[str]) -> bool:
+    """The last LOOP_ACTIONS actions are a block of 1 to 4 lines repeated."""
+    tail = acts[-LOOP_ACTIONS:]
+    return len(tail) == LOOP_ACTIONS and any(tail[k:] == tail[:-k] for k in range(1, 5))
+
+
+def alternating(turns: list[list[str]]) -> bool:
+    """The last turns are the same 2 or 3 turns, three times over (A B A B A B)."""
+    return any(len(tail := turns[-3 * k:]) == 3 * k and any(tail) and tail[k:] == tail[:-k] for k in (2, 3))
 
 
 MAX_DONE_RETRIES = 1  # turns allowed after the verifier turns down "done"

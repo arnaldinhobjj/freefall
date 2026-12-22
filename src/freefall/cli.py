@@ -532,7 +532,7 @@ async def _run_async(args, cfg: Config) -> int:
         telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
         ax_chain=None if sys.platform == "win32" else element_chain,
         learner=_learner(cfg),
-        config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
+        config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_actions=cfg.max_actions, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            first_turn_max_edge=cfg.first_turn_max_edge,
                            coordinate_space=cfg.coordinate_space,
