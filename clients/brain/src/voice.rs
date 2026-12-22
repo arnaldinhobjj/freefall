@@ -129,6 +129,8 @@ impl EnergyVad {
     pub fn flush(&mut self) -> Vec<VadEvent> {
         if self.active && !self.buf.is_empty() {
             self.active = false;
+            self.voiced_samples = 0;
+            self.pre.clear();
             return vec![VadEvent { kind: "end", pcm: std::mem::take(&mut self.buf), t: self.t() }];
         }
         Vec::new()
