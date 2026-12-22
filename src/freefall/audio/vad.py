@@ -104,6 +104,13 @@ class EnergyVAD:
             self._pre = []
         return out
 
+    def drop(self) -> None:
+        """Forget the open utterance and its lead-in; the noise floor stays."""
+        self._active = False
+        self._voiced_samples = 0
+        self._buf = bytearray()
+        self._pre = []
+
     def flush(self) -> list[VADEvent]:
         if self._active and self._buf:
             self._active = False

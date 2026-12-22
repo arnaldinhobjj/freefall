@@ -16,6 +16,7 @@ public enum EventType {
     public static let mediaFrameMeta = "media.frame.meta"
     public static let liveStart = "live.start"
     public static let liveStop = "live.stop"
+    public static let liveMute = "live.mute"
     public static let axResult = "ax.result"
     public static let axElements = "ax.elements"
     // brain -> client
@@ -185,6 +186,12 @@ public enum LiveProviders {
 public struct LiveStart: Codable, Equatable, Sendable {
     public var provider: String?
     public init(provider: String? = nil) { self.provider = provider }
+}
+
+/// The microphone is muted while Live stays on.
+public struct LiveMute: Codable, Equatable, Sendable {
+    public var muted: Bool
+    public init(muted: Bool) { self.muted = muted }
 }
 
 public struct LiveState: Codable, Equatable, Sendable {
