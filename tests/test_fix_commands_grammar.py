@@ -137,3 +137,11 @@ def test_kill_switch_during_a_wait_releases_held_input_at_once():
         assert res.error == "stopped by kill switch"
         assert backend.posted[-1].kind == "mouse_up"
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("name", [
+    "Paint.NET", "notepad.exe", "Battle.net", "draw.io", "Obsidian.md", "Tor Browser", "DuckDuckGo Browser", "Control Panel"])
+def test_apps_with_a_dot_or_browser_in_the_name_open_and_quit(name):
+    for verb, kind in (("open", "open"), ("quit", "quit"), ("close", "quit")):
+        intent = instant.match(f"{verb} {name}")
+        assert intent is not None and (intent.kind, intent.text) == (kind, name)

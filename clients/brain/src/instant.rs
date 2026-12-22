@@ -50,13 +50,18 @@ static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\w .'&+~/-]+$"));
 /// quit ("no app or folder by that name").
 static PART_OF_APP: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"(?i)^(?:all|every|other|current)\b|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar|panel|menu|document|file|page|browser|full\s*screen)$",
+        r"(?i)^(?:all|every|other|current)\b|^browser$|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar|(?<!control )panel|menu|document|file|page|full\s*screen)$",
     )
 });
 /// "open up Safari", "open the file": not the name of an app or folder.
 static NOT_APP: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^up\s|^(?:browser|file|document|page|link|menu)$"));
-/// "open google.com", "open report.pdf": not an app or a folder (paths may have dots).
-static ADDRESS: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[^~/].*\w\.(?!app$)[a-z]{2,}$"));
+/// "open google.com", "open report.pdf": a site or a file, not an app or a folder.
+/// Only common endings: apps have dots too (Paint.NET, Battle.net, notepad.exe).
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?!(?:paint|battle)\.net$)[^~/].*\w\.(?:com|org|net|edu|gov|html?|pdf|docx?|xlsx?|pptx?|csv|txt|png|jpe?g|gif|mp[34]|mov|zip)$",
+    )
+});
 static POLITE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+"));
 static PLEASE_END: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+please$"));
