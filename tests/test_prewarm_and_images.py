@@ -7,6 +7,7 @@ from PIL import Image, ImageDraw
 from freefall.act.executor import Executor
 from freefall.act.quartz import DryRunBackend
 from freefall.brain import Brain, BrainConfig
+from freefall.brain import images
 from freefall.brain.images import for_model
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
@@ -39,6 +40,7 @@ def table(seq=1):
 
 
 def test_for_model_caps_the_long_edge_and_reuses_the_result():
+    images._CACHE.clear()  # another test may have scaled the same picture already
     f = Frame(JPEG, W, H, 1.0, seq=3)
     small = for_model(f, 768)
     assert (small.width, small.height) == (768, 480) and small.seq == 3 and small.t == 1.0

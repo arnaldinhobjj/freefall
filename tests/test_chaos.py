@@ -66,10 +66,18 @@ def test_malformed_model_output_is_rejected_not_run(garbage):
     assert not [e for e in backend.posted if e.kind in ("mouse_down", "unicode", "key_down")]
 
 
-def test_no_frames_is_an_error_not_a_hang():
+def test_no_frames_is_an_error_not_a_hang(monkeypatch):
     brain, _, _, _ = make('click 1 1\ndone "ok"\n')
-    brain.ring = type(brain.ring)()  # an empty ring: capture never started
+    ring = brain.ring = type(brain.ring)()  # an empty ring: capture never started
+    waits = []
+
+    async def wait_first(timeout=5.0):
+        waits.append(timeout)
+        return await type(ring).wait_first(ring, timeout=0.05)
+
+    monkeypatch.setattr(ring, "wait_first", wait_first)
     result = asyncio.run(asyncio.wait_for(brain.run("test"), 10))
+    assert waits and max(waits) <= 5  # it gives capture a few seconds, not forever
     assert result.status == "error" and "no frames" in result.error
 
 

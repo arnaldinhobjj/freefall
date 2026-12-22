@@ -6,8 +6,8 @@ makes it (httpx, websockets, the MCP SDK), and proxy settings are dropped
 (a proxy on localhost would relay requests out), so no frame, sound or text can
 reach a cloud model. Local models (`ollama:`, `lmstudio:`, `vllm:` on
 localhost) keep working. Programs Freefall starts are separate processes,
-so the providers that run one (`chatgpt:`, which runs the Codex CLI) are
-refused instead.
+so the providers that run one (`chatgpt:`, which runs the Codex CLI, and
+`claude-code:`, which runs Claude Code) are refused instead.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import socket
 from typing import Any
 
 _orig: dict[str, Any] = {}
-REFUSED_VENDORS = {"chatgpt", "codex"}
+REFUSED_VENDORS = {"chatgpt", "codex", "claude-code"}
 PROXY_VARS = {"http_proxy", "https_proxy", "all_proxy", "ws_proxy", "wss_proxy"}
 
 

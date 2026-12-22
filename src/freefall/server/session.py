@@ -677,7 +677,8 @@ class Session:
         when the real request comes."""
         spec = self.cfg.provider or ""
         vendor, _ = split_spec(spec)
-        if scripted(spec) or self.live is not None or not self.cfg.api_key(vendor):
+        starts_early = vendor == "claude-code"  # runs a program that can be started ahead; no key
+        if scripted(spec) or self.live is not None or not (starts_early or self.cfg.api_key(vendor)):
             return
         frame = self.ring.newest()
         if frame is None:
@@ -687,6 +688,9 @@ class Session:
             b = self.brain(planning=True)
             table = b.elements.for_frame(frame.width, frame.height) if b.elements else None
             messages, images = b.request_prefix(frame, table)
+            if starts_early:
+                await b.provider.prewarm(messages)  # nothing is sent to the model yet
+                return
             stream = b.provider.stream(messages, images=images, max_tokens=1)
             async with asyncio.timeout(10):
                 async for _ in stream:

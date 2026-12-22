@@ -62,7 +62,7 @@ CONFIG_PATHS = [
 ]
 # A config file in the working directory can ride along with a cloned repo.
 # It may not reroute API traffic or screen frames, pick which env vars are
-# read as keys, weaken the safety check, or choose a program to run (codex_bin).
+# read as keys, weaken the safety check, or choose a program to run (codex_bin, claude_bin).
 # The user config and an explicit --config path keep full trust; environment
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
@@ -73,10 +73,14 @@ CWD_CONFIG_UNTRUSTED = frozenset({
     # data_dir holds your standing instructions and the list of files Full access
     # may delete without asking: a checkout must not supply its own.
     "data_dir", "resume_after_takeover", "live_reminder_min", "notes_stay",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    "pointer", "pointer_guard_box", "dexter_url", "dexter_allow_cleartext", "codex_bin", "claude_bin",
+    # Where run logs go, whether there are any, and which old ones are deleted.
+    "runs_dir", "log_sessions", "runs_keep_days", "runs_keep_files",
 })
 # It may turn these on (or off, for learn) but never undo your choice.
 CWD_CONFIG_KEEP = {"offline": True, "redact_pii": True, "learn": False}
+# How much one task may do: a checkout may lower these, never raise them.
+CWD_CONFIG_CAPS = ("max_turns", "max_seconds", "max_actions", "pointer_max_presses", "pointer_max_seconds")
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -250,6 +254,9 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+    # Claude plan (provider "claude-code:"): runs the user's own Claude Code
+    # CLI, with the same rules as codex_bin ("" = find a trusted `claude`).
+    claude_bin: str = ""
 
     # storage
     # Run logs hold typed text and prompts: owner-only, under ~/.freefall by
@@ -492,6 +499,11 @@ def _only_tighten(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
         if name in CWD_CONFIG_KEEP and current is CWD_CONFIG_KEEP[name] and value is (not current):
             kept.append(key)
             continue
+        if name in CWD_CONFIG_CAPS and isinstance(value, (int, float)) and isinstance(current, (int, float)):
+            no_cap = name == "max_actions"  # there, 0 means no limit
+            if (value > current and not (no_cap and current == 0)) or (no_cap and value <= 0 < current):
+                kept.append(key)
+                continue
         if name == "allowed_apps" and current and isinstance(value, list) and all(isinstance(v, str) for v in value):
             if not value:  # an empty list means no limit
                 kept.append(key)
