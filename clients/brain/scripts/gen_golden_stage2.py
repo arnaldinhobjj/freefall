@@ -96,6 +96,8 @@ URLS = [
     ("x", "http://[::1]:8/v1"), ("x", "http://10.0.0.5:8/v1"), ("x", "https://user:pw@host/v1"), ("x", "ftp://host/"),
     ("x", "https://host:99999/"), ("x", "https://host:abc/"), ("x", "host/v1"), ("x", "https:///v1"),
     ("x", "http://LOCALHOST/v1"), ("x", "http://evil.localhost.com/v1"),
+    ("x", "http://[::1].evil.com/v1"), ("x", "http://evil[::1]/v1"), ("x", "http://[localhost]/v1"),
+    ("x", "http://[[::1]]/v1"), ("x", "https://host]/v1"), ("x", "http://localhost:+80/v1"), ("x", "https://[fe80::1%eth0]/v1"),
 ]
 
 STREAMS = {

@@ -87,8 +87,15 @@ pub fn split_url(url: &str) -> Result<UrlParts, InvalidUrl> {
     let netloc = if scheme.is_empty() { "" } else { rest.split(['/', '?', '#']).next().unwrap_or("") };
     let hostport = netloc.rsplit_once('@').map_or(netloc, |(_, h)| h);
     let (host, port) = if let Some(inner) = hostport.strip_prefix('[') {
+        // Brackets hold an IPv6 address (maybe with a `%zone`), and only a port may follow them.
         let (h, after) = inner.split_once(']').ok_or(InvalidUrl)?;
+        let addr = h.split_once('%').map_or(h, |(a, _)| a);
+        if addr.parse::<std::net::Ipv6Addr>().is_err() || !(after.is_empty() || after.starts_with(':')) {
+            return Err(InvalidUrl);
+        }
         (h.to_string(), after.strip_prefix(':'))
+    } else if hostport.contains(['[', ']']) {
+        return Err(InvalidUrl);
     } else {
         match hostport.split_once(':') {
             Some((h, p)) => (h.to_string(), Some(p)),
@@ -97,7 +104,8 @@ pub fn split_url(url: &str) -> Result<UrlParts, InvalidUrl> {
     };
     let port = match port {
         None | Some("") => None,
-        Some(p) => Some(p.parse::<u16>().map_err(|_| InvalidUrl)?),
+        Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => Some(p.parse::<u16>().map_err(|_| InvalidUrl)?),
+        Some(_) => return Err(InvalidUrl),
     };
     Ok(UrlParts { scheme, netloc: netloc.to_string(), host: host.to_lowercase(), port })
 }

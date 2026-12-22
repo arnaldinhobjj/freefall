@@ -630,6 +630,27 @@ fn half_a_surrogate_pair_keeps_the_rest_of_the_event() {
     assert_eq!(ev("\\\\ud83d \\ud83dx"), [json!({"t": "\\ud83d \u{fffd}x"})]);
 }
 
+/// The same answers as Python's `urlsplit`-based check.
+#[test]
+fn odd_brackets_and_ports_are_not_valid_urls() {
+    for url in [
+        "http://[::1].evil.com/v1",
+        "http://[::1]evil.com/v1",
+        "http://evil[::1]/v1",
+        "http://[localhost]/v1",
+        "http://[[::1]]/v1",
+        "http://[127.0.0.1]/v1",
+        "https://host]/v1",
+        "http://localhost:+80/v1",
+    ] {
+        let err = providers::check_base_url("x", url, false).err();
+        assert_eq!(err.as_deref(), Some("base URL for 'x' is not a valid URL"), "{url}");
+    }
+    for url in ["http://[::1]/v1", "http://[::1]:8/v1", "https://[2001:db8::1]:8443/v1", "http://localhost:/v1"] {
+        assert_eq!(providers::check_base_url("x", url, false), Ok(()), "{url}");
+    }
+}
+
 /// The same for speech to text, whose Gemini key goes in `x-goog-api-key`.
 #[test]
 fn transcription_does_not_follow_redirects() {
