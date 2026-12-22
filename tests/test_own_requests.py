@@ -141,3 +141,44 @@ def test_the_judge_is_not_asked_about_live_off():
         assert (await s.hear("turn Live off"))["heard"] == "live off" and judge.prompts == []
 
     asyncio.run(run())
+
+
+# ------------------------------------------------- a new request replaces a task
+@pytest.mark.parametrize("title,line", [
+    ("open the invoice from March", "Left unfinished: open the invoice from March."),
+    ("stop the music and close Spotify", "Left unfinished: the last task."),
+    ("where is " + "x" * 80 + "?", "Left unfinished: where is " + "x" * 50 + "…"),
+])
+def test_a_replaced_task_is_named_in_one_line(title, line):
+    async def run():
+        s = busy_session()
+        s.current = s.tasks.add(title, activate=True).id
+        assert (await s.hear("Freefall, open Notes"))["heard"] == "request"
+        assert says(s) == [line] and not s.awaiting_reply()
+        s.start.assert_awaited_once_with("open Notes", ask=True)
+        assert s.recent_conversation()[-1] == (title, "left unfinished: the user asked for something else")
+        s.job.cancel()
+
+    asyncio.run(run())
+
+
+def test_an_instant_command_that_is_replaced_is_not_worth_a_line():
+    async def run():
+        s = busy_session()
+        s.job_brain = None
+        await s.hear("Freefall, open Notes")
+        assert says(s) == []
+        s.job.cancel()
+
+    asyncio.run(run())
+
+
+def test_the_spoken_outcome_keeps_what_was_not_done():
+    async def run():
+        s = hands_free_session()
+        s.hands_free = lambda: True
+        summary = "The reply to Ana is written but not sent, and I named the attachment Contract March because it had no name."
+        await s.speak_outcome("done", summary)
+        assert says(s) == [summary]
+
+    asyncio.run(run())

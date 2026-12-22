@@ -1335,7 +1335,7 @@ class Session:
             return
         if status == "done":
             words = (summary or "").split()
-            short = summary and "\n" not in summary and len(words) <= 14 and not summary.startswith("verified complete")
+            short = summary and "\n" not in summary and len(words) <= 30 and not summary.startswith("verified complete")
             await self.emit("say", text=summary.strip() if short else "Done.")
             return
         await self.emit("say", text=self.OUTCOME_LINES.get(status, self.OUTCOME_LINES["error"]))
@@ -1814,7 +1814,7 @@ class Session:
         if await self.steer_heard(request):
             return {"ok": True, "heard": "steer"}
         if self.job and not self.job.done():
-            await self.stop(False)  # the user moved on: the new request wins
+            await self.drop_for_new_request()  # the user moved on: the new request wins
         if self.ring.newest() is None:
             # No frame has arrived (Screen Recording off): never plan blind.
             live_log.warning("live heard a request but no screen frame has arrived: Screen Recording is off?")
@@ -1830,6 +1830,19 @@ class Session:
             self.last_error = f"hear: {type(exc).__name__}: {exc}"[:300]
             return {"ok": False, "error": str(exc)[:200]}
         return {"ok": True, "heard": "request", "task_id": t.get("task_id") if isinstance(t, dict) else None}
+
+    async def drop_for_new_request(self):
+        """End the running task for a new one, and say in one line what was
+        left; the new task sees it too, so "go back to that" makes sense."""
+        task = self.tasks.get(self.current) if self.current and self.job_brain is not None else None
+        await self.stop(False)
+        if task is None:
+            return
+        title = " ".join(task.title.split()).rstrip(" .?!")
+        self.remember_turn(task.title, "left unfinished: the user asked for something else")
+        if self.STOP_WORDS & set(addressee_words(title)):
+            title = "the last task"  # hands free, "stop" heard back would end the new one
+        await self.emit("say", text=f"Left unfinished: {title + '.' if len(title) <= 60 else title[:59].rstrip() + '…'}")
 
     async def steer_heard(self, request):
         """steer_job for a sentence heard hands free. A send or a delete still
