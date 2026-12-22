@@ -25,6 +25,11 @@ from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
 
 
+def ws_url(base_url: str) -> str:
+    """https -> wss, and http (allowed for a server on this machine) -> ws."""
+    return "ws" + base_url.removeprefix("http") if base_url.startswith(("http://", "https://")) else base_url
+
+
 def usage_from(u: dict[str, Any]) -> Usage:
     i = u.get("input_token_details") or {}
     o = u.get("output_token_details") or {}
@@ -83,7 +88,7 @@ class OpenAIRealtimeBackend:
         self._create_waiting = False
 
     def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
+        return ws_url(self.base_url) + "/realtime?" + urlencode({"model": self.model})
 
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
         audio_in: dict[str, Any] = {
@@ -111,9 +116,10 @@ class OpenAIRealtimeBackend:
         return {"type": "session.update", "session": session}
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
+        url = self.url()
         self._cm = connect(
-            self.url(),
-            ssl=ssl.create_default_context(cafile=certifi.where()),
+            url,
+            ssl=ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None,
             additional_headers={"Authorization": f"Bearer {self._key}"},
             max_size=16 << 20,
         )

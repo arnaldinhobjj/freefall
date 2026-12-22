@@ -25,7 +25,7 @@ import base64
 from typing import Any
 
 from ..types import Frame
-from .openai import OpenAIRealtimeBackend
+from .openai import OpenAIRealtimeBackend, ws_url
 
 DEFAULT_BASE_URL = "https://dashscope-intl.aliyuncs.com/api-ws/v1"
 
@@ -37,7 +37,7 @@ class QwenOmniBackend(OpenAIRealtimeBackend):
     vendor = "qwen"
 
     def url(self) -> str:
-        return self.base_url.replace("https://", "wss://", 1) + f"/realtime?model={self.model}"
+        return ws_url(self.base_url) + f"/realtime?model={self.model}"
 
     def session_update(self, system: str, tools) -> dict:
         session: dict[str, Any] = {

@@ -198,3 +198,18 @@ def test_openai_failed_response_is_reported(response, text):
         return [(e.kind, e.text) for e in seen]
 
     assert asyncio.run(go()) == [("error", f"response {response['status']}: {text}"), ("turn_complete", "")]
+
+
+def test_openai_live_reaches_a_loopback_http_base_url():
+    async def server(ws):
+        await ws.wait_closed()
+
+    async def go(cls):
+        async with serve(server, "127.0.0.1", 0) as srv:
+            port = next(iter(srv.sockets)).getsockname()[1]
+            b = cls(model="m", api_key="k", base_url=f"http://127.0.0.1:{port}/v1")
+            await b.connect("sys", [])
+            await b.close()
+
+    asyncio.run(go(OpenAIRealtimeBackend))
+    asyncio.run(go(QwenOmniBackend))
