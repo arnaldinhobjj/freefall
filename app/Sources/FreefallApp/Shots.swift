@@ -28,9 +28,11 @@ enum Shots {
             w.backgroundColor = .clear
             w.contentView = host
         case "bar":
-            w = SessionPanel(content: NSHostingController(rootView: SessionBar(state: state, model: SessionBarModel())))
+            let m = SessionBarModel()
+            w = SessionPanel(content: NSHostingController(rootView: SessionBar(state: state, model: m)), model: m)
         case "bar-logo":
-            w = SessionPanel(content: NSHostingController(rootView: SessionBar(state: state, model: SessionBarModel(collapsed: true))))
+            let m = SessionBarModel(collapsed: true)
+            w = SessionPanel(content: NSHostingController(rootView: SessionBar(state: state, model: m)), model: m)
         case "onboarding-sayhi":
             w = AppWindows.make("onboarding", state: state)
             w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, page: .sayHi, replied: true))
@@ -65,9 +67,11 @@ enum Shots {
         default:
             w = AppWindows.make(name, state: state)
         }
-        w.level = .floating
-        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        w.center()
+        if !(w is SessionPanel) {  // the notch panel keeps its own level and place
+            w.level = .floating
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            w.center()
+        }
         w.orderFrontRegardless()
         keep.append(w)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
