@@ -101,6 +101,16 @@ def parse_combo(combo: str) -> list[str] | None:
     return keys or None
 
 
+def wire_combo(keys: list[str] | tuple[str, ...]) -> str:
+    """Canonical keys -> a chord every parser reads back as the same keys:
+    `parse_combo` here and the client's. A lone "+", a trailing backtick and a
+    lone comma do not survive as symbols, and on Windows "delete" would be
+    read as forward delete."""
+    names = {"+": "plus"}
+    names.update({"delete": "backspace"} if sys.platform == "win32" else {"`": "backtick", ",": "comma"})
+    return "+".join(names.get(k, k) for k in keys)
+
+
 def flags_for(keys: list[str] | set[str]) -> int:
     f = 0
     for k in keys:

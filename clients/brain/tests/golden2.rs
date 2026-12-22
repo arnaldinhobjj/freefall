@@ -159,8 +159,9 @@ fn provider_streams_match_python() {
         });
         let t = p.timing();
         let got = json!({"deltas": deltas, "error": r.err().map(|e| e.0), "input": t.input_tokens,
-                         "output": t.output_tokens, "thinking": p.thinking});
+                         "output": t.output_tokens, "truncated": t.truncated, "thinking": p.thinking});
         let want = json!({"deltas": c["deltas"], "error": c["error"], "input": c["input"], "output": c["output"],
+                          "truncated": c["truncated"],
                           "thinking": c["thinking"]});
         if got != want {
             bad.push(format!("{kind} {} {:?}\n  python: {want}\n  rust:   {got}", c["status"], c["body"]));
@@ -187,6 +188,24 @@ fn stopping_a_stream_early_ends_the_request() {
     .unwrap();
     assert_eq!(seen, ["a"]);
     assert!(p.timing().first_token_at.is_some() && p.timing().headers_at.is_some());
+}
+
+#[test]
+fn openai_replies_shorter_than_the_api_minimum_are_not_errors() {
+    let body = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"yes\"}\n\n\
+                data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n";
+    let port = serve(200, body.into());
+    let config = ProviderConfig {
+        env: vec![("OPENAI_API_KEY".into(), "k".into())],
+        base_urls: vec![("openai".into(), format!("http://127.0.0.1:{port}/v1"))],
+        ..Default::default()
+    };
+    let mut p = providers::get_provider("openai:gpt", &config, Http::default()).unwrap();
+    let m = [Message::new("user", "go")];
+    assert_eq!(p.request(&m, &[], 8).1["max_output_tokens"], 16);
+    assert_eq!(p.request(&m, &[], 600).1["max_output_tokens"], 600);
+    p.stream(&m, &[], 8, &mut |_| Flow::Continue).unwrap();
+    assert!(p.timing().truncated);
 }
 
 #[test]
@@ -750,4 +769,43 @@ fn environment_values_that_are_not_unicode() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+/// The vendor's last event comes before the end of the body. Both must be read,
+/// or every turn pays for a new connection.
+#[test]
+fn a_finished_reply_leaves_the_connection_open() {
+    let chunked = |last: &str| {
+        let body = format!("{last}{}", ": the rest, more than one read holds\n".repeat(3000));
+        Some(format!("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len()))
+    };
+    for (spec, vendor, last) in
+        [("ollama:m", "ollama", "data: [DONE]\n\n"), ("anthropic:m", "anthropic", "data: {\"type\":\"message_stop\"}\n\n")]
+    {
+        let (port, rx) = serve_raw(vec![chunked(last), chunked(last)]);
+        let mut p = provider_at(spec, vendor, port, Http::default());
+        for _ in 0..2 {
+            assert_eq!(run(&mut p).1, None);
+            thread::sleep(std::time::Duration::from_millis(200)); // the rest is read in the background
+        }
+        assert_eq!((rx.recv().unwrap().0, rx.recv().unwrap().0), (0, 0), "{vendor}: one connection for both");
+    }
+}
+
+#[test]
+fn a_null_error_is_no_error() {
+    let ev = |t: &str| serde_json::from_str::<Value>(t).unwrap().as_object().unwrap().clone();
+    assert!(providers::chat_event("m", &ev(r#"{"error":null,"choices":[]}"#)).is_ok());
+    assert!(providers::gemini_event(&ev(r#"{"error":null}"#)).is_ok());
+    assert!(providers::chat_event("m", &ev(r#"{"error":"x"}"#)).is_err());
+}
+
+#[test]
+fn white_space_around_a_key_is_dropped_and_never_shown() {
+    let env = vec![("OPENAI_API_KEY".to_string(), " hunter2\nhunter2\n".to_string())];
+    let secrets = freefall_brain_core::redact::configured_secrets_in(&env);
+    let shown = freefall_brain_core::redact::redact_with(r"Illegal header b'Bearer hunter2\nhunter2\n'", &secrets, &[]);
+    assert!(!shown.contains("hunter2"), "{shown}");
+    let c = ProviderConfig { env: env.into_iter().collect(), ..Default::default() };
+    assert_eq!(c.api_key("openai").as_deref(), Some("hunter2\nhunter2"));
 }

@@ -130,6 +130,8 @@ impl EnergyVad {
     pub fn flush(&mut self) -> Vec<VadEvent> {
         if self.active && !self.buf.is_empty() {
             self.active = false;
+            self.voiced_samples = 0;
+            self.pre.clear();
             return vec![VadEvent { kind: "end", pcm: std::mem::take(&mut self.buf), t: self.t() }];
         }
         Vec::new()
@@ -173,7 +175,7 @@ pub fn gemini_stt_payload(pcm: &[u8], rate: u32) -> Value {
                 {"text": GEMINI_STT_PROMPT},
             ],
         }],
-        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 256},
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 2048},
     })
 }
 
@@ -403,6 +405,48 @@ pub const NO_WORDS: &[&str] = &[
     "no", "nope", "not", "don't", "dont", "cancel", "stop", "wait", "never", "nah", "não", "nao", "non", "attends", "nein",
     "nicht", "warte",
 ];
+/// After a yes word: takes it back or changes the request.
+pub const TAKES_BACK: &[&str] = &[
+    "nevermind",
+    "forget",
+    "abort",
+    "halt",
+    "hold",
+    "enough",
+    "cannot",
+    "cant",
+    "wont",
+    "nothing",
+    "wrong",
+    "but",
+    "instead",
+    "actually",
+    "rather",
+    "later",
+    "pare",
+    "para",
+    "espera",
+    "cancela",
+    "mas",
+    "pero",
+    "arrête",
+    "arrete",
+    "arrêtez",
+    "arretez",
+    "attendez",
+    "mais",
+    "pas",
+    "jamais",
+    "nunca",
+    "stopp",
+    "aber",
+];
+/// "go" and "do" are a yes alone or like this; "go back" is a request.
+pub const GO_DO: &[&str] = &["ahead", "for", "on", "it", "that", "this", "so", "do", "please", "now", "right"];
+/// `live/addressee.py` LEADING_WAKE: "Freefall, ..." or "OK Freefall, ...".
+static LEADING_WAKE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\W*(?:(?:hey|ok|okay|oi|olá|ola)\W+)?(?:free\s*-?\s*fall|freefall)\b[\s.,!?:;…-]*").unwrap()
+});
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\w'’]+").unwrap());
 /// Words as Python's `\w` splits them: no combining marks or joiners.
 static PY_WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_'’]+").unwrap());
@@ -413,10 +457,25 @@ static PY_WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_'�
 /// Both ways of splitting words must agree on yes: `\w` alone takes an
 /// invisible joiner or variation selector into the word, so "yes, no\u{fe0f}"
 /// would hold no "no" and approve.
+/// A leading "Freefall" or "OK Freefall" is the name, not the answer.
 pub fn is_yes(text: &str) -> bool {
-    let low = text.to_lowercase().replace('’', "'");
+    let text = crate::py::strip(text);
+    let rest = match LEADING_WAKE.find(text) {
+        Ok(Some(m)) => crate::py::strip(&text[m.end()..]),
+        _ => text,
+    };
+    let low = if rest.is_empty() { text } else { rest }.to_lowercase();
+    // "não" may come as n, a, combining tilde, o; "don't" with any apostrophe.
+    let low: String = low.chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).collect();
+    let low = low.replace(['’', '‘', 'ʼ', '´', '`', '＇'], "'");
     [&WORDS, &PY_WORDS].into_iter().all(|re| {
         let words: Vec<&str> = re.find_iter(&low).filter_map(Result::ok).map(|m| m.as_str()).collect();
-        words.len() <= 6 && words.first().is_some_and(|w| YES_WORDS.contains(w)) && !words.iter().any(|w| NO_WORDS.contains(w))
+        if words.is_empty() || words.len() > 6 || !YES_WORDS.contains(&words[0]) {
+            return false;
+        }
+        if matches!(words[0], "go" | "do") && words.len() > 1 && !GO_DO.contains(&words[1]) && words[1] != "freefall" {
+            return false;
+        }
+        !words.iter().any(|w| NO_WORDS.contains(w) || TAKES_BACK.contains(w) || w.ends_with("n't"))
     })
 }

@@ -59,7 +59,8 @@ class AnthropicProvider:
         headers = {"x-api-key": self._key, "anthropic-version": API_VERSION, "content-type": "application/json"}
         payload = build_payload(self.model, messages, images, max_tokens)
         async for ev in sse_json(
-            f"{self.base_url}/messages", headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
+            f"{self.base_url}/messages", headers=headers, payload=payload, timing=self.timing, base_url=self.base_url,
+            last="message_stop",
         ):
             kind = ev.get("type")
             if kind == "content_block_delta":
@@ -72,6 +73,12 @@ class AnthropicProvider:
                 usage = ev.get("message", {}).get("usage", {})
                 self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
+                stop = (ev.get("delta") or {}).get("stop_reason")
+                if stop in ("max_tokens", "model_context_window_exceeded"):
+                    self.timing.truncated = True
+                if stop == "refusal":
+                    # The text so far must not be used: never let its cut-off last line run.
+                    raise ProviderError("Anthropic: the model refused this request")
                 self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
             elif kind == "error":
                 raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")

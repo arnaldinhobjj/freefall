@@ -31,10 +31,11 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-from .act.keys import MODIFIERS, normalize_key, parse_combo
+from .act.keys import MODIFIERS, normalize_key, parse_combo, wire_combo
 
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
 # A floating text box on the overlay. The brain draws it (ink.draw), so the
@@ -155,7 +156,9 @@ class Rejected:
 
 Parsed = Command | Rejected
 
-_PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?")
+_PREFIX = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+)?(`*)")
+# `press cmd+`` names the backtick key: that backtick is not markdown.
+_BACKTICK_KEY = re.compile(r"^(?:press|key|hotkey|keypress)\s+(?:[^`]*\+\s*)?`$", re.I)
 _NUM = r"-?\d+(?:\.\d+)?"
 _SMART = str.maketrans({"“": '"', "”": '"', "„": '"', "‘": "'", "’": "'"})
 
@@ -198,10 +201,20 @@ def _unterminated_quote(text: str) -> bool:
     return True
 
 
+def _lone_surrogate(text: str) -> bool:
+    """A lone surrogate cannot be sent as UTF-8 (Rust and Swift strings cannot
+    even hold one)."""
+    return any("\ud800" <= c <= "\udfff" for c in text)
+
+
 def _clean(line: str) -> str:
     s = line.translate(_SMART).strip()
-    s = _PREFIX.sub("", s, count=1)
-    s = s.rstrip("`").strip()
+    m = _PREFIX.match(s)
+    ticks = len(m.group(1)) if m else 0
+    s = s[m.end():] if m else s
+    if ticks:  # take off only the closing backticks that match the opening ones
+        s = s[: len(s) - min(ticks, len(s) - len(s.rstrip("`")))]
+    s = (s if _BACKTICK_KEY.match(s) else s.rstrip("`")).strip()
     # click(10, 20) / click 10,20 -> click 10 20
     s = re.sub(r"^([A-Za-z_]+)\((.*)\)\s*;?$", r"\1 \2", s)
     return s
@@ -269,11 +282,15 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
             tail = tail[1:].strip()
         if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
             return bad('type #N needs quoted text: type #N "text"')
+        if _unterminated_quote(tail):
+            return bad("unterminated quoted string")
         text = _unquote(tail)
         if not text:
             return bad("type needs text")
         if len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
+        if _lone_surrogate(text):
+            return bad("text is not valid Unicode")
         kind = "el_type"
     if elements is None:
         return bad("no element table this turn; use coordinates")
@@ -511,9 +528,7 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             return bad("type needs text")
         if verb == "type" and len(text) > MAX_TYPE_CHARS:
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
-        if any("\ud800" <= c <= "\udfff" for c in text):
-            # A lone surrogate cannot be sent as UTF-8 (Rust and Swift
-            # strings cannot even hold one).
+        if _lone_surrogate(text):
             return bad("text is not valid Unicode")
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
@@ -576,11 +591,26 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
     if verb == "press":
-        if not tokens:
+        if not tokens and rest != ",":
             return bad("press needs KEY[+KEY]")
-        combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
+        combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0] if tokens else rest)
         if combo is None:
             return bad(f"unknown key in {rest!r}")
+        if "+" not in rest and len(tokens) > 1:
+            # "press enter key", "press down arrow", "press enter (submit)" name
+            # one key; "press cmd c" does not. "Press Enter to submit" is prose.
+            extra = [t.lower() for t in tokens[1:]]
+            names_key = all(t in {"key", "arrow", "bar"} for t in extra) or extra[0].startswith(("(", "#", "//"))
+            prose = m.group(1)[0].isupper() and not names_key
+            if normalize_key(extra[0]) is not None or (combo[0] in MODIFIERS and extra != ["key"] and not prose):
+                return bad("press takes one key or combination: press KEY+KEY")
+            if prose:
+                return None
+            return Command("press", {"keys": combo}, f"press {tokens[0]}", index, source=raw)
+        if sys.platform != "win32" and (rest == "," or rest.endswith("`")):
+            # The Mac app's parser drops a trailing backtick and a lone comma:
+            # send the key by name.
+            return Command("press", {"keys": combo}, f"press {wire_combo(combo)}", index, source=raw)
         return Command("press", {"keys": combo}, raw, index)
 
     if verb in {"hold", "release"}:
@@ -645,6 +675,8 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
             text = _unquote(tail)
             if not text:
                 return bad("task add needs text")
+            if _lone_surrogate(text):
+                return bad("text is not valid Unicode")
             return Command("task", {"op": "add", "text": text}, raw, index)
         if sub in {"activate", "done"}:
             tid = tail.strip().strip('"')

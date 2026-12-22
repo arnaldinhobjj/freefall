@@ -6,6 +6,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -320,11 +321,14 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
                      "only to the brain it starts, not to this terminal. To try it with no model at all: "
                      "freefall run --provider fake:demo --text hi")
     elif not _vendor_has_key(cfg, cfg.provider):
-        env = KEY_ENV_FOR.get(vendor, f"the {vendor} key")
+        env = KEY_ENV_FOR.get(_key_vendor(cfg.provider) or "", f"the {vendor} key")
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
         fixes.append(f"The configured model {cfg.provider} needs {env}, which is not set. "
                      f"Set {env} in your environment{hint}.")
+    elif vendor in ("ollama", "lmstudio", "vllm") and vendor not in local_up:
+        fixes.append(f"The configured model {cfg.provider} runs on a local {vendor} server, which does not answer. "
+                     "Start it, or pick another model with --provider.")
     return fixes
 
 
@@ -472,7 +476,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .capture.ring import FrameRing
     from .clock import SessionClock
     from .decide import get_decider
-    from .providers import get_provider
+    from .providers import ProviderError, get_provider
     from .providers._http import aclose_all
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
@@ -485,13 +489,18 @@ async def _run_async(args, cfg: Config) -> int:
                      zero_retention=cfg.zero_retention)
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
-    provider = get_provider(cfg.provider, cfg)
-    decider_spec = cfg.decider
-    if not _vendor_has_key(cfg, decider_spec):
-        out(f"decider {decider_spec}: key missing, using offline 'local' decider")
-        decider_spec = "local"
-    decider = get_decider(decider_spec, cfg)
-    stt_note = local_stt_note(cfg)
+    try:
+        provider = get_provider(cfg.provider, cfg)
+        decider_spec = cfg.decider
+        if not _vendor_has_key(cfg, decider_spec):
+            out(f"decider {decider_spec}: key missing, using offline 'local' decider")
+            decider_spec = "local"
+        decider = get_decider(decider_spec, cfg)
+        stt_note = local_stt_note(cfg)
+    except (ValueError, ProviderError) as exc:  # unknown vendor, no model, refused base URL
+        out(f"error: {exc}")
+        tele.close()
+        return 2
     if stt_note:
         out(stt_note)
     out(f"provider={provider.name} decider={getattr(decider, 'name', decider_spec)}")
@@ -565,6 +574,7 @@ async def _run_async(args, cfg: Config) -> int:
 
     task_text = args.text
     voice_task = None
+    own_task = None
     try:
         if args.voice or args.voice_file:
             try:
@@ -580,12 +590,17 @@ async def _run_async(args, cfg: Config) -> int:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
         out(f"task: {task_text}")
+        # The store is kept between runs: without a task of its own this run
+        # would carry on under the first request ever made.
+        own_task = tasks.add(task_text, activate=True)
         result = await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
     finally:
         executor.release_all()
+        if own_task:
+            tasks.done(own_task.id)  # a run is one request: nothing resumes it
         capturer.stop()
         if monitor:
             monitor.stop()
@@ -708,7 +723,7 @@ def _no_url_userinfo(value):
     """Copy of `value` with any user:password@ taken out of URL strings.
     redact() only knows configured key values, and a base URL can carry
     its own credentials (load_config keeps them; providers refuse them)."""
-    from urllib.parse import urlsplit, urlunsplit
+    from urllib.parse import urlsplit
 
     if isinstance(value, dict):
         return {k: _no_url_userinfo(v) for k, v in value.items()}
@@ -716,12 +731,11 @@ def _no_url_userinfo(value):
         return [_no_url_userinfo(v) for v in value]
     if isinstance(value, str) and "@" in value and "://" in value:
         try:
-            parts = urlsplit(value)
+            urlsplit(value)
         except ValueError:
             return "[unparsable URL removed]"
-        if "@" in parts.netloc:
-            host = parts.netloc.rsplit("@", 1)[1]
-            return urlunsplit(parts._replace(netloc="[credentials removed]@" + host))
+        # Anywhere in the string: a pointer spec holds its URL after "dexter:".
+        return re.sub(r"(://)[^/?#]*@", r"\1[credentials removed]@", value)
     return value
 
 
@@ -1203,15 +1217,27 @@ def setup_logging() -> None:
 
 
 def cmd_serve(args):
-    from .server import serve, take_token
+    from .server import TOKEN_ENV, serve, take_token
 
     setup_logging()
 
     token = take_token()  # before anything can start a child process that would inherit it
+    host_url = f"ws://[{args.host}]" if ":" in args.host else f"ws://{args.host}"
+    if not token and not _is_loopback(host_url):
+        # Without a token anyone who can reach the port could drive this
+        # computer: only this machine may connect then.
+        print(f"error: --host {args.host} is reachable from other computers. Set {TOKEN_ENV} to a long "
+              "random value (clients must send it) or keep the default 127.0.0.1.", file=sys.stderr)
+        return 2
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
-    for note in serve_notes(cfg):
+    try:
+        notes = serve_notes(cfg)
+    except ValueError as exc:  # a refused base URL
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for note in notes:
         print(f"note: {note}", flush=True)
     if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
         exit_with_app()
@@ -1241,28 +1267,32 @@ def cmd_serve(args):
         return 0
 
 
-def mcp_command() -> str:
-    """The absolute path of this `freefall` command, for MCP client configs
-    (agents often start servers without your shell's PATH)."""
+def mcp_command() -> list[str]:
+    """How to start this `freefall` by absolute path, for MCP client configs
+    (agents often start servers without your shell's PATH). The Mac app's
+    bundled brain has no `freefall` script, only its own Python."""
     found = shutil.which("freefall")
     if found:
-        return str(Path(found).resolve())
+        return [str(Path(found).resolve())]
     argv0 = Path(sys.argv[0])
-    return str(argv0.resolve()) if argv0.name.startswith("freefall") and argv0.exists() else "freefall"
+    if argv0.name.startswith("freefall") and argv0.exists():
+        return [str(argv0.resolve())]
+    return [sys.executable, "-m", "freefall.cli"] if sys.executable else ["freefall"]
 
 
-def mcp_configs(command: str) -> dict[str, str]:
+def mcp_configs(command: str, *before: str) -> dict[str, str]:
     q = json.dumps(command)
+    args = [*before, "mcp"]
     return {
-        "claude": f"claude mcp add freefall -- {shlex.quote(command)} mcp",
-        "codex": f"# ~/.codex/config.toml\n[mcp_servers.freefall]\ncommand = {q}\nargs = [\"mcp\"]",
+        "claude": f"claude mcp add freefall -- {shlex.join([command, *args])}",
+        "codex": f"# ~/.codex/config.toml\n[mcp_servers.freefall]\ncommand = {q}\nargs = {json.dumps(args)}",
         "cursor": "// .cursor/mcp.json\n" + json.dumps(
-            {"mcpServers": {"freefall": {"command": command, "args": ["mcp"]}}}, indent=2),
+            {"mcpServers": {"freefall": {"command": command, "args": args}}}, indent=2),
     }
 
 
 def cmd_mcp_config(args) -> int:
-    configs = mcp_configs(mcp_command())
+    configs = mcp_configs(*mcp_command())
     names = list(configs) if args.client == "all" else [args.client]
     for i, name in enumerate(names):
         if len(names) > 1:

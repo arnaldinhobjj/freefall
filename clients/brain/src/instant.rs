@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 use crate::Platform;
 use crate::commands::{MAX_TYPE_CHARS, element_name, quote};
 use crate::elements::{ACTIONABLE, ElementTable};
-use crate::keys::parse_combo_for;
+use crate::keys::{parse_combo_for, wire_combo};
 use crate::py::{clen, is_printable, py_round, split_ws, strip};
 
 pub const REPEAT_WINDOW_S: f64 = 15.0;
@@ -48,6 +48,22 @@ static ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(a|an|the|my|some|t
 /// Python's `\w` is letters, numbers and `_`; the regex crate's also takes
 /// combining marks and joiners, and lacks numbers like "²".
 static OPEN_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^[\p{L}\p{N}_ .'&+~/-]+$"));
+/// "close all tabs", "exit full screen": a part of an app, not an app to
+/// quit ("no app or folder by that name").
+static PART_OF_APP: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?:all|every|other|current)\b|^browser$|\b(?:tabs?|windows?|dialog|pop-?up|modal|sidebar|(?<!control )panel|menu|document|file|page|full\s*screen)$",
+    )
+});
+/// "open up Safari", "open the file": not the name of an app or folder.
+static NOT_APP: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^up\s|^(?:browser|file|document|page|link|menu)$"));
+/// "open google.com", "open report.pdf": a site or a file, not an app or a folder.
+/// Only common endings: apps have dots too (Paint.NET, Battle.net, notepad.exe).
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?!(?:paint|battle)\.net$)[^~/].*\w\.(?:com|org|net|edu|gov|html?|pdf|docx?|xlsx?|pptx?|csv|txt|png|jpe?g|gif|mp[34]|mov|zip)$",
+    )
+});
 static POLITE: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+"));
 static PLEASE_END: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+please$"));
@@ -66,17 +82,18 @@ static ROLE_WORD: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\s+(button|link|tab|checkbox|check\s+box|menu\s+item|menu|item|icon|field|switch|toggle)$"));
 static NAME_ARTICLE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the|a|an)\s+"));
 static NAME_PUNCT: LazyLock<Regex> = LazyLock::new(|| re(r"[,;!?\n]"));
+/// Roles as the Mac app sends them (AX...) and as the Windows and Linux clients do.
 pub const ROLE_HINTS: &[(&str, &[&str])] = &[
-    ("button", &["AXButton", "AXMenuButton", "AXPopUpButton"]),
-    ("link", &["AXLink"]),
-    ("tab", &["AXTab", "AXRadioButton"]),
-    ("checkbox", &["AXCheckBox"]),
-    ("check box", &["AXCheckBox"]),
-    ("switch", &["AXCheckBox"]),
-    ("toggle", &["AXCheckBox"]),
-    ("menu item", &["AXMenuItem"]),
-    ("menu", &["AXMenuButton", "AXPopUpButton", "AXMenuItem"]),
-    ("field", &["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]),
+    ("button", &["AXButton", "AXMenuButton", "AXPopUpButton", "button"]),
+    ("link", &["AXLink", "link"]),
+    ("tab", &["AXTab", "AXRadioButton", "tab"]),
+    ("checkbox", &["AXCheckBox", "checkbox"]),
+    ("check box", &["AXCheckBox", "checkbox"]),
+    ("switch", &["AXCheckBox", "checkbox"]),
+    ("toggle", &["AXCheckBox", "checkbox"]),
+    ("menu item", &["AXMenuItem", "menuitem"]),
+    ("menu", &["AXMenuButton", "AXPopUpButton", "AXMenuItem", "menuitem"]),
+    ("field", &["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"]),
 ];
 pub const MAX_NAME_WORDS: usize = 6;
 static REPEAT: LazyLock<Regex> = LazyLock::new(|| {
@@ -87,6 +104,7 @@ static REPEAT: LazyLock<Regex> = LazyLock::new(|| {
 static OPEN_THE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the|my)\s+"));
 static OPEN_APP: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+(app|application)$"));
 static OPEN_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+folder$"));
+static APOSTROPHE_END: LazyLock<Regex> = LazyLock::new(|| re(r"'\s"));
 static PRESS_THE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(the\s+)"));
 static PRESS_KEY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s+(key|keys)$"));
 
@@ -175,8 +193,20 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
     let rest = strip(rest);
 
     if verb == "type" && !rest.is_empty() {
+        let first_quote = rest.chars().next();
         let body = match quoted(rest) {
-            Some(q) => q,
+            Some(q) => {
+                // type "hello" and press "enter": two steps, not one text.
+                let more = match first_quote {
+                    Some('"') => q.contains('"'),
+                    Some('“') => q.contains(['“', '”']),
+                    _ => found(&APOSTROPHE_END, &q), // 'don't stop' is one text
+                };
+                if more {
+                    return None;
+                }
+                q
+            }
             None => {
                 // Unquoted: literal text only when it does not read like a task.
                 if found(&ARTICLE, rest) || found(&TASKY, rest) {
@@ -201,6 +231,8 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
             || !found(&OPEN_NAME, &name)
             || found(&ARTICLE, &name)
             || found(&TASKY, &name)
+            || found(&PART_OF_APP, &name)
+            || found(&ADDRESS, &name)
             || [
                 "tab",
                 "window",
@@ -237,6 +269,8 @@ pub fn match_text(text: &str, last_scroll: Option<(f64, i64, i64)>, now: Option<
             || !found(&OPEN_NAME, &name)
             || found(&ARTICLE, &name)
             || found(&TASKY, &name)
+            || found(&NOT_APP, &name)
+            || found(&ADDRESS, &name)
             || ["tab", "window", "it", "this", "that", "up", "a new tab", "new tab"].contains(&name.to_lowercase().as_str())
         {
             return None;
@@ -374,6 +408,9 @@ pub fn resolve(intent: &Intent, table: Option<&ElementTable>) -> Option<Intent> 
         return None;
     }
     let want = norm(&intent.text);
+    if want.is_empty() {
+        return None; // "click …": no name left, and every untitled element has none either
+    }
     let roles = ROLE_HINTS.iter().find(|(r, _)| *r == intent.role).map(|(_, v)| *v);
     let role_of = |el: &Map<String, Value>| el.get("role").and_then(Value::as_str).unwrap_or("").to_string();
     let mut hits: Vec<i64> = table
@@ -415,7 +452,7 @@ pub fn plan(intent: &Intent, width: i64, height: i64, pointer: Option<(i64, i64)
     Ok(match intent.kind.as_str() {
         "scroll" => vec![format!("scroll {x} {y} {} {}", intent.dx, intent.dy)],
         "repeat" => vec![format!("scroll {x} {y} {} {}", scaled(intent.dx, intent.scale), scaled(intent.dy, intent.scale))],
-        "press" => vec![format!("press {}", intent.keys.join("+"))],
+        "press" => vec![format!("press {}", wire_combo(&intent.keys, Platform::current()))],
         "type" => vec![format!("type {}", quote(&intent.text))],
         "open" => vec![format!("open {}", quote(&intent.text))],
         "quit" => {
@@ -483,6 +520,64 @@ pub fn pointer_in_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn table(role: &str, title: &str) -> ElementTable {
+        let els = serde_json::json!([
+            {"n": 1, "role": "text", "title": title, "x": 5, "y": 5, "w": 40, "h": 20},
+            {"n": 2, "role": role, "title": title, "x": 5, "y": 50, "w": 40, "h": 20},
+            {"n": 3, "role": "AXButton", "x": 5, "y": 90, "w": 40, "h": 20},
+        ]);
+        let t = serde_json::json!({"table": "t", "frame_seq": 1, "frame": [100, 200], "elements": els});
+        crate::elements::parse_table(&t).unwrap()
+    }
+
+    fn hit(text: &str, role: &str) -> Option<i64> {
+        let intent = match_text(text, None, None, Platform::Windows).unwrap();
+        resolve(&intent, Some(&table(role, "Save"))).map(|i| i.element)
+    }
+
+    #[test]
+    fn apps_with_a_dot_or_browser_in_the_name() {
+        let kind = |t: &str| match_text(t, None, None, Platform::Windows).map(|i| i.kind);
+        for name in ["Paint.NET", "notepad.exe", "Battle.net", "draw.io", "Tor Browser", "Control Panel"] {
+            assert_eq!(kind(&format!("open {name}")).as_deref(), Some("open"), "{name}");
+            assert_eq!(kind(&format!("quit {name}")).as_deref(), Some("quit"), "{name}");
+        }
+        for t in ["open google.com", "open report.pdf", "close the browser", "close all tabs", "close side panel"] {
+            assert_eq!(kind(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn press_line_with_a_word_about_the_key() {
+        let keys = |t: &str| {
+            let p = crate::commands::parse_line_for(t, None, None, 0, None, Platform::Windows);
+            p.map(|p| p.command().map(|c| c.raw.clone()))
+        };
+        assert_eq!(keys("Press Enter key"), Some(Some("press Enter".into())));
+        assert_eq!(keys("press down arrow"), Some(Some("press down".into())));
+        assert_eq!(keys("press enter (submit)"), Some(Some("press enter".into())));
+        assert_eq!(keys("press cmd c"), Some(None));
+        assert_eq!(keys("Press Enter to submit the form"), None);
+    }
+
+    #[test]
+    fn a_name_with_no_text_presses_nothing() {
+        assert_eq!(hit("click …", "AXButton"), None);
+        assert_eq!(hit("click \":\"", "AXButton"), None);
+        assert_eq!(hit("click Save", "AXButton"), Some(2));
+    }
+
+    #[test]
+    fn windows_and_linux_roles_are_controls() {
+        assert_eq!(hit("click Save", "button"), Some(2));
+        assert_eq!(hit("click the Save field", "field"), Some(2));
+        assert_eq!(hit("click the Save menu item", "menuitem"), Some(2));
+        let t = serde_json::json!({"table": "t", "frame_seq": 1, "frame": [100, 100], "elements": [
+            {"n": 1, "role": "field", "x": 5, "y": 5, "w": 40, "h": 20},
+            {"n": 2, "role": "group", "x": 5, "y": 5, "w": 40, "h": 20}]});
+        assert_eq!(crate::elements::parse_table(&t).unwrap().len(), 1);
+    }
 
     #[test]
     fn zoom_uses_control_on_windows() {

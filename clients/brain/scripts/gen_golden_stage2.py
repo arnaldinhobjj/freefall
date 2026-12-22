@@ -113,6 +113,9 @@ STREAMS = {
         # Cut inside a string or number: dropped alone, the next event still counts.
         (200, 'data: {"choices":[{"delta":{"content":"cu\ndata: {"choices":[{"delta":{"content":"next"}}]}\n\n'),
         (200, 'data: {"usage":{"prompt_tokens":1.\ndata: {"choices":[{"delta":{"content":"next"}}]}\n\n'),
+        (200, 'data: {"choices":[{"delta":{"content":"click 412 2"},"finish_reason":"content_filter"}]}\n\n'),
+        (200, 'data: {"choices":[{"delta":{"content":"yes"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n'),
+        (200, '{"error":"Unexpected endpoint or method. (POST /chat/completions)"}'),
     ],
     "anthropic": [
         (200, 'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":25}}}\n\n'
@@ -121,12 +124,21 @@ STREAMS = {
               'data: {"type":"message_delta","usage":{"output_tokens":4}}\n\ndata: {"type":"message_stop"}\n\n'),
         (200, 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"cut"}}\n\n'),
         (200, 'data: {"type":"error","error":{"type":"overloaded_error"}}\n\n'),
+        (200, 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"click 412 2"}}\n\n'
+              'data: {"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":3}}\n\n'
+              'data: {"type":"message_stop"}\n\n'),
+        (200, 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"click 412 2"}}\n\n'
+              'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":3}}\n\n'
+              'data: {"type":"message_stop"}\n\n'),
         (529, '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'),
     ],
     "gemini": [
         (200, 'data: {"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"move 5 5"}]}}]}\n\n'
               'data: {"candidates":[{"content":{"parts":[{"text":"\\n"}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":2}}\n\n'),
         (200, 'data: {"error":{"status":"RESOURCE_EXHAUSTED"}}\n\n'),
+        (200, 'data: {"candidates":[{"content":{"parts":[{"text":"click 412 2"}]},"finishReason":"MAX_TOKENS"}]}\n\n'),
+        (200, 'data: {"promptFeedback":{"blockReason":"SAFETY"}}\n\n'),
+        (200, 'data: {"candidates":[{"content":{"parts":[{"text":"click 412 2"}]},"finishReason":"PROHIBITED_CONTENT"}]}\n\n'),
         (400, '{"error":{"code":400,"message":"thinking not supported","status":"INVALID_ARGUMENT"}}'),
     ],
     "responses": [
@@ -135,6 +147,10 @@ STREAMS = {
         (200, 'data: {"type":"response.output_text.delta","delta":"x"}\n\ndata: [DONE]\n\n'),
         (200, 'data: {"type":"response.output_text.delta","delta":"x"}\n\n'),
         (200, 'data: {"type":"response.failed"}\n\n'),
+        (200, 'data: {"type":"response.output_text.delta","delta":"click 412 2"}\n\n'
+              'data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},'
+              '"usage":{"input_tokens":7,"output_tokens":2}}}\n\n'),
+        (200, 'data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"content_filter"}}}\n\n'),
         (500, '{"error":{"message":"server error"}}'),
     ],
 }
@@ -168,6 +184,7 @@ async def run_stream(kind, status, body):
             error = str(exc)
         t = p.timing
         return {"deltas": deltas, "error": error, "input": t.input_tokens, "output": t.output_tokens,
+                "truncated": t.truncated,
                 "thinking": getattr(p, "thinking", None)}
     finally:
         H.client = orig_client
@@ -233,7 +250,12 @@ def stt_cases():
 
 YES = ["yes", "Yes, go ahead", "yeah no", "ok", "sure thing do it", "yes yes yes yes yes yes yes", "no", "nope yes",
        "Sim", "não", "yes, don't", "Yes’ please", "", "right away wait", "confirm", "go",
-       "yes, no\ufe0f", "ok, don't\u200d"]
+       "yes, no\ufe0f", "ok, don't\u200d",
+       "okay, never mind", "ok nevermind", "yeah, forget it", "ok hold on", "yes, can’t do that", "yes but the other one",
+       "go back", "go for it", "do it", "do the other one", "do you mean Safari?", "OK Freefall, open Notes",
+       "Okay, Free fall. Scroll down.", "Freefall, yes", "Hey Freefall, go ahead", "Okay Freefall", "yes Freefall",
+       "sim, espera", "oui, arrête", "go Freefall",
+       "oui mais pas maintenant", "yes don\u2018t", "yes don\u02bct", "sim na\u0303o", "si\u0301", "ok send it"]
 
 
 class _Req:

@@ -11,6 +11,7 @@ use std::sync::{LazyLock, Mutex};
 use fancy_regex::{Regex, RegexBuilder};
 
 use crate::decide::word_view;
+use crate::py::repr;
 
 pub const MARK: &str = "[redacted]";
 
@@ -34,6 +35,8 @@ pub const MIN_SECRET_LEN: usize = 8;
 const AUTH_SCHEMES: &str =
     r"(?:Token|ApiKey|API-Key|OAuth|Digest|Negotiate|Hawk|Mutual|HOBA|MAC|HMAC|AWS4-HMAC-SHA256|SCRAM-SHA-[0-9]+)";
 
+const WORD: &str = r"(?:[A-Z]?[a-z]+|[A-Z]+)";
+
 static EXTRA_ENVS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(|| Mutex::new(BTreeSet::new()));
 
 static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
@@ -43,12 +46,19 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     let p = |s: &str| RegexBuilder::new(s).backtrack_limit(usize::MAX).build().expect("valid pattern");
     vec![
         // Authorization: Bearer <token>, Basic <token>
-        (p(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"), format!("${{1}} {m}")),
+        (p(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=\-]{6,}"), format!("${{1}} {m}")),
+        (p(r#"(?i)(authorization["']?\s*[:=]\s*["']?Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#), format!("${{1}} {m}")),
+        // Elsewhere "basic settings" is plain words: only what is not made of
+        // ordinary words counts as a credential.
+        (
+            p(&format!(r"\b((?i:Basic))\s+(?!{WORD}(?:[./\-]+{WORD})*[./\-]*(?![A-Za-z0-9._~+/=\-]))[A-Za-z0-9._~+/=\-]{{6,}}")),
+            format!("${{1}} {m}"),
+        ),
         // Authorization: <scheme> <token>: scrub the token, keep the scheme word.
-        (p(&format!(r#"(?i)(authorization"?\s*[:=]\s*"?{AUTH_SCHEMES}\s+)[^\s"',;&}}]{{6,}}"#)), format!("${{1}}{m}")),
+        (p(&format!(r#"(?i)(authorization["']?\s*[:=]\s*["']?{AUTH_SCHEMES}\s+)[^\s"',;&}}]{{6,}}"#)), format!("${{1}}{m}")),
         // Authorization: a scheme not listed above: nothing of the value survives.
         (
-            p(&format!(r#"(?i)(authorization"?\s*[:=]\s*"?)(?!\s*(?:(?:Bearer|Basic)|{AUTH_SCHEMES})\b)[^\r\n"']+"#)),
+            p(&format!(r#"(?i)(authorization["']?\s*[:=]\s*["']?)(?![\s"']*(?:(?:Bearer|Basic)|{AUTH_SCHEMES})\b)[^\r\n"']+"#)),
             format!("${{1}}{m}"),
         ),
         // ?key=... &api_key=... &access_token=...
@@ -56,7 +66,7 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         // api-key: ..., x-api-key=..., "api_key": "...", Authorization: <raw token>
         (
             p(&format!(
-                r#"(?i)((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)"?\s*[:=]\s*"?)(?!Bearer\b|Basic\b|{AUTH_SCHEMES}\b)[^\s"',;&}}]{{6,}}"#
+                r#"(?i)((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)["']?\s*[:=]\s*["']?)(?!Bearer\b|Basic\b|{AUTH_SCHEMES}\b)[^\s"',;&}}]{{6,}}"#
             )),
             format!("${{1}}{m}"),
         ),
@@ -66,6 +76,19 @@ static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         (p(r"\bAIza[0-9A-Za-z_\-]{30,}"), m.to_string()),
         // JWTs
         (p(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), m.to_string()),
+        // GitHub tokens, GitLab, Hugging Face
+        (
+            p(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,})"),
+            m.to_string(),
+        ),
+        // Slack tokens
+        (p(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"), m.to_string()),
+        // AWS access key ids
+        (p(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), m.to_string()),
+        // Stripe secret and restricted keys
+        (p(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"), m.to_string()),
+        // A private key block, header to footer (or to the end when it is cut off)
+        (p(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"), m.to_string()),
     ]
 });
 
@@ -89,11 +112,16 @@ fn by_length_desc(values: BTreeSet<String>) -> Vec<String> {
     v
 }
 
-/// Values of every key env var set in `env`, longest first.
+/// Values of every key env var set in `env`, longest first. White space around
+/// a key is dropped, and one inside it also counts as an error text may escape
+/// it (`key\n` for a line break).
 pub fn configured_secrets_in(env: &[(String, String)]) -> Vec<String> {
     let names = secret_env_names(env);
-    let values: BTreeSet<String> =
-        env.iter().filter(|(k, v)| names.contains(k) && v.chars().count() >= MIN_SECRET_LEN).map(|(_, v)| v.clone()).collect();
+    let mut values: BTreeSet<String> =
+        env.iter().filter(|(k, _)| names.contains(k)).map(|(_, v)| crate::py::strip(v).to_string()).collect();
+    let escaped: Vec<String> = values.iter().map(|v| repr(v)).map(|r| r[1..r.len() - 1].to_string()).collect();
+    values.extend(escaped);
+    values.retain(|v| v.chars().count() >= MIN_SECRET_LEN);
     by_length_desc(values)
 }
 
