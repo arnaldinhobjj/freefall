@@ -19,7 +19,7 @@ DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 # a new TCP and TLS handshake to the model.
 KEEPALIVE_S = 120.0
 LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=KEEPALIVE_S)
-USER_AGENT = "freefall/0.1"
+USER_AGENT = "freefall/0.2"
 
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
