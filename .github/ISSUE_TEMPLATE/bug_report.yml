@@ -21,7 +21,7 @@ body:
     id: version
     attributes:
       label: Version or commit
-      placeholder: "0.1.0 or the output of git rev-parse --short HEAD"
+      placeholder: "0.2.0 or the output of git rev-parse --short HEAD"
   - type: dropdown
     id: platform
     attributes:

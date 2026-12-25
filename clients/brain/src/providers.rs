@@ -861,7 +861,7 @@ pub fn responses_event(ev: &Map<String, Value>) -> Result<Vec<Step>, ProviderErr
 
 // --------------------------------------------------------------- transport
 
-pub const USER_AGENT: &str = "freefall/0.1";
+pub const USER_AGENT: &str = "freefall/0.2";
 /// Idle connections are kept two minutes: voice use has pauses longer than
 /// a few seconds, and a new connection would pay a new TCP and TLS handshake.
 pub const KEEPALIVE: Duration = Duration::from_secs(120);

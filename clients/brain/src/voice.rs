@@ -20,7 +20,7 @@ pub fn rms_dbfs(pcm: &[u8]) -> f64 {
     if n == 0 {
         return -120.0;
     }
-    let sum: f64 = pcm.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f64).map(|x| x * x).sum();
+    let sum: f64 = pcm.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c) as f64).map(|x| x * x).sum();
     let acc = sum / n as f64;
     if acc <= 0.0 {
         return -120.0;

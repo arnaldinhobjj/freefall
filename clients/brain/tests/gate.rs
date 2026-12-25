@@ -558,6 +558,7 @@ fn a_held_modifier_and_a_held_key_are_checked_like_a_press() {
     assert_eq!(g("1Password").check(&cmd("hold a"), None, "").action, Action::Deny);
 }
 
+#[cfg(unix)] // Mac shell paths, like the other own-file tests
 #[test]
 fn a_line_break_does_not_rename_a_removal_and_any_removal_forgets_the_path() {
     let home = scratch("forget");

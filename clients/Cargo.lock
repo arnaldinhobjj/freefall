@@ -162,7 +162,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "freefall-brain-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "fancy-regex",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "freefall-client-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -185,14 +185,14 @@ dependencies = [
 
 [[package]]
 name = "freefall-linux"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "freefall-client-core",
 ]
 
 [[package]]
 name = "freefall-windows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "freefall-client-core",
 ]
